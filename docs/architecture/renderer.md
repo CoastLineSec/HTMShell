@@ -1,9 +1,12 @@
 # Renderer architecture
 
 HTMShell builds one immutable retained scene from document, style, layout, text,
-SVG, image, and paint state. Scene nodes and render resources use
+SVG, image, and paint state. Scene nodes and individual resource usages use
 generation-scoped identities that do not depend on memory addresses, HTML IDs,
-paint order, file paths, or renderer handles. Incremental document changes
+paint order, or renderer handles. Neutral component resource sources are
+identified by their owning package, canonical package-relative logical path,
+resource kind, and snapshot generation. Host absolute paths are not source
+identity. Several usages can share one neutral source. Incremental document changes
 produce a new scene revision, a bounded scene delta, and conservative logical
 damage.
 
