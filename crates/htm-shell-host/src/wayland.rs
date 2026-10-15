@@ -13,10 +13,10 @@ use crate::presenter::{PresenterState, SurfacePresenter};
 use crate::scale::{PresentationProfile, SurfaceScaleState};
 use crate::scheduler::{FrameScheduler, ScheduleDecision};
 use htm_runtime::{
-    ItemBindingKey, LIVE_SCALE_DENOMINATOR, LiveAction, LiveDocument, LiveDocumentKind,
-    MAX_PIPEWIRE_PEAK_DECLARATIONS_PER_TARGET, MAX_PIPEWIRE_PROPERTY_KEYS_PER_PROCESS,
-    PipeWirePeakTarget, RepeatSource, StateBindingKey, StateProviderIdentity,
-    StateProviderIncarnation, StateToken, StateValueVersion,
+    ClockDeclaration, ItemBindingKey, LIVE_SCALE_DENOMINATOR, LiveAction, LiveDocument,
+    LiveDocumentKind, MAX_PIPEWIRE_PEAK_DECLARATIONS_PER_TARGET,
+    MAX_PIPEWIRE_PROPERTY_KEYS_PER_PROCESS, PipeWirePeakTarget, RepeatSource, StateBindingKey,
+    StateProviderIdentity, StateProviderIncarnation, StateToken, StateValueVersion,
 };
 #[cfg(feature = "gpu-renderer")]
 use htm_runtime::{
@@ -824,6 +824,58 @@ struct PipeWireHydrationTracker {
     documents: std::collections::BTreeMap<u64, htm_runtime::PipeWireDocumentDemand>,
 }
 
+#[derive(Default)]
+struct RuntimeProviderDemand {
+    clock_subscribers: usize,
+    legacy_clock_consumers: usize,
+    clock_declarations: Vec<ClockDeclaration>,
+    upower_subscribers: usize,
+    profile_subscribers: usize,
+}
+
+impl RuntimeProviderDemand {
+    fn from_documents<'a>(documents: impl Iterator<Item = &'a LiveDocument>) -> Self {
+        let mut demand = Self::default();
+        for runtime in documents {
+            let clocks = runtime.clock_declarations();
+            let legacy_clock = runtime.text_binding_target_count(StateBindingKey::ClockTime) > 0;
+            demand.clock_subscribers = demand
+                .clock_subscribers
+                .saturating_add(usize::from(legacy_clock || !clocks.is_empty()));
+            demand.legacy_clock_consumers = demand
+                .legacy_clock_consumers
+                .saturating_add(usize::from(legacy_clock));
+            demand.clock_declarations.extend(clocks);
+            let declarations = runtime.built_in_declarations();
+            let upower_bound =
+                StateBindingKey::ALL.into_iter().any(|key| {
+                    (key.as_str().starts_with("upower.") || key.as_str().starts_with("battery."))
+                        && runtime.binding_target_count(key) > 0
+                }) || runtime.repeat_source_target_count(RepeatSource::UPowerDevices) > 0;
+            let profile_bound = StateBindingKey::ALL.into_iter().any(|key| {
+                key.as_str().starts_with("power_profile.") && runtime.binding_target_count(key) > 0
+            }) || runtime
+                .repeat_source_target_count(RepeatSource::PowerProfileHolds)
+                > 0
+                || declarations.iter().any(|declaration| {
+                    declaration
+                        .action
+                        .is_some_and(|action| action.as_str().starts_with("power_profile."))
+                        || declaration
+                            .enabled_binding
+                            .is_some_and(|key| key.as_str().starts_with("power_profile."))
+                });
+            demand.upower_subscribers = demand
+                .upower_subscribers
+                .saturating_add(usize::from(upower_bound));
+            demand.profile_subscribers = demand
+                .profile_subscribers
+                .saturating_add(usize::from(profile_bound));
+        }
+        demand
+    }
+}
+
 impl PipeWireHydrationTracker {
     fn reconcile(
         &mut self,
@@ -1101,7 +1153,7 @@ impl State {
 
     fn create_surface(
         &mut self,
-        qh: &QueueHandle<Self>,
+        _qh: &QueueHandle<Self>,
         kind: SurfaceKind,
         package: PathBuf,
         desired_mapped: bool,
@@ -1116,7 +1168,6 @@ impl State {
             SurfaceKind::Overlay => OVERLAY_NAMESPACE,
         };
         self.create_surface_for_output(
-            qh,
             kind,
             kind.owner(),
             output_key,
@@ -1134,7 +1185,6 @@ impl State {
     #[allow(clippy::too_many_arguments)]
     fn create_surface_for_output(
         &mut self,
-        _qh: &QueueHandle<Self>,
         kind: SurfaceKind,
         owner: u64,
         output_key: OutputKey,
@@ -1924,7 +1974,7 @@ impl State {
     fn create_manifest_output(
         &mut self,
         key: OutputKey,
-        qh: &QueueHandle<Self>,
+        _qh: &QueueHandle<Self>,
     ) -> Result<(), ShellHostError> {
         let options = match &self.options {
             SessionOptions::Manifest(options) => options.clone(),
@@ -2029,7 +2079,6 @@ impl State {
             "Ready",
         )?;
         self.create_surface_for_output(
-            qh,
             SurfaceKind::Panel,
             panel_owner,
             key,
@@ -2048,7 +2097,6 @@ impl State {
             self.surfaces[index].package_snapshot = Some(Arc::clone(options.manifest.snapshot()));
         }
         if let Err(error) = self.create_surface_for_output(
-            qh,
             SurfaceKind::Overlay,
             overlay_owner,
             key,
@@ -2092,12 +2140,7 @@ impl State {
         self.peak_runtime_documents = self
             .peak_runtime_documents
             .max(self.output_instances.len().saturating_mul(2));
-        if let Err(error) = self.reconcile_clock_subscribers() {
-            self.destroy_output_instance(key);
-            return Err(error);
-        }
-        self.reconcile_battery_subscribers();
-        if let Err(error) = self.reconcile_pipewire_demand() {
+        if let Err(error) = self.reconcile_runtime_providers() {
             self.destroy_output_instance(key);
             return Err(error);
         }
@@ -2136,45 +2179,37 @@ impl State {
         self.destroy_surface_owner(instance.overlay_owner);
         self.destroy_surface_owner(instance.panel_owner);
         self.last_output_teardown_us = elapsed_us(started);
-        if let Err(error) = self.reconcile_clock_subscribers() {
-            self.fail(format!("clock subscription teardown failed: {error}"));
-        }
-        self.reconcile_battery_subscribers();
-        if let Err(error) = self.reconcile_pipewire_demand() {
-            self.fail(format!("PipeWire demand teardown failed: {error}"));
-        }
     }
 
-    fn clock_subscriber_count(&self) -> usize {
-        self.surfaces
-            .iter()
-            .filter(|surface| {
-                surface.runtime.as_ref().is_some_and(|runtime| {
-                    runtime.text_binding_target_count(StateBindingKey::ClockTime) > 0
-                        || !runtime.clock_declarations().is_empty()
-                })
-            })
-            .count()
+    fn runtime_provider_demand(&self) -> RuntimeProviderDemand {
+        RuntimeProviderDemand::from_documents(
+            self.surfaces
+                .iter()
+                .filter_map(|surface| surface.runtime.as_ref()),
+        )
+    }
+
+    fn reconcile_runtime_providers(&mut self) -> Result<(), ShellHostError> {
+        let demand = self.runtime_provider_demand();
+        let upower = demand.upower_subscribers;
+        let profiles = demand.profile_subscribers;
+        self.reconcile_clock_demand(demand)?;
+        self.reconcile_battery_subscribers(upower, profiles);
+        self.reconcile_pipewire_demand()
     }
 
     fn reconcile_clock_subscribers(&mut self) -> Result<(), ShellHostError> {
-        let subscribers = self.clock_subscriber_count();
+        self.reconcile_clock_demand(self.runtime_provider_demand())
+    }
+
+    fn reconcile_clock_demand(
+        &mut self,
+        demand: RuntimeProviderDemand,
+    ) -> Result<(), ShellHostError> {
+        let subscribers = demand.clock_subscribers;
         let previous = self.clock.subscriber_count();
-        let legacy_consumers = self
-            .surfaces
-            .iter()
-            .filter(|surface| {
-                surface.runtime.as_ref().is_some_and(|runtime| {
-                    runtime.text_binding_target_count(StateBindingKey::ClockTime) > 0
-                })
-            })
-            .count();
-        let declarations = self
-            .surfaces
-            .iter()
-            .filter_map(|surface| surface.runtime.as_ref())
-            .flat_map(LiveDocument::clock_declarations)
-            .collect();
+        let legacy_consumers = demand.legacy_clock_consumers;
+        let declarations = demand.clock_declarations;
         let update = self
             .clock
             .reconcile(subscribers, legacy_consumers, declarations)
@@ -2211,41 +2246,7 @@ impl State {
         Ok(())
     }
 
-    fn power_subscriber_counts(&self) -> (usize, usize) {
-        let mut upower = 0usize;
-        let mut profiles = 0usize;
-        for runtime in self
-            .surfaces
-            .iter()
-            .filter_map(|surface| surface.runtime.as_ref())
-        {
-            let declarations = runtime.built_in_declarations();
-            let upower_bound =
-                StateBindingKey::ALL.into_iter().any(|key| {
-                    (key.as_str().starts_with("upower.") || key.as_str().starts_with("battery."))
-                        && runtime.binding_target_count(key) > 0
-                }) || runtime.repeat_source_target_count(RepeatSource::UPowerDevices) > 0;
-            let profile_bound = StateBindingKey::ALL.into_iter().any(|key| {
-                key.as_str().starts_with("power_profile.") && runtime.binding_target_count(key) > 0
-            }) || runtime
-                .repeat_source_target_count(RepeatSource::PowerProfileHolds)
-                > 0
-                || declarations.iter().any(|declaration| {
-                    declaration
-                        .action
-                        .is_some_and(|action| action.as_str().starts_with("power_profile."))
-                        || declaration
-                            .enabled_binding
-                            .is_some_and(|key| key.as_str().starts_with("power_profile."))
-                });
-            upower = upower.saturating_add(usize::from(upower_bound));
-            profiles = profiles.saturating_add(usize::from(profile_bound));
-        }
-        (upower, profiles)
-    }
-
-    fn reconcile_battery_subscribers(&mut self) {
-        let (upower, profiles) = self.power_subscriber_counts();
+    fn reconcile_battery_subscribers(&mut self, upower: usize, profiles: usize) {
         let previous_upower = self.battery.upower_subscriber_count();
         let previous_profiles = self.battery.profile_subscriber_count();
         let snapshot = self.battery.set_subscriber_counts(upower, profiles);
@@ -2713,6 +2714,9 @@ impl State {
         surface.map_state.close();
         surface.pool.destroy_all();
         Self::destroy_surface_protocol_objects(&mut surface);
+        if let Err(error) = self.reconcile_runtime_providers() {
+            self.fail(format!("provider subscription teardown failed: {error}"));
+        }
     }
 
     fn maybe_render_all(&mut self, qh: &QueueHandle<Self>) -> Result<(), ShellHostError> {
@@ -3157,6 +3161,107 @@ impl State {
         }))
     }
 
+    fn initialize_surface_runtime(
+        &mut self,
+        index: usize,
+        logical_width: u32,
+        logical_height: u32,
+        manifest_shared: Option<&SharedShellState>,
+    ) -> Result<(), ShellHostError> {
+        let surface_state = &mut self.surfaces[index];
+        let mut runtime = match &surface_state.document {
+            Some(document) => {
+                if let Some(snapshot) = &surface_state.package_snapshot {
+                    let template = snapshot
+                        .root_manifest()
+                        .and_then(|manifest| {
+                            manifest
+                                .surfaces
+                                .iter()
+                                .find(|template| template.id() == surface_state.template_id)
+                        })
+                        .ok_or_else(|| {
+                            ShellHostError::Manifest(format!(
+                                "surface template `{}` is absent from package snapshot {}",
+                                surface_state.template_id,
+                                snapshot.generation().get()
+                            ))
+                        })?;
+                    LiveDocument::load_surface_snapshot(
+                        Arc::clone(snapshot),
+                        template,
+                        surface_state.kind.document_kind(),
+                        logical_width,
+                        logical_height,
+                    )?
+                } else {
+                    LiveDocument::load_surface_document(
+                        &surface_state.package,
+                        document,
+                        surface_state.kind.document_kind(),
+                        logical_width,
+                        logical_height,
+                    )?
+                }
+            }
+            None => LiveDocument::load_surface(
+                &surface_state.package,
+                surface_state.kind.document_kind(),
+                logical_width,
+                logical_height,
+            )?,
+        };
+        runtime.activate_state_reference_scopes(
+            surface_state.output_key.global_name,
+            surface_state.output_key.generation,
+            surface_state.owner,
+            surface_state.instance_generation,
+        )?;
+        if let Some((template_id, output_label)) = &surface_state.instance_context {
+            runtime.set_instance_context(template_id, output_label)?;
+        }
+        if let Some(shared) = manifest_shared {
+            match surface_state.kind {
+                SurfaceKind::Panel => {
+                    runtime.update_panel_state(shared.overlay_open, &shared.last_action)?;
+                }
+                SurfaceKind::Overlay => {
+                    runtime.update_overlay_state(
+                        shared.overlay_activation_count,
+                        &shared.last_action,
+                    )?;
+                }
+                SurfaceKind::SingleOverlay => {}
+            }
+            apply_surface_bindings(
+                &mut runtime,
+                &surface_state.template_id,
+                surface_state
+                    .instance_context
+                    .as_ref()
+                    .map(|(_, output_label)| output_label.as_str())
+                    .unwrap_or("output"),
+                surface_state.scale_state.effective_numerator(),
+                surface_state.scale_state.profile(),
+                shared.overlay_open,
+                shared.overlay_activation_count,
+                &shared.last_action,
+            )?;
+        }
+        surface_state.runtime = Some(runtime);
+        if surface_state.desired_mapped {
+            #[cfg(feature = "gpu-renderer")]
+            {
+                surface_state.diagnostic_pending_revision_initiator =
+                    DiagnosticRevisionInitiator::SurfaceInitialization;
+            }
+            surface_state.scheduler.mark_dirty();
+        } else {
+            surface_state.scheduler.stop_scheduling();
+        }
+        self.reconcile_runtime_providers()
+    }
+
     fn maybe_render(&mut self, owner: u64, qh: &QueueHandle<Self>) -> Result<(), ShellHostError> {
         let Some(index) = self.surface_index_by_owner(owner) else {
             return Ok(());
@@ -3207,97 +3312,14 @@ impl State {
             return Ok(());
         }
         if surface_state.runtime.is_none() {
-            let mut runtime = match &surface_state.document {
-                Some(document) => {
-                    if let Some(snapshot) = &surface_state.package_snapshot {
-                        let template = snapshot
-                            .root_manifest()
-                            .and_then(|manifest| {
-                                manifest
-                                    .surfaces
-                                    .iter()
-                                    .find(|template| template.id() == surface_state.template_id)
-                            })
-                            .ok_or_else(|| {
-                                ShellHostError::Manifest(format!(
-                                    "surface template `{}` is absent from package snapshot {}",
-                                    surface_state.template_id,
-                                    snapshot.generation().get()
-                                ))
-                            })?;
-                        LiveDocument::load_surface_snapshot(
-                            Arc::clone(snapshot),
-                            template,
-                            surface_state.kind.document_kind(),
-                            logical_width,
-                            logical_height,
-                        )?
-                    } else {
-                        LiveDocument::load_surface_document(
-                            &surface_state.package,
-                            document,
-                            surface_state.kind.document_kind(),
-                            logical_width,
-                            logical_height,
-                        )?
-                    }
-                }
-                None => LiveDocument::load_surface(
-                    &surface_state.package,
-                    surface_state.kind.document_kind(),
-                    logical_width,
-                    logical_height,
-                )?,
-            };
-            runtime.activate_state_reference_scopes(
-                surface_state.output_key.global_name,
-                surface_state.output_key.generation,
-                surface_state.owner,
-                surface_state.instance_generation,
+            self.initialize_surface_runtime(
+                index,
+                logical_width,
+                logical_height,
+                manifest_shared.as_ref(),
             )?;
-            if let Some((template_id, output_label)) = &surface_state.instance_context {
-                runtime.set_instance_context(template_id, output_label)?;
-            }
-            if let Some(shared) = &manifest_shared {
-                match surface_state.kind {
-                    SurfaceKind::Panel => {
-                        runtime.update_panel_state(shared.overlay_open, &shared.last_action)?;
-                    }
-                    SurfaceKind::Overlay => {
-                        runtime.update_overlay_state(
-                            shared.overlay_activation_count,
-                            &shared.last_action,
-                        )?;
-                    }
-                    SurfaceKind::SingleOverlay => {}
-                }
-                apply_surface_bindings(
-                    &mut runtime,
-                    &surface_state.template_id,
-                    surface_state
-                        .instance_context
-                        .as_ref()
-                        .map(|(_, output_label)| output_label.as_str())
-                        .unwrap_or("output"),
-                    surface_state.scale_state.effective_numerator(),
-                    surface_state.scale_state.profile(),
-                    shared.overlay_open,
-                    shared.overlay_activation_count,
-                    &shared.last_action,
-                )?;
-            }
-            surface_state.runtime = Some(runtime);
-            if surface_state.desired_mapped {
-                #[cfg(feature = "gpu-renderer")]
-                {
-                    surface_state.diagnostic_pending_revision_initiator =
-                        DiagnosticRevisionInitiator::SurfaceInitialization;
-                }
-                surface_state.scheduler.mark_dirty();
-            } else {
-                surface_state.scheduler.stop_scheduling();
-            }
         }
+        let surface_state = &mut self.surfaces[index];
         if !surface_state.desired_mapped || !surface_state.scheduler.dirty() {
             return Ok(());
         }
@@ -5996,6 +6018,155 @@ mod tests {
         );
     }
     use super::*;
+
+    #[test]
+    fn legacy_runtime_installation_activates_clock_without_an_action() {
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let fixture = (0..1_000)
+            .find_map(|ordinal| {
+                let path = std::env::temp_dir().join(format!(
+                    "htmshell-legacy-provider-activation-{}-{ordinal}",
+                    std::process::id()
+                ));
+                match std::fs::create_dir(&path) {
+                    Ok(()) => Some(Fixture(path)),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    Err(error) => panic!("create provider test fixture: {error}"),
+                }
+            })
+            .expect("unique provider test fixture directory");
+        std::fs::write(
+            fixture.0.join("index.html"),
+            r#"<!doctype html><html><body><main id="shell-card"><section id="panel-root">
+                <time id="formatted" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+                <span id="plain" data-htm-element="state-text" data-htm-bind="clock.time">waiting</span>
+                <button id="primary-action">Activate</button><span id="status-label">Ready</span>
+                <button id="overlay-toggle">Details</button>
+                </section></main></body></html>"#,
+        )
+        .unwrap();
+        for single in [true, false] {
+            let options = if single {
+                SessionOptions::Single(LiveHostOptions {
+                    package: fixture.0.clone(),
+                    exit_after_frames: None,
+                    exit_after_click: false,
+                })
+            } else {
+                SessionOptions::Multi(MultiSurfaceHostOptions {
+                    package: fixture.0.clone(),
+                    panel_height: 40,
+                    automatic_overlay_cycles: 0,
+                    exit_after_automatic_cycles: false,
+                    exit_after_overlay_close: false,
+                    open_overlay_on_start: false,
+                    exit_after_peak_publications: None,
+                })
+            };
+            let mut state = State::new(options, Instant::now(), 0);
+            state.reconcile_runtime_providers().unwrap();
+            assert_eq!(state.clock.subscriber_count(), 0);
+            assert!(state.clock.poll_fd().is_none());
+            let kind = if single {
+                SurfaceKind::SingleOverlay
+            } else {
+                SurfaceKind::Panel
+            };
+            state
+                .create_surface_for_output(
+                    kind,
+                    kind.owner(),
+                    OutputKey {
+                        global_name: 42,
+                        generation: 1,
+                    },
+                    fixture.0.clone(),
+                    Some("index.html".into()),
+                    "test",
+                    "test",
+                    None,
+                    false,
+                    40,
+                    false,
+                )
+                .unwrap();
+            // This is the real lazy-installation helper, without Wayland
+            // objects or rendering. Installing the runtime activates demand.
+            state.initialize_surface_runtime(0, 800, 80, None).unwrap();
+            assert_eq!(state.clock.subscriber_count(), 1);
+            assert_eq!(state.clock.declaration_count(), 1);
+            assert!(state.clock.poll_fd().is_some());
+            let surface = &state.surfaces[0];
+            let runtime = surface.runtime.as_ref().unwrap();
+            assert!(!runtime.element_text("formatted").unwrap().is_empty());
+            assert_ne!(runtime.element_text("plain").unwrap(), "waiting");
+            assert_eq!(surface.summary.frames_committed, 0);
+            assert_eq!(surface.summary.frame_callbacks, 0);
+            assert!(!surface.scheduler.dirty());
+            state.destroy_surface_owner(kind.owner());
+            assert!(state.surfaces.is_empty());
+            assert_eq!(state.clock.subscriber_count(), 0);
+            assert_eq!(state.clock.declaration_count(), 0);
+            assert!(state.clock.poll_fd().is_none());
+            assert_eq!(state.battery.upower_subscriber_count(), 0);
+            assert_eq!(state.battery.profile_subscriber_count(), 0);
+            state.clock.shutdown().unwrap();
+        }
+    }
+
+    #[test]
+    fn provider_demand_tracks_real_power_documents_and_retained_consumers() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/power");
+        let panel = LiveDocument::load_surface(&root, LiveDocumentKind::Panel, 1280, 40).unwrap();
+        let overlay =
+            LiveDocument::load_surface(&root, LiveDocumentKind::TransientOverlay, 800, 600)
+                .unwrap();
+        let one = RuntimeProviderDemand::from_documents([&panel].into_iter());
+        assert_eq!(
+            (
+                one.clock_subscribers,
+                one.upower_subscribers,
+                one.profile_subscribers
+            ),
+            (1, 1, 1)
+        );
+        assert_eq!(one.clock_declarations.len(), 1);
+        let both = RuntimeProviderDemand::from_documents([&panel, &overlay].into_iter());
+        assert_eq!(
+            (
+                both.clock_subscribers,
+                both.upower_subscribers,
+                both.profile_subscribers
+            ),
+            (1, 2, 2)
+        );
+        // Mapping is deliberately not an input: closed retained documents keep
+        // ordinary provider demand until their runtime is removed.
+        let retained = RuntimeProviderDemand::from_documents([&overlay].into_iter());
+        assert_eq!(
+            (
+                retained.clock_subscribers,
+                retained.upower_subscribers,
+                retained.profile_subscribers
+            ),
+            (0, 1, 1)
+        );
+        let removed = RuntimeProviderDemand::from_documents(std::iter::empty());
+        assert_eq!(
+            (
+                removed.clock_subscribers,
+                removed.upower_subscribers,
+                removed.profile_subscribers
+            ),
+            (0, 0, 0)
+        );
+        assert!(removed.clock_declarations.is_empty());
+    }
 
     #[test]
     fn surface_owners_are_disjoint() {
