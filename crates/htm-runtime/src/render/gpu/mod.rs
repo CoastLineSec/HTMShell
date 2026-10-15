@@ -186,12 +186,18 @@ impl GpuResourceCache {
         plan: &FramePlan,
         statistics: &mut GpuStatistics,
     ) -> Result<(), BackendError> {
+        // Build the current ID/version index once. Retiring each cache entry
+        // must not rescan the complete retained resource vector.
+        let versions: BTreeMap<_, _> = plan
+            .scene
+            .resources
+            .iter()
+            .map(|resource| (&resource.id, resource.version))
+            .collect();
         self.entries.retain(|key, entry| {
-            let replaced = plan
-                .scene
-                .resources
-                .iter()
-                .any(|resource| resource.id == key.id && resource.version != key.version);
+            let replaced = versions
+                .get(&key.id)
+                .is_some_and(|version| *version != key.version);
             let keep = key.device == generation && !replaced;
             if !keep {
                 self.bytes = self.bytes.saturating_sub(entry.byte_len);
@@ -2276,6 +2282,70 @@ mod tests {
         assert_eq!(statistics.cache_hits, 1_000);
         assert_eq!(cache.entries.len(), 1);
         assert_eq!(cache.bytes, 128);
+    }
+
+    #[test]
+    fn full_cache_retirement_indexes_versions_once_and_preserves_other_documents() {
+        let mut plan = proof_plan(
+            RenderSurfaceId {
+                instance: 3,
+                generation: 1,
+            },
+            None,
+        );
+        let owner = plan.document;
+        Arc::make_mut(&mut plan.scene).resources = (0..MAX_GPU_CACHE_ENTRIES)
+            .map(|slot| SceneResource {
+                id: SceneResourceId {
+                    owner: ResourceOwner::Document(owner),
+                    kind: ResourceKind::RasterImage,
+                    key: SceneResourceKey::Dom {
+                        slot,
+                        generation: 1,
+                    },
+                },
+                version: SceneResourceVersion(1),
+                lifecycle: ResourceLifecycle::Ready,
+                diagnostic_key: "indexed-cache-test".into(),
+                byte_len: Some(4),
+            })
+            .collect();
+        let mut cache = GpuResourceCache::default();
+        let mut stats = GpuStatistics::default();
+        cache
+            .prepare(DeviceGeneration(1), &plan, &mut stats)
+            .unwrap();
+        cache
+            .prepare(DeviceGeneration(1), &plan, &mut stats)
+            .unwrap();
+        assert_eq!(cache.entries.len(), MAX_GPU_CACHE_ENTRIES);
+        assert_eq!(stats.cache_hits, MAX_GPU_CACHE_ENTRIES as u64);
+        let removed = Arc::make_mut(&mut plan.scene).resources.pop().unwrap();
+        for resource in &mut Arc::make_mut(&mut plan.scene).resources {
+            resource.version = SceneResourceVersion(2);
+        }
+        cache
+            .prepare(DeviceGeneration(1), &plan, &mut stats)
+            .unwrap();
+        assert_eq!(cache.entries.len(), MAX_GPU_CACHE_ENTRIES);
+        assert!(
+            cache
+                .entries
+                .keys()
+                .any(|key| key.id == removed.id && key.version == SceneResourceVersion(1))
+        );
+        assert_eq!(cache.bytes, (MAX_GPU_CACHE_ENTRIES * 4) as u64);
+        cache
+            .prepare(DeviceGeneration(2), &plan, &mut stats)
+            .unwrap();
+        assert_eq!(cache.entries.len(), MAX_GPU_CACHE_ENTRIES - 1);
+        assert!(
+            cache
+                .entries
+                .keys()
+                .all(|key| key.device == DeviceGeneration(2)
+                    && key.version == SceneResourceVersion(2))
+        );
     }
 
     #[test]
