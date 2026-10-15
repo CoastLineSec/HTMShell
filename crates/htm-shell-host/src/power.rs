@@ -2598,6 +2598,10 @@ impl PowerCore {
 
     fn next_connection_generation(&mut self) -> u64 {
         self.connection_generation = self.connection_generation.saturating_add(1);
+        // Transport-local service-owner counters restart with each connection.
+        // The connection fence still rejects all events from earlier epochs.
+        self.raw_upower.source_generation = 0;
+        self.raw_profiles.source_generation = 0;
         self.connection_generation
     }
 
@@ -3476,6 +3480,141 @@ mod tests {
         );
         assert_eq!(core.summary.stale_events_contained, 1);
         assert_eq!(core.summary.duplicate_snapshots_suppressed, 1);
+    }
+
+    #[test]
+    fn bus_reconnect_restarts_both_owner_generation_fences() {
+        let mut core = PowerCore::default();
+        assert_eq!(core.next_connection_generation(), 1);
+        let mut upower = RawUPowerSnapshot {
+            available: true,
+            source_generation: 0,
+            on_battery: Some(true),
+            display: Some(raw_device(2, "Display")),
+            devices: BTreeMap::new(),
+        };
+        let mut profiles = RawProfilesSnapshot {
+            available: true,
+            source_generation: 0,
+            active_profile: Some("balanced".into()),
+            profiles: vec!["balanced".into(), "performance".into()],
+            ..RawProfilesSnapshot::default()
+        };
+        for source_generation in 1..=3 {
+            upower.source_generation = source_generation;
+            profiles.source_generation = source_generation;
+            assert!(
+                core.apply_event(PowerTransportEvent::UPowerSnapshot {
+                    connection_generation: 1,
+                    snapshot: upower.clone(),
+                })
+                .is_some()
+            );
+            assert!(
+                core.apply_event(PowerTransportEvent::ProfilesSnapshot {
+                    connection_generation: 1,
+                    snapshot: profiles.clone(),
+                })
+                .is_some()
+            );
+        }
+        assert_eq!(core.snapshot.upower_source_generation, 3);
+        assert_eq!(core.snapshot.profiles.source_generation, 3);
+        let disconnected = core
+            .apply_event(PowerTransportEvent::BusDisconnected {
+                connection_generation: 1,
+                reason: "modeled bus disconnect after owner churn".into(),
+            })
+            .unwrap();
+        assert!(!disconnected.upower_available);
+        assert!(!disconnected.profiles.available);
+        assert_eq!(core.next_connection_generation(), 2);
+        assert!(!core.snapshot.upower_available);
+        assert!(!core.snapshot.profiles.available);
+
+        // A fresh transport starts service-owner generations at one, not four.
+        upower.source_generation = 1;
+        profiles.source_generation = 1;
+        assert!(
+            core.apply_event(PowerTransportEvent::UPowerSnapshot {
+                connection_generation: 2,
+                snapshot: upower.clone(),
+            })
+            .is_some()
+        );
+        assert!(core.snapshot.upower_available);
+        assert!(!core.snapshot.profiles.available);
+        assert!(
+            core.apply_event(PowerTransportEvent::ProfilesSnapshot {
+                connection_generation: 2,
+                snapshot: profiles.clone(),
+            })
+            .is_some()
+        );
+        assert!(core.snapshot.profiles.available);
+        assert_eq!(core.snapshot.upower_source_generation, 1);
+        assert_eq!(core.snapshot.profiles.source_generation, 1);
+        assert_eq!(core.summary.source_generation, 1);
+        assert_eq!(core.summary.profile_source_generation, 1);
+
+        let current = core.snapshot.clone();
+        upower.source_generation = 99;
+        profiles.source_generation = 99;
+        // Neither late snapshots nor loss/reply events from the old connection
+        // can change the newly available sources, even with larger counters.
+        for event in [
+            PowerTransportEvent::UPowerSnapshot {
+                connection_generation: 1,
+                snapshot: upower.clone(),
+            },
+            PowerTransportEvent::UPowerUnavailable {
+                connection_generation: 1,
+                source_generation: 99,
+            },
+            PowerTransportEvent::ProfilesSnapshot {
+                connection_generation: 1,
+                snapshot: profiles.clone(),
+            },
+            PowerTransportEvent::ProfilesUnavailable {
+                connection_generation: 1,
+                source_generation: 99,
+            },
+            PowerTransportEvent::ProfileRequestResult {
+                connection_generation: 1,
+                source_generation: 99,
+                profile: PowerProfile::Performance,
+                succeeded: false,
+            },
+            PowerTransportEvent::BusDisconnected {
+                connection_generation: 1,
+                reason: "late old-connection event".into(),
+            },
+        ] {
+            assert!(core.apply_event(event).is_none());
+            assert_eq!(core.snapshot, current);
+        }
+        assert_eq!(core.summary.stale_events_contained, 6);
+        assert_eq!(core.summary.profile_request_failures, 0);
+
+        // Restarting a connection must not weaken the within-epoch fence.
+        upower.source_generation = 0;
+        profiles.source_generation = 0;
+        assert!(
+            core.apply_event(PowerTransportEvent::UPowerSnapshot {
+                connection_generation: 2,
+                snapshot: upower,
+            })
+            .is_none()
+        );
+        assert!(
+            core.apply_event(PowerTransportEvent::ProfilesSnapshot {
+                connection_generation: 2,
+                snapshot: profiles,
+            })
+            .is_none()
+        );
+        assert_eq!(core.snapshot, current);
+        assert_eq!(core.summary.stale_events_contained, 8);
     }
 
     #[test]
