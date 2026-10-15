@@ -7,6 +7,7 @@ use crate::builtin::{
     RepeatDeclaration, RepeatedElementDeclaration, STATE_ATTRIBUTE, ShellAction, StateBindingKey,
     StateToken, StateValueKind, ensure_registry_valid,
 };
+use crate::frame_geometry::{PhysicalFrameSize, validate_logical_dimensions};
 use crate::identity::IdentityRegistry;
 use crate::model::{DiagnosticMessage, LogicalRect, ViewportSpec};
 use crate::render::{
@@ -43,8 +44,6 @@ const NATIVE_REPRODUCER_LOG_ENV: &str = "HTMSHELL_M9_P5A_NATIVE_REPRO_LOG";
 const NATIVE_REPRODUCER_UPDATE_ID: &str = "m9-p5a-native-repro-update";
 
 const MAX_HTML_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_LOGICAL_DIMENSION: u32 = 16_384;
-const MAX_PIXEL_BYTES: usize = 256 * 1024 * 1024;
 pub const LIVE_SCALE_DENOMINATOR: u32 = 120;
 pub const MAX_LIVE_SCALE_NUMERATOR: u32 = 480;
 static NEXT_LIVE_DOCUMENT_SERIAL: AtomicU64 = AtomicU64::new(1);
@@ -5603,36 +5602,13 @@ fn validate_rect(rect: &LogicalRect) -> Result<(), RuntimeError> {
 }
 
 fn validate_dimensions(width: u32, height: u32) -> Result<(), RuntimeError> {
-    if width == 0 || height == 0 {
-        return Err(RuntimeError::InvalidPackage(
-            "live viewport dimensions must be nonzero".into(),
-        ));
-    }
-    if width > MAX_LOGICAL_DIMENSION || height > MAX_LOGICAL_DIMENSION {
-        return Err(RuntimeError::LimitExceeded(format!(
-            "live viewport {width}x{height} exceeds {MAX_LOGICAL_DIMENSION}"
-        )));
-    }
+    validate_logical_dimensions(width, height)?;
     pixel_len(width, height)?;
     Ok(())
 }
 
 fn pixel_len(width: u32, height: u32) -> Result<usize, RuntimeError> {
-    let len = usize::try_from(width)
-        .ok()
-        .and_then(|width| {
-            usize::try_from(height)
-                .ok()
-                .and_then(|height| width.checked_mul(height))
-        })
-        .and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| RuntimeError::LimitExceeded("live pixel dimensions overflow".into()))?;
-    if len > MAX_PIXEL_BYTES {
-        return Err(RuntimeError::LimitExceeded(format!(
-            "live frame requires {len} bytes; limit is {MAX_PIXEL_BYTES}"
-        )));
-    }
-    Ok(len)
+    Ok(PhysicalFrameSize::new(width, height)?.byte_len)
 }
 
 fn checked_point(x: f64, y: f64) -> Result<Point<f32>, RuntimeError> {
@@ -8014,6 +7990,13 @@ mod tests {
         assert!(LiveRenderRequest::new(8193, 8193, 120).is_err());
         assert!(LiveRenderRequest::new(100, 50, 0).is_err());
         assert!(LiveRenderRequest::new(100, 50, MAX_LIVE_SCALE_NUMERATOR + 1).is_err());
+        assert!(LiveRenderRequest::new(16_384, 1, 480).is_err());
+        assert!(LiveRenderRequest::new(1, 16_384, 480).is_err());
+        assert!(LiveRenderRequest::new(16_321, 1, 480).is_err());
+        let thin = LiveRenderRequest::new(16_320, 1, 480).unwrap();
+        assert_eq!((thin.buffer_width, thin.buffer_height), (65_280, 4));
+        let tall = LiveRenderRequest::new(1, 16_383, 480).unwrap();
+        assert_eq!((tall.buffer_width, tall.buffer_height), (4, 65_532));
     }
 
     #[test]

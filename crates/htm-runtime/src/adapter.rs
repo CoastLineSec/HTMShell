@@ -1,5 +1,6 @@
 use crate::ExperimentalDocumentIdentity;
 use crate::error::RuntimeError;
+use crate::frame_geometry::PhysicalFrameSize;
 use crate::identity::IdentityRegistry;
 use crate::model::{
     Artifact, CornerRadii, DiagnosticMessage, DiagnosticNode, DiagnosticReport, ExperimentOptions,
@@ -65,7 +66,7 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
 }
 
 fn run_inner(package: &Path, options: ExperimentOptions) -> Result<ExperimentRun, RuntimeError> {
-    validate_viewport(&options)?;
+    let physical = validate_viewport(&options)?;
     let total_started = Instant::now();
     let read_started = Instant::now();
     let mut package_loader = crate::PackageSnapshotLoader::new();
@@ -85,10 +86,8 @@ fn run_inner(package: &Path, options: ExperimentOptions) -> Result<ExperimentRun
         root.clone(),
         Arc::clone(&audit),
     ));
-    let physical_width =
-        ((options.viewport.logical_width as f32) * options.viewport.scale_factor).round() as u32;
-    let physical_height =
-        ((options.viewport.logical_height as f32) * options.viewport.scale_factor).round() as u32;
+    let physical_width = physical.width;
+    let physical_height = physical.height;
 
     let document_identity = ExperimentalDocumentIdentity { serial: 1 };
     let parse_started = Instant::now();
@@ -319,19 +318,25 @@ fn run_inner(package: &Path, options: ExperimentOptions) -> Result<ExperimentRun
     })
 }
 
-fn validate_viewport(options: &ExperimentOptions) -> Result<(), RuntimeError> {
+fn validate_viewport(options: &ExperimentOptions) -> Result<PhysicalFrameSize, RuntimeError> {
     let viewport = options.viewport;
-    if viewport.logical_width == 0 || viewport.logical_height == 0 {
+    let geometry = PhysicalFrameSize::rounded(
+        viewport.logical_width,
+        viewport.logical_height,
+        f64::from(viewport.scale_factor),
+    )?;
+    headless_scale_numerator(viewport.scale_factor)?;
+    Ok(geometry)
+}
+
+fn headless_scale_numerator(scale: f32) -> Result<u32, RuntimeError> {
+    let numerator = (f64::from(scale) * 120.0).round();
+    if !numerator.is_finite() || !(1.0..=f64::from(u32::MAX)).contains(&numerator) {
         return Err(RuntimeError::InvalidPackage(
-            "viewport dimensions must be nonzero".into(),
+            "headless scale cannot be represented by the renderer's nonzero scale ratio".into(),
         ));
     }
-    if !viewport.scale_factor.is_finite() || viewport.scale_factor <= 0.0 {
-        return Err(RuntimeError::InvalidPackage(
-            "viewport scale must be positive and finite".into(),
-        ));
-    }
-    Ok(())
+    Ok(numerator as u32)
 }
 
 pub(crate) fn validate_document_limits(document: &HtmlDocument) -> Result<(), RuntimeError> {
@@ -440,7 +445,7 @@ fn render_png_retained(
     physical_height: u32,
     component_resources: &[crate::ComponentResourceUsage],
 ) -> Result<Vec<u8>, RuntimeError> {
-    let scale_numerator = (f64::from(viewport.scale_factor) * 120.0).round() as u32;
+    let scale_numerator = headless_scale_numerator(viewport.scale_factor)?;
     let mut reasons = FrameReasonSet::new();
     reasons.insert(FrameReason::ExplicitInvalidation);
     let frame = session
@@ -1018,6 +1023,72 @@ pub(crate) fn elapsed_ms(started: Instant) -> f64 {
 #[cfg(test)]
 mod png_tests {
     use super::*;
+
+    #[test]
+    fn headless_geometry_is_admitted_before_package_or_renderer_work() {
+        for viewport in [
+            ViewportSpec {
+                logical_width: 16_384,
+                logical_height: 1,
+                scale_factor: 4.0,
+                ..ViewportSpec::default()
+            },
+            ViewportSpec {
+                logical_width: 1,
+                logical_height: 16_384,
+                scale_factor: 4.0,
+                ..ViewportSpec::default()
+            },
+            ViewportSpec {
+                logical_width: 1,
+                logical_height: 1,
+                scale_factor: 0.1,
+                ..ViewportSpec::default()
+            },
+            ViewportSpec {
+                logical_width: 8_193,
+                logical_height: 8_193,
+                scale_factor: 1.0,
+                ..ViewportSpec::default()
+            },
+            ViewportSpec {
+                logical_width: 0,
+                ..ViewportSpec::default()
+            },
+            ViewportSpec {
+                scale_factor: f32::INFINITY,
+                ..ViewportSpec::default()
+            },
+            ViewportSpec {
+                scale_factor: f32::NAN,
+                ..ViewportSpec::default()
+            },
+            ViewportSpec {
+                scale_factor: f32::MAX,
+                ..ViewportSpec::default()
+            },
+        ] {
+            assert!(
+                validate_viewport(&ExperimentOptions {
+                    viewport,
+                    ..ExperimentOptions::default()
+                })
+                .is_err()
+            );
+        }
+        let geometry = validate_viewport(&ExperimentOptions {
+            viewport: ViewportSpec {
+                logical_width: 1_000,
+                logical_height: 1,
+                scale_factor: 65.28,
+                ..ViewportSpec::default()
+            },
+            ..ExperimentOptions::default()
+        })
+        .unwrap();
+        assert_eq!((geometry.width, geometry.height), (65_280, 65));
+        assert!(headless_scale_numerator(0.0001).is_err());
+    }
 
     fn decode(encoded: Vec<u8>) -> Vec<u8> {
         let mut reader = png::Decoder::new(std::io::Cursor::new(encoded))

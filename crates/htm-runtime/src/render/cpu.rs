@@ -7,6 +7,7 @@ use super::{
     SceneChangeKind, SceneRevision, build_retained_scene_with_resources,
     logical_damage_to_physical,
 };
+use crate::frame_geometry::PhysicalFrameSize;
 use crate::identity::IdentityRegistry;
 use crate::model::ViewportSpec;
 use crate::{ComponentResourceUsage, ExperimentalDocumentIdentity, RuntimeError};
@@ -41,13 +42,9 @@ impl Renderer for CpuReferenceRenderer {
         surface: RenderSurfaceId,
         target: RenderTarget,
     ) -> Result<(), BackendError> {
-        if target.width == 0 || target.height == 0 {
-            return Err(BackendError::new(
-                BackendErrorKind::TargetAllocation,
-                "CPU target dimensions must be nonzero",
-                true,
-            ));
-        }
+        PhysicalFrameSize::new(target.width, target.height).map_err(|error| {
+            BackendError::new(BackendErrorKind::TargetAllocation, error.to_string(), true)
+        })?;
         self.targets.insert(surface, target);
         Ok(())
     }
@@ -333,6 +330,7 @@ impl CpuRenderSession {
         force: bool,
         component_resources: &[ComponentResourceUsage],
     ) -> Result<Option<PreparedRender>, RuntimeError> {
+        PhysicalFrameSize::new(physical_width, physical_height)?;
         if scale_numerator == 0 || scale_denominator == 0 {
             return Err(RuntimeError::InvalidPackage(
                 "renderer scale numerator and denominator must be nonzero".into(),
@@ -652,6 +650,153 @@ mod tests {
             FrameReasonSet::new(),
             force,
         )
+    }
+
+    #[test]
+    fn cpu_fallback_target_never_narrows_an_out_of_range_dimension() {
+        let surface = RenderSurfaceId {
+            instance: 900,
+            generation: 1,
+        };
+        let mut renderer = CpuReferenceRenderer::default();
+        renderer
+            .create_target(
+                surface,
+                RenderTarget {
+                    width: 65_280,
+                    height: 1,
+                    pixel_format: PixelFormat::PremultipliedRgba8,
+                },
+            )
+            .unwrap();
+        for (width, height) in [(65_280, 1), (1, 65_532)] {
+            let rect = kurbo::Rect::new(
+                f64::from(width - 1),
+                f64::from(height - 1),
+                f64::from(width),
+                f64::from(height),
+            );
+            let pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
+                |target| {
+                    target.fill(
+                        peniko::Fill::NonZero,
+                        Affine::IDENTITY,
+                        peniko::Color::from_rgb8(255, 0, 0),
+                        None,
+                        &rect,
+                    );
+                },
+                width,
+                height,
+            );
+            assert_eq!(pixels.len(), width as usize * height as usize * 4);
+            assert_eq!(
+                &pixels[pixels.len() - 4..],
+                &[255, 0, 0, 255],
+                "fill {width}x{height}"
+            );
+
+            let image = peniko::ImageBrush::new(peniko::ImageData {
+                data: peniko::Blob::from(vec![0, 255, 0, 255]),
+                format: peniko::ImageFormat::Rgba8,
+                alpha_type: peniko::ImageAlphaType::AlphaPremultiplied,
+                width: 1,
+                height: 1,
+            });
+            let pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
+                |target| {
+                    target.draw_image(image.as_ref(), Affine::translate((rect.x0, rect.y0)));
+                },
+                width,
+                height,
+            );
+            assert_eq!(
+                &pixels[pixels.len() - 4..],
+                &[0, 255, 0, 255],
+                "raster {width}x{height}"
+            );
+
+            let pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
+                |target| {
+                    target.draw_box_shadow(
+                        Affine::IDENTITY,
+                        rect,
+                        peniko::Color::from_rgb8(0, 0, 255),
+                        0.0,
+                        0.0,
+                    );
+                },
+                width,
+                height,
+            );
+            assert_eq!(
+                &pixels[pixels.len() - 4..],
+                &[0, 0, 255, 255],
+                "rect/shadow {width}x{height}"
+            );
+        }
+        for (width, height) in [
+            (65_281, 1),
+            (1, 65_533),
+            (65_535, 1),
+            (65_536, 1),
+            (1, 65_536),
+            (8_193, 8_193),
+        ] {
+            assert_eq!(
+                renderer
+                    .create_target(
+                        surface,
+                        RenderTarget {
+                            width,
+                            height,
+                            pixel_format: PixelFormat::PremultipliedRgba8,
+                        }
+                    )
+                    .unwrap_err()
+                    .kind,
+                BackendErrorKind::TargetAllocation
+            );
+            assert_eq!(renderer.targets[&surface].width, 65_280);
+        }
+    }
+
+    #[test]
+    fn invalid_physical_geometry_preserves_the_accepted_scene_and_revision_counter() {
+        let mut document = document();
+        let identities = IdentityRegistry::from_document(&document);
+        let mut session = CpuRenderSession::default();
+        render(&mut session, &mut document, &identities, false)
+            .unwrap()
+            .unwrap();
+        let accepted = Arc::clone(session.current_scene().unwrap());
+        let revision_counter = session.next_revision;
+        assert!(matches!(
+            session.prepare_document_with_resources(
+                &mut document,
+                &identities,
+                ExperimentalDocumentIdentity { serial: 7 },
+                ViewportSpec {
+                    logical_width: 100,
+                    logical_height: 60,
+                    ..ViewportSpec::default()
+                },
+                RenderSurfaceId {
+                    instance: 11,
+                    generation: 3
+                },
+                65_536,
+                1,
+                120,
+                120,
+                FrameReasonSet::new(),
+                false,
+                &[],
+            ),
+            Err(RuntimeError::LimitExceeded(_))
+        ));
+        assert!(Arc::ptr_eq(&accepted, session.current_scene().unwrap()));
+        assert_eq!(session.next_revision, revision_counter);
     }
 
     fn render_html(html: &str, width: u32, height: u32) -> CpuFrame {

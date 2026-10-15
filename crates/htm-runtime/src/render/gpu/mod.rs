@@ -39,7 +39,7 @@ use vello::wgpu;
 pub(crate) const GPU_BACKEND_NAME: &str = "Vello";
 #[cfg(test)]
 pub(crate) const GPU_BACKEND_VERSION: &str = "0.9.0";
-pub(crate) const MAX_GPU_TARGET_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_GPU_TARGET_BYTES: u64 = crate::frame_geometry::MAX_FRAME_BYTES as u64;
 pub(crate) const MAX_GPU_CACHE_ENTRIES: usize = 16_384;
 pub(crate) const MAX_GPU_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const MAX_GPU_RESOURCE_BYTES: u64 = 64 * 1024 * 1024;
@@ -1235,13 +1235,9 @@ fn effect_coverage(effect: &SceneEffect) -> GpuCoverage {
 }
 
 fn validate_target(target: RenderTarget, info: &BackendInfo) -> Result<(), BackendError> {
-    if target.width == 0 || target.height == 0 {
-        return Err(BackendError::new(
-            BackendErrorKind::TargetAllocation,
-            "GPU target dimensions must be nonzero",
-            false,
-        ));
-    }
+    crate::frame_geometry::PhysicalFrameSize::new(target.width, target.height).map_err(
+        |error| BackendError::new(BackendErrorKind::TargetAllocation, error.to_string(), false),
+    )?;
     if target.pixel_format != PixelFormat::PremultipliedRgba8 {
         return Err(BackendError::new(
             BackendErrorKind::UnsupportedCapability,
@@ -1254,23 +1250,6 @@ fn validate_target(target: RenderTarget, info: &BackendInfo) -> Result<(), Backe
         return Err(BackendError::new(
             BackendErrorKind::TargetAllocation,
             "GPU target exceeds the adapter texture-dimension limit",
-            true,
-        ));
-    }
-    let bytes = u64::from(target.width)
-        .checked_mul(u64::from(target.height))
-        .and_then(|pixels| pixels.checked_mul(COPY_BYTES_PER_PIXEL.into()))
-        .ok_or_else(|| {
-            BackendError::new(
-                BackendErrorKind::TargetAllocation,
-                "GPU target byte calculation overflowed",
-                false,
-            )
-        })?;
-    if bytes > MAX_GPU_TARGET_BYTES {
-        return Err(BackendError::new(
-            BackendErrorKind::TargetAllocation,
-            "GPU target exceeds the HTMShell offscreen byte limit",
             true,
         ));
     }
@@ -2396,6 +2375,58 @@ mod tests {
                     pixel_format: PixelFormat::PremultipliedRgba8,
                 },
                 &info
+            )
+            .unwrap_err()
+            .kind,
+            BackendErrorKind::TargetAllocation
+        );
+        let wide_info = BackendInfo {
+            max_texture_dimension_2d: 131_072,
+            ..info.clone()
+        };
+        assert!(
+            validate_target(
+                RenderTarget {
+                    width: 65_280,
+                    height: 1,
+                    pixel_format: PixelFormat::PremultipliedRgba8,
+                },
+                &wide_info
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            validate_target(
+                RenderTarget {
+                    width: 65_281,
+                    height: 1,
+                    pixel_format: PixelFormat::PremultipliedRgba8,
+                },
+                &wide_info
+            )
+            .unwrap_err()
+            .kind,
+            BackendErrorKind::TargetAllocation
+        );
+        assert!(
+            validate_target(
+                RenderTarget {
+                    width: 1,
+                    height: 65_532,
+                    pixel_format: PixelFormat::PremultipliedRgba8,
+                },
+                &wide_info
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            validate_target(
+                RenderTarget {
+                    width: 1,
+                    height: 65_533,
+                    pixel_format: PixelFormat::PremultipliedRgba8,
+                },
+                &wide_info
             )
             .unwrap_err()
             .kind,

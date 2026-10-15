@@ -26,6 +26,18 @@ requirements, resources, damage, and finite diagnostic reasons. Renderers do
 not parse HTML or CSS, mutate documents, schedule frames, own native services,
 or select layer-shell policy.
 
+Physical target geometry is checked before rendering or allocation, including
+GPU targets that may fall back to CPU. Physical width must be between 1 and
+65,280 pixels, height between 1 and 65,532 pixels, and the RGBA8 pixel buffer
+must not exceed 256 MiB. The locked CPU rasterizer uses 16-bit coordinates and
+requires representable exclusive 256-pixel column and 4-pixel row tile ends,
+not merely dimensions that fit in 16 bits. A larger GPU-capable target is not
+accepted if portable fallback could not paint it. An adapter may impose
+a smaller texture limit. Logical viewport axes are limited to 16,384 pixels.
+Live fractional targets use coverage-preserving ceiling; headless targets keep
+nearest-pixel rounding and reject scales that produce a zero physical axis or
+an unrepresentable nonzero renderer scale ratio.
+
 ## Rendering paths
 
 The CPU renderer is the default reference renderer. Headless rendering and live
