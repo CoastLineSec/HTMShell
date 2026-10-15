@@ -1,6 +1,6 @@
 # State and actions
 
-HTMShell attaches typed behavior to ordinary HTML through seven built-in declarations. Declarations outside repeats require a unique, nonempty HTML `id`.
+HTMShell attaches typed behavior to ordinary HTML through 8 built-in declarations. Declarations outside repeats require a unique, nonempty HTML `id`.
 
 ## Text state
 

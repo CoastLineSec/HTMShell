@@ -1001,6 +1001,30 @@ fn foreground_filter_docs_and_example_cover_cpu_and_native_vello_boundaries() {
 }
 
 #[test]
+fn public_builtin_inventory_matches_the_registry() {
+    let root = workspace_root();
+    let registry = built_in_registry_names();
+    let guide = fs::read_to_string(root.join("docs/guide/state-and-actions.md")).unwrap();
+    let reference =
+        fs::read_to_string(root.join("docs/types/HTMShell.Elements/README.md")).unwrap();
+    assert!(guide.contains(&format!("through {} built-in declarations", registry.len())));
+    assert!(reference.contains(&format!(
+        "contains {} immutable built-in behavior declarations",
+        registry.len()
+    )));
+    let mut listed = reference
+        .lines()
+        .filter_map(|line| line.strip_prefix("- [`"))
+        .filter_map(|line| line.split_once("`]("))
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>();
+    listed.sort_unstable();
+    let mut expected = registry.to_vec();
+    expected.sort_unstable();
+    assert_eq!(listed, expected, "public built-in inventory has drifted");
+}
+
+#[test]
 fn typed_public_names_are_covered_by_the_reference() {
     let root = workspace_root();
     let reference = read_joined(&markdown_files(&root.join("docs/types")));

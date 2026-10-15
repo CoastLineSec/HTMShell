@@ -1,6 +1,6 @@
 # `HTMShell.Elements`
 
-The `HTMShell.Elements` module contains eight immutable built-in behavior declarations.
+The `HTMShell.Elements` module contains 8 immutable built-in behavior declarations.
 
 ## Elements
 
