@@ -222,7 +222,7 @@ The source stays owned by the original surface or component association. The cal
 
 All direct assignments, forwarding plans, kind checks, required values, and image consumers resolve before publication. A failed reference rejects the complete candidate and retains the last published snapshot. Assignment, forwarding, consumption, output instantiation, rendering, and device recovery perform no filesystem read, raster decode, or SVG parse. CPU and Vello reuse the existing immutable source paths. One prepared root may contain at most 16,384 concrete resource-reference values.
 
-Strict surface resources do not replace ordinary root resource loading. Existing root-relative images, external SVG, CSS resources, fonts, caching, and symlink behavior remain unchanged. Root `<img src="resource:name">` and root `<img src="input:name">` are still invalid.
+Strict surface resources do not replace ordinary root resource loading. Root-relative image lookup, CSS resources, fonts, caching, and the legacy root symlink policy remain separate from component catalogs. A root may load a self-contained external SVG file, but SVG secondary resources are forbidden, including references inside renamed or inline SVG. An external SVG file is not permission to load other files from that SVG. See the [root SVG resource policy](packages.md#root-svg-resources). Root `<img src="resource:name">` and root `<img src="input:name">` are still invalid.
 
 See the [resource-reference input reference](../types/HTMShell.Component/ResourceReferenceInput.md).
 
