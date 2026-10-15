@@ -433,10 +433,19 @@ impl PipeWireSource {
             .map(|started| (started + CONTROL_TIMEOUT).saturating_duration_since(now));
         let cadence = self
             .writes
-            .values()
-            .filter_map(|coordinator| coordinator.volume.as_ref())
-            .filter(|write| write.queued.is_some())
-            .map(|write| (write.started + VOLUME_WRITE_INTERVAL).saturating_duration_since(now))
+            .iter()
+            .filter_map(|(id, coordinator)| {
+                let write = coordinator.volume.as_ref()?;
+                let queued = write.queued.as_ref()?;
+                let node = self.snapshot().nodes.iter().find(|node| node.id == *id)?;
+                // Cadence can only advance a confirmed write. An unconfirmed
+                // write waits for its provider event or the control timeout.
+                (write.layout_generation == Some(node.audio.channel_layout_generation)
+                    && !node.audio.channels.is_empty()
+                    && volume_vectors_match(&node.audio.channels, &write.sent)
+                    && !volume_vectors_match(&node.audio.channels, queued))
+                .then(|| (write.started + VOLUME_WRITE_INTERVAL).saturating_duration_since(now))
+            })
             .min();
         let default_control = [
             self.preferred_sink_write.as_ref(),
@@ -2996,8 +3005,121 @@ mod tests {
         assert!(source.take_control_outcomes().is_empty());
         assert_eq!(
             source.retry_timeout(started + Duration::from_millis(5)),
+            Some(CONTROL_TIMEOUT - Duration::from_millis(5))
+        );
+
+        // The cadence deadline has elapsed, but the sent value remains
+        // unconfirmed. Repeated host turns must not request zero-time polls.
+        for elapsed in [20, 21, 100, 1_999] {
+            let elapsed = Duration::from_millis(elapsed);
+            source.reconcile_pending_writes(started + elapsed);
+            assert!(source.writes[&node].volume.is_some());
+            assert!(source.take_control_outcomes().is_empty());
+            assert_eq!(
+                source.retry_timeout(started + elapsed),
+                Some(CONTROL_TIMEOUT - elapsed)
+            );
+        }
+
+        source.reconcile_pending_writes(started + CONTROL_TIMEOUT);
+        assert!(source.writes.is_empty());
+        assert_eq!(source.retry_timeout(started + CONTROL_TIMEOUT), None);
+        assert_eq!(source.control_counters.vectors_timed_out, 1);
+        assert_eq!(
+            source.take_control_outcomes(),
+            vec![PipeWireControlOutcome {
+                control: control("volume"),
+                state: PipeWireControlState::Failed,
+            }]
+        );
+    }
+
+    #[test]
+    fn confirmed_queued_volume_intent_wakes_only_when_dispatch_can_progress() {
+        let mut source = source_with_audio_node();
+        let node = source.snapshot().nodes[0].id;
+        let started = Instant::now();
+        source.writes.insert(
+            node,
+            NodeWriteCoordinator {
+                mute: None,
+                volume: Some(PendingWrite {
+                    sent: source.snapshot().nodes[0].audio.channels.clone(),
+                    queued: Some(vec![model::FiniteVolume::new(0.25).unwrap(); 2]),
+                    started,
+                    layout_generation: Some(1),
+                    controls: pending_control(control("volume")),
+                }),
+            },
+        );
+        source.reconcile_pending_writes(started + Duration::from_millis(5));
+        assert_eq!(
+            source.retry_timeout(started + Duration::from_millis(5)),
             Some(Duration::from_millis(11))
         );
+        assert!(source.take_control_outcomes().is_empty());
+        assert_eq!(
+            source.retry_timeout(started + VOLUME_WRITE_INTERVAL),
+            Some(Duration::ZERO)
+        );
+
+        // No native transport is created by this model. A ready replacement
+        // reaches dispatch once, fails in containment, and leaves no deadline.
+        source.reconcile_pending_writes(started + VOLUME_WRITE_INTERVAL);
+        assert!(source.writes.is_empty());
+        assert_eq!(source.retry_timeout(started + VOLUME_WRITE_INTERVAL), None);
+        assert_eq!(source.control_counters.vectors_failed, 1);
+        assert_eq!(source.control_counters.volume_writes_sent, 0);
+        assert_eq!(
+            source.take_control_outcomes(),
+            vec![PipeWireControlOutcome {
+                control: control("volume"),
+                state: PipeWireControlState::Failed,
+            }]
+        );
+    }
+
+    #[test]
+    fn queued_volume_deadlines_clear_on_disconnect_demand_release_and_shutdown() {
+        for finish in 0..3 {
+            let mut source = source_with_audio_node();
+            let node = source.snapshot().nodes[0].id;
+            let started = Instant::now();
+            source.writes.insert(
+                node,
+                NodeWriteCoordinator {
+                    mute: None,
+                    volume: Some(PendingWrite {
+                        sent: vec![model::FiniteVolume::new(0.75).unwrap(); 2],
+                        queued: Some(vec![model::FiniteVolume::new(0.5).unwrap(); 2]),
+                        started,
+                        layout_generation: Some(1),
+                        controls: pending_control(control("volume")),
+                    }),
+                },
+            );
+            let now = started + Duration::from_millis(20);
+            match finish {
+                0 => source.disconnect(now, "modeled connection loss".into()),
+                1 => {
+                    source.set_demand(PipeWireDemand::default());
+                }
+                2 => source.shutdown(),
+                _ => unreachable!(),
+            }
+            assert!(source.writes.is_empty());
+            assert_eq!(
+                source.retry_timeout(now),
+                (finish == 0).then_some(RECONNECT_DELAYS[0])
+            );
+            assert_eq!(
+                source.take_control_outcomes(),
+                vec![PipeWireControlOutcome {
+                    control: control("volume"),
+                    state: PipeWireControlState::Unavailable,
+                }]
+            );
+        }
     }
 
     #[test]
