@@ -272,7 +272,26 @@ pub(crate) fn component_inline_style_is_forbidden(css: &str) -> bool {
 }
 
 fn forbidden_component_css_token(css: &str) -> Option<ComponentCssError> {
-    fn visit(parser: &mut Parser<'_, '_>, found: &mut Option<ComponentCssError>, depth: usize) {
+    component_css_token_preflight(css, true)
+}
+
+/// Bound token nesting before a recursive semantic value parser is entered.
+/// This shares the stylesheet walk, without applying stylesheet-only resource
+/// and selector restrictions to individual values.
+pub(crate) fn validate_css_value_nesting(css: &str) -> Result<(), ComponentCssError> {
+    component_css_token_preflight(css, false).map_or(Ok(()), Err)
+}
+
+fn component_css_token_preflight(
+    css: &str,
+    enforce_stylesheet_restrictions: bool,
+) -> Option<ComponentCssError> {
+    fn visit(
+        parser: &mut Parser<'_, '_>,
+        found: &mut Option<ComponentCssError>,
+        depth: usize,
+        enforce_stylesheet_restrictions: bool,
+    ) {
         let mut consecutive_colons = 0u8;
         while found.is_none() {
             let location = parser.current_source_location();
@@ -280,6 +299,7 @@ fn forbidden_component_css_token(css: &str) -> Option<ComponentCssError> {
                 break;
             };
             let finding = match &token {
+                _ if !enforce_stylesheet_restrictions => None,
                 Token::AtKeyword(name) if name.eq_ignore_ascii_case("import") => Some((
                     ComponentCssErrorKind::Import,
                     "CSS @import is not supported in component stylesheets",
@@ -372,7 +392,7 @@ fn forbidden_component_css_token(css: &str) -> Option<ComponentCssError> {
                     break;
                 }
                 let _ = parser.parse_nested_block(|nested| {
-                    visit(nested, found, depth + 1);
+                    visit(nested, found, depth + 1, enforce_stylesheet_restrictions);
                     Ok::<(), cssparser::ParseError<'_, ()>>(())
                 });
             }
@@ -382,7 +402,7 @@ fn forbidden_component_css_token(css: &str) -> Option<ComponentCssError> {
     let mut input = ParserInput::new(css);
     let mut parser = Parser::new(&mut input);
     let mut found = None;
-    visit(&mut parser, &mut found, 0);
+    visit(&mut parser, &mut found, 0, enforce_stylesheet_restrictions);
     found
 }
 
@@ -636,4 +656,29 @@ fn component_css_nesting_is_bounded_before_semantic_parsing() {
     }
     let css = format!(".card {{ --deep: {}; }}", nested(10_000));
     assert!(prepare_component_author_stylesheet(&css, "components/deep.css").is_err());
+}
+
+#[test]
+fn css_value_preflight_has_the_same_exact_bound_without_stylesheet_restrictions() {
+    let nested = |depth: usize| format!("{}red{}", "f(".repeat(depth), ")".repeat(depth));
+    assert!(validate_css_value_nesting(&nested(MAX_COMPONENT_CSS_NESTING)).is_ok());
+    for depth in [MAX_COMPONENT_CSS_NESTING + 1, 8_192] {
+        let error = validate_css_value_nesting(&nested(depth)).unwrap_err();
+        assert_eq!(error.kind, ComponentCssErrorKind::Parse);
+        assert!(error.message.contains("nesting exceeds 64"));
+    }
+    // Tokenization, rather than parentheses counting, excludes literal text and
+    // includes escaped function names and the other nested block forms.
+    assert!(
+        validate_css_value_nesting(&format!("'{}' /* {} */", "(".repeat(100), "(".repeat(100)))
+            .is_ok()
+    );
+    assert!(
+        validate_css_value_nesting(&format!("{}red{}", "f\\6f o(".repeat(65), ")".repeat(65)))
+            .is_err()
+    );
+    assert!(
+        validate_css_value_nesting(&format!("{}red{}", "[".repeat(65), "]".repeat(65))).is_err()
+    );
+    assert!(validate_css_value_nesting("url('not-a-color')").is_ok());
 }

@@ -1006,6 +1006,12 @@ fn parse_component_input_literal(
 }
 
 fn parse_component_color(value: &str) -> Result<ComponentColor, String> {
+    crate::stylesheet::validate_css_value_nesting(value).map_err(|error| {
+        format!(
+            "component color nesting is invalid at {}:{}: {}",
+            error.line, error.column, error.message,
+        )
+    })?;
     let url_data: UrlExtraData = Url::parse("htm-local://package/input")
         .expect("static component input URL is valid")
         .into();

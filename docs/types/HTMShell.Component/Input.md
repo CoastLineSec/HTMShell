@@ -53,6 +53,10 @@ Six literal types are available:
 | `color` | JSON string | Context-free CSS color | Resolves to canonical encoded-sRGB RGBA; no `currentColor` or variables |
 | `length` | JSON string | Finite `px` length or unitless zero | Normalizes to logical px; no percentages or context-dependent units |
 
+Color defaults and invocation literals reject CSS token nesting beyond 64
+levels before entering semantic color parsing. Strings and comments do not
+count as nested functions or blocks.
+
 The seventh type is `resource-reference`. It carries one immutable caller-owned raster or simple SVG source. Its declaration requires a nonempty unique `resourceTypes` set containing `raster`, `svg`, or both, plus `required: true`:
 
 ```json
