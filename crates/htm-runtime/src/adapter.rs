@@ -470,6 +470,41 @@ fn render_png_retained(
 }
 
 pub(crate) fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, RuntimeError> {
+    let expected = usize::try_from(width)
+        .ok()
+        .and_then(|width| {
+            usize::try_from(height)
+                .ok()
+                .and_then(|height| width.checked_mul(height))
+        })
+        .and_then(|pixels| pixels.checked_mul(4))
+        .filter(|_| width > 0 && height > 0)
+        .ok_or_else(|| RuntimeError::Png("invalid RGBA image dimensions".into()))?;
+    if rgba.len() != expected {
+        return Err(RuntimeError::Png(format!(
+            "RGBA image has {} bytes; expected {expected}",
+            rgba.len()
+        )));
+    }
+    // Frame pixels are premultiplied; PNG stores unassociated (straight) RGBA.
+    // Opaque images need no conversion or second full-frame allocation.
+    let straight: std::borrow::Cow<'_, [u8]> = if rgba.chunks_exact(4).any(|pixel| pixel[3] != 255)
+    {
+        let mut pixels = rgba.to_vec();
+        for pixel in pixels.chunks_exact_mut(4) {
+            let alpha = u16::from(pixel[3]);
+            for channel in &mut pixel[..3] {
+                *channel = if alpha == 0 {
+                    0
+                } else {
+                    ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8
+                };
+            }
+        }
+        std::borrow::Cow::Owned(pixels)
+    } else {
+        std::borrow::Cow::Borrowed(rgba)
+    };
     let mut encoded = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut encoded, width, height);
@@ -479,7 +514,7 @@ pub(crate) fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>
             .write_header()
             .map_err(|error| RuntimeError::Png(error.to_string()))?;
         writer
-            .write_image_data(rgba)
+            .write_image_data(&straight)
             .map_err(|error| RuntimeError::Png(error.to_string()))?;
         writer
             .finish()
@@ -979,4 +1014,62 @@ pub(crate) fn round(value: f32) -> f32 {
 
 pub(crate) fn elapsed_ms(started: Instant) -> f64 {
     started.elapsed().as_secs_f64() * 1000.0
+}
+
+#[cfg(test)]
+mod png_tests {
+    use super::*;
+
+    fn decode(encoded: Vec<u8>) -> Vec<u8> {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(encoded))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        pixels.truncate(info.buffer_size());
+        pixels
+    }
+
+    #[test]
+    fn png_export_unpremultiplies_without_changing_the_frame() {
+        let original = [
+            12, 34, 56, 0, 1, 0, 0, 1, 64, 32, 16, 128, 255, 12, 34, 255, 128, 0, 0, 128,
+        ];
+        let frame = original;
+        let pixels = decode(encode_png(&frame, 5, 1).unwrap());
+        assert_eq!(frame, original);
+        assert_eq!(
+            pixels,
+            [
+                0, 0, 0, 0, 255, 0, 0, 1, 128, 64, 32, 128, 255, 12, 34, 255, 255, 0, 0, 128
+            ]
+        );
+        let composite = |source: u8, alpha: u8, background: u8| {
+            ((u32::from(source) * u32::from(alpha)
+                + u32::from(background) * (255 - u32::from(alpha))
+                + 127)
+                / 255) as u8
+        };
+        let red = &pixels[16..20];
+        assert_eq!(composite(red[0], red[3], 0), 128);
+        assert_eq!(composite(red[0], red[3], 255), 255);
+        assert_eq!(composite(red[1], red[3], 255), 127);
+    }
+
+    #[test]
+    fn png_export_preserves_opaque_pixels_and_checks_dimensions() {
+        let opaque = [10, 20, 30, 255, 40, 50, 60, 255];
+        assert_eq!(decode(encode_png(&opaque, 2, 1).unwrap()), opaque);
+        for (bytes, width, height) in [
+            (&opaque[..], 0, 1),
+            (&opaque[..], 2, 0),
+            (&opaque[..7], 2, 1),
+            (&opaque[..], u32::MAX, u32::MAX),
+        ] {
+            assert!(matches!(
+                encode_png(bytes, width, height),
+                Err(RuntimeError::Png(_))
+            ));
+        }
+    }
 }

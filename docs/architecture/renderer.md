@@ -23,6 +23,11 @@ shared-memory presentation consume the same retained scene and frame-plan
 contract. Exact CPU fixtures remain the source of truth for deterministic
 pixels.
 
+Internal CPU frames use premultiplied RGBA8 for rendering and native buffer
+conversion. Headless PNG exports convert to straight RGBA8 at serialization,
+as required by PNG, without changing the retained frame pixels. Fully
+transparent exported pixels have zero RGB.
+
 CPU foreground filters isolate the complete element SourceGraphic in a bounded image. The reference compositor applies normalized brightness, contrast, grayscale, hue rotation, invert, opacity, saturation, sepia, blur, and drop-shadow stages from left to right in encoded sRGB. Color runs use safe straight-RGBA matrix processing, while blur convolves canonical premultiplied RGBA with transparent-black edge samples. Direct separable Gaussian convolution handles sigma below 2 physical pixels; a deterministic three-box approximation handles larger sigma. Drop shadow extracts the current stage alpha into a bounded scalar mask, reuses the blur primitives, colors and offsets the mask, and composites the source above it. Scratch and output images share the existing per-surface effect budget. Backdrop filters remain outside this execution path.
 
 The optional `gpu-renderer` build feature provides an experimental Vello
