@@ -451,11 +451,12 @@ impl StateBindingKey {
             | Self::PipeWireConfiguredSourceCanSetMute
             | Self::PipeWireConfiguredSourceCanClear => StateBindingScope::Process,
             Self::OutputLabel
-            | Self::OutputScale
             | Self::OverlayStatus
             | Self::OverlayActivationCount
             | Self::ShellLastAction => StateBindingScope::Output,
-            Self::SurfaceTemplateId | Self::SurfaceScaleProfile => StateBindingScope::Surface,
+            Self::OutputScale | Self::SurfaceTemplateId | Self::SurfaceScaleProfile => {
+                StateBindingScope::Surface
+            }
         }
     }
 
@@ -4874,6 +4875,10 @@ mod tests {
         assert_eq!(
             StateBindingKey::OutputLabel.scope(),
             StateBindingScope::Output
+        );
+        assert_eq!(
+            StateBindingKey::OutputScale.scope(),
+            StateBindingScope::Surface
         );
         assert_eq!(
             StateBindingKey::SurfaceTemplateId.scope(),

@@ -178,7 +178,7 @@ The public source table is the existing finite non-contextual `StateBindingKey` 
 | `pipewire.configured_source.can_set_mute` | process | string, boolean, token |
 | `pipewire.configured_source.can_clear` | process | string, boolean, token |
 | `output.label` | output | string |
-| `output.scale` | output | string |
+| `output.scale` | surface | string |
 | `surface.template_id` | surface | string |
 | `surface.scale_profile` | surface | token |
 | `overlay.status` | output | string, token |
@@ -194,6 +194,12 @@ The immutable reference value retains one finite source key, its projection type
 The provider or surface owns the source. The final component instance owns each consumer binding. Passing the same source at two call sites creates two assignments, while several consumers may share the provider source and existing provider state. Component instance identity does not depend on a current state value.
 
 During live activation, the host attaches the actual numeric output generation and logical surface-instance generation. Live source identity combines the finite route, that resolved scope, and the provider connection epoch and source generation. Panel and overlay consumers on one output share output-scoped source identity; another output does not. Process-scoped identities contain no output name or document identity. A headless prepared value has no invented output scope or provider epoch.
+
+Despite its existing name, `output.scale` is surface-scoped: it is the consuming
+surface's effective compositor-preferred scale. A panel and overlay on the same
+output can have different values and do not share that source identity. A retained
+surface keeps its identity across close/reopen; runtime removal and re-creation
+produce a fresh surface identity.
 
 Provider-backed value versions contain the connection epoch, source generation, and semantic sequence from the existing Clock, UPower, Power Profiles, or PipeWire snapshot. Stale versions cannot replace newer live metadata or values. Shell-owned scalar routes use the host scope generation rather than an external transport epoch; they do not currently expose a provider semantic sequence, so that version is omitted rather than fabricated.
 

@@ -923,21 +923,23 @@ fn state_reference_identities_share_sources_but_are_output_local() {
 #[test]
 fn live_source_identity_uses_actual_scope_and_provider_incarnation() {
     use htm_runtime::{
-        LiveStateScope, StateProviderIdentity, StateProviderIncarnation, StateValueVersion,
+        LiveStateScope, StateBindingScope, StateProviderIdentity, StateProviderIncarnation,
+        StateValueVersion,
     };
     let fixture = Fixture::new();
     let inputs = format!(
-        "[{},{},{}]",
+        "[{},{},{},{}]",
         state_input("time", "string"),
         state_input("output", "string"),
-        state_input("surface-label", "string")
+        state_input("surface-label", "string"),
+        state_input("scale", "string")
     );
     fixture.package(
         &format!("[{}]", export("state-label", &inputs)),
-        r#"<template data-htm-component="state-label"><span data-htm-element="state-text" data-htm-bind="input.time"></span><span data-htm-element="state-text" data-htm-bind="input.output"></span><span data-htm-element="state-text" data-htm-bind="input.surface-label"></span></template>"#,
-        r#"[{"name":"time","source":"clock.time","valueType":"string"},{"name":"output","source":"output.label","valueType":"string"},{"name":"surface-label","source":"surface.template_id","valueType":"string"}]"#,
+        r#"<template data-htm-component="state-label"><span data-htm-element="state-text" data-htm-bind="input.time"></span><span data-htm-element="state-text" data-htm-bind="input.output"></span><span data-htm-element="state-text" data-htm-bind="input.surface-label"></span><span data-htm-element="state-text" data-htm-bind="input.scale"></span></template>"#,
+        r#"[{"name":"time","source":"clock.time","valueType":"string"},{"name":"output","source":"output.label","valueType":"string"},{"name":"surface-label","source":"surface.template_id","valueType":"string"},{"name":"scale","source":"output.scale","valueType":"string"}]"#,
         "[]",
-        r#"<htm-use component="state-label" input-time="state:time" input-output="state:output" input-surface-label="state:surface-label"></htm-use>"#,
+        r#"<htm-use component="state-label" input-time="state:time" input-output="state:output" input-surface-label="state:surface-label" input-scale="state:scale"></htm-use>"#,
     );
     let snapshot = PackageSnapshotLoader::new()
         .load_manifest(fixture.root.join("shell.json"))
@@ -977,6 +979,23 @@ fn live_source_identity_uses_actual_scope_and_provider_incarnation() {
     other
         .activate_state_reference_scopes(11, 2, 103, 9)
         .unwrap();
+    assert_eq!(
+        StateBindingKey::OutputScale.scope(),
+        StateBindingScope::Surface
+    );
+    // Preferred scale belongs to each surface even on one shared output.
+    for (live, scale) in [
+        (&mut first, "Scale: 1.25×"),
+        (&mut overlay, "Scale: 1.50×"),
+        (&mut other, "Scale: 2.00×"),
+    ] {
+        assert_eq!(
+            live.apply_bound_text(&[(StateBindingKey::OutputScale, scale.into())])
+                .unwrap()
+                .changed_elements,
+            1
+        );
+    }
     assert!(
         first
             .activate_state_reference_scopes(11, 2, 103, 9)
@@ -1002,6 +1021,22 @@ fn live_source_identity_uses_actual_scope_and_provider_incarnation() {
     assert_eq!(a[1].source_identity, b[1].source_identity);
     assert_ne!(a[1].source_identity, c[1].source_identity);
     assert_ne!(a[2].source_identity, b[2].source_identity);
+    assert_ne!(a[3].source_identity, b[3].source_identity);
+    assert_ne!(a[3].source_identity, c[3].source_identity);
+    assert_eq!(
+        a[3].resolved_scope,
+        Some(LiveStateScope::Surface {
+            owner: 101,
+            generation: 7
+        })
+    );
+    assert_eq!(
+        b[3].resolved_scope,
+        Some(LiveStateScope::Surface {
+            owner: 102,
+            generation: 8
+        })
+    );
     assert_eq!(
         a[1].resolved_scope,
         Some(LiveStateScope::Output {
@@ -1011,6 +1046,26 @@ fn live_source_identity_uses_actual_scope_and_provider_incarnation() {
     );
     assert_ne!(a[0].binding_identity, b[0].binding_identity);
     assert_ne!(a[0].assignment_identity, b[0].assignment_identity);
+    // A retained close/reopen keeps the runtime and logical instance. A new
+    // preferred scale changes its value, not its ownership identity.
+    overlay
+        .activate_state_reference_scopes(10, 1, 102, 8)
+        .unwrap();
+    overlay
+        .apply_bound_text(&[(StateBindingKey::OutputScale, "Scale: 1.75×".into())])
+        .unwrap();
+    assert_eq!(b[3], overlay.live_state_consumer_metadata()[3]);
+    let mut readded = load();
+    readded
+        .activate_state_reference_scopes(10, 2, 104, 10)
+        .unwrap();
+    readded
+        .apply_bound_text(&[(StateBindingKey::OutputScale, "Scale: 1.75×".into())])
+        .unwrap();
+    let readded_metadata = readded.live_state_consumer_metadata();
+    assert_ne!(b[3].source_identity, readded_metadata[3].source_identity);
+    assert_ne!(b[3].binding_identity, readded_metadata[3].binding_identity);
+    assert_ne!(a[1].source_identity, readded_metadata[1].source_identity);
     let reconnected = StateValueVersion {
         incarnation: StateProviderIncarnation {
             connection_epoch: 3,

@@ -1,14 +1,15 @@
 # `Output`
 
-**Module:** `HTMShell.State` | **Kind:** State group | **Scope:** Output
+**Module:** `HTMShell.State` | **Kind:** State group | **Scope:** Per key
 
-Output state describes the output associated with one surface instance.
+Output state describes the output associated with one surface instance. The label
+is output-scoped; the effective preferred scale is surface-scoped.
 
 ## Keys
 
 ### `output.label`
 
-**Presentation:** Text
+**Presentation:** Text | **Scope:** Output
 
 Format:
 
@@ -22,7 +23,7 @@ The label comes from the current Wayland output name when available. Otherwise H
 
 ### `output.scale`
 
-**Presentation:** Text
+**Presentation:** Text | **Scope:** Surface
 
 Format:
 
@@ -31,6 +32,14 @@ Scale: 1.60×
 ```
 
 The value uses the effective compositor-provided scale and two decimal places. It changes when the surface's effective preferred scale changes.
+
+The existing key remains `output.scale`, but it describes this surface rather
+than one shared output value. A panel and Details overlay on the same output can
+have different compositor-preferred scales, particularly before a retained
+overlay is first mapped. Their scale sources therefore have different surface
+identities. Closing and reopening a retained surface preserves its identity;
+removing and recreating its runtime creates a new identity. This does not change
+buffer scaling or the compositor's preferred-scale behavior.
 
 ## Usage
 
