@@ -9,6 +9,7 @@ HTMShell currently runs from its Cargo workspace. There is no packaged installat
 - Development files for the system `libdbus-1` library
 - Development headers and libraries for `libpipewire-0.3` and `libspa-0.2`
 - Clang and `libclang`, used to generate the PipeWire and SPA Rust bindings
+- DejaVu Sans fonts for the reference pixel tests
 
 These are build-time requirements, including for a CPU-only build. PipeWire is a
 host build dependency even when no audio service is used at runtime.
