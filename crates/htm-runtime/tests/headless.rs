@@ -432,7 +432,8 @@ fn retained_renderer_matches_the_tracked_basic_shell_pixels() {
     .expect("retained renderer should render the tracked fixture");
     for artifact in &run.artifacts {
         let expected = std::fs::read(
-            root.join("output")
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/goldens/basic-shell")
                 .join(format!("{}.png", artifact.phase.filename())),
         )
         .expect("tracked baseline PNG");
