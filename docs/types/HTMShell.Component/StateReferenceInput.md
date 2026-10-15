@@ -201,12 +201,14 @@ Source identity, surface authorization identity, direct assignment identity, for
 
 ## Availability and updates
 
-A valid binding remains published while its provider initializes, disconnects, reconnects, or lacks a current value. Availability uses the existing projections:
+A valid binding remains published while its provider initializes, disconnects, reconnects, or lacks a current value. A reference preserves the existing source projection; availability is not a blanket replacement of every value:
 
 - `string` uses the source's existing explicit unavailable text;
-- `number` uses the unknown numeric projection and is never coerced to zero;
-- `boolean` uses `None`;
+- an unknown numeric measurement uses the unknown numeric projection and is never coerced to zero;
+- an unknown Boolean value uses `None`;
 - `token` uses the source's existing finite unavailable or unknown token.
+
+Readiness and capability predicates can have a known `false` value while a service is unavailable. For example, `pipewire.ready` and unavailable `can_set_volume` capabilities are false, not unknown. Current collection counts, including `pipewire.node_count`, `upower.device_count`, and `power_profile.hold_count`, are zero when the source exposes an empty collection. These are source-defined values, not conversions of unknown measurements. Consult the source's service reference for its precise availability behavior.
 
 No hidden literal fallback or null value is synthesized. Reconnection updates the provider generation or semantic value version without recreating the component instance.
 
