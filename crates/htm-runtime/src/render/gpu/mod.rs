@@ -13,7 +13,9 @@ pub use live::{
     LiveGpuStatistics, LiveWaylandHandle, PendingLiveGpuFrame,
 };
 
-use super::cpu::{CpuPreparedScene, CpuReferenceRenderer};
+use super::cpu::CpuPreparedScene;
+#[cfg(test)]
+use super::cpu::CpuReferenceRenderer;
 use super::cpu_effects::{CpuEffectPlan, collect_effect_plans};
 use super::{
     BackendError, BackendErrorKind, DamageRegion, FramePlan, PixelFormat, RenderResult,
@@ -21,6 +23,7 @@ use super::{
     SceneResourceId, SceneResourceVersion, SceneRevision, logical_damage_to_physical,
 };
 use crate::ExperimentalDocumentIdentity;
+#[cfg(test)]
 use anyrender::PaintScene;
 use kurbo::Affine;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,7 +35,9 @@ use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use std::time::{Duration, Instant};
 use vello::wgpu;
 
+#[cfg(test)]
 pub(crate) const GPU_BACKEND_NAME: &str = "Vello";
+#[cfg(test)]
 pub(crate) const GPU_BACKEND_VERSION: &str = "0.9.0";
 pub(crate) const MAX_GPU_TARGET_BYTES: u64 = 256 * 1024 * 1024;
 pub(crate) const MAX_GPU_CACHE_ENTRIES: usize = 16_384;
@@ -51,6 +56,7 @@ pub(crate) enum GpuCoverage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 pub(crate) enum RenderPath {
     Gpu,
     CpuFallback,
@@ -320,6 +326,10 @@ impl GpuPreparedScene {
 }
 
 struct OffscreenTarget {
+    #[allow(
+        dead_code,
+        reason = "records target allocation generation; current painter does not consume this metadata"
+    )]
     generation: TargetGeneration,
     descriptor: RenderTarget,
     texture: wgpu::Texture,
@@ -359,6 +369,7 @@ pub(crate) struct VelloOffscreenRenderer {
 }
 
 impl VelloOffscreenRenderer {
+    #[cfg(test)]
     pub(crate) fn new(force_software_adapter: bool) -> Result<Self, BackendError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         Self::new_with_instance(instance, force_software_adapter, None)
@@ -498,6 +509,7 @@ impl VelloOffscreenRenderer {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn info(&self) -> &BackendInfo {
         &self.info
     }
@@ -1026,6 +1038,7 @@ impl Drop for VelloOffscreenRenderer {
     }
 }
 
+#[cfg(test)]
 pub(crate) struct OffscreenRenderer {
     gpu: Option<VelloOffscreenRenderer>,
     cpu: CpuReferenceRenderer,
@@ -1033,6 +1046,7 @@ pub(crate) struct OffscreenRenderer {
     last_gpu_error: Option<BackendErrorKind>,
 }
 
+#[cfg(test)]
 impl OffscreenRenderer {
     pub(crate) fn new(force_software_adapter: bool) -> Self {
         match VelloOffscreenRenderer::new(force_software_adapter) {

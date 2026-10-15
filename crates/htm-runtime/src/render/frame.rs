@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+#[cfg(test)]
 pub const FRAME_PLAN_SCHEMA_VERSION: &str = "htmshell.internal-frame-plan.v1";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -33,6 +34,10 @@ pub type FrameReasonSet = BTreeSet<FrameReason>;
 /// Presentation objects and backend-private resources deliberately do not
 /// cross this boundary.
 #[derive(Debug, Clone)]
+#[allow(
+    dead_code,
+    reason = "neutral frame metadata is consumed by diagnostics and backend-specific paths, not every production backend"
+)]
 pub struct FramePlan {
     pub surface: RenderSurfaceId,
     pub document: ExperimentalDocumentIdentity,
@@ -55,6 +60,7 @@ pub struct FramePlan {
 }
 
 impl FramePlan {
+    #[cfg(test)]
     pub fn deterministic_json(&self) -> Result<Vec<u8>, serde_json::Error> {
         #[derive(Serialize)]
         struct Diagnostic<'a> {

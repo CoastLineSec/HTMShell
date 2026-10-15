@@ -1,6 +1,5 @@
 use super::partial::{
-    DAMAGE_TILE_GUARD, DAMAGE_TILE_SIZE, DamageRenderDecision, LiveGpuFrameMode,
-    bounded_wayland_damage, select_damage_work,
+    DamageRenderDecision, LiveGpuFrameMode, bounded_wayland_damage, select_damage_work,
 };
 use super::{
     BackendError, BackendErrorKind, DeviceGeneration, GpuCoverage, GpuPreparedScene, RenderTarget,

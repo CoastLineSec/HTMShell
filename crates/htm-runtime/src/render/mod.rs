@@ -7,11 +7,12 @@ mod damage;
 mod effects;
 mod frame;
 #[cfg(feature = "gpu-renderer")]
-#[allow(dead_code)]
 mod gpu;
 mod scene;
 
-pub(crate) use cpu::{CpuRenderSession, PreparedRender};
+pub(crate) use cpu::CpuRenderSession;
+#[cfg(feature = "gpu-renderer")]
+pub(crate) use cpu::PreparedRender;
 #[cfg(all(feature = "gpu-renderer", test))]
 pub(crate) use gpu::{BackendInfo, render_prepared_for_test};
 #[cfg(feature = "gpu-renderer")]
@@ -19,34 +20,47 @@ pub use gpu::{
     LiveGpuBackendInfo, LiveGpuConfiguration, LiveGpuError, LiveGpuErrorKind, LiveGpuPresenter,
     LiveGpuStatistics, LiveWaylandHandle, PendingLiveGpuFrame,
 };
-pub(crate) use scene::{build_retained_scene, build_retained_scene_with_resources};
+#[cfg(all(test, feature = "gpu-renderer"))]
+pub(crate) use scene::build_retained_scene;
+pub(crate) use scene::build_retained_scene_with_resources;
 
 pub use contract::{
     BackendError, BackendErrorKind, PixelFormat, RenderResult, RenderTarget, Renderer,
 };
-pub use damage::{DamageRegion, MAX_DAMAGE_RECTS, PhysicalDamageRect, logical_damage_to_physical};
+#[cfg(feature = "gpu-renderer")]
+pub use damage::PhysicalDamageRect;
+pub use damage::{DamageRegion, logical_damage_to_physical};
+#[cfg(all(test, feature = "gpu-renderer"))]
+pub use effects::BlurEffect;
+#[cfg(any(test, feature = "gpu-renderer"))]
+pub use effects::ColorEffectKind;
+#[cfg(test)]
+pub use effects::{CanonicalF32, ColorEffect, EffectColor, ForegroundEffectColorSpace};
 pub use effects::{
-    BlurEffect, CanonicalF32, ColorEffect, ColorEffectKind, ColorMatrix, ColorMatrixRun,
-    DropShadowEffect, EffectColor, FOREGROUND_EFFECT_COMPOSITION_ORDER, ForegroundEffect,
-    ForegroundEffectAlphaModel, ForegroundEffectBackendCoverage, ForegroundEffectColorSpace,
-    ForegroundEffectCompositionStage, ForegroundEffectCoverage, ForegroundEffectId,
+    DropShadowEffect, ForegroundEffect, ForegroundEffectCoverage, ForegroundEffectId,
     ForegroundEffectLayerMetadata, ForegroundEffectList, ForegroundEffectRejection,
-    ForegroundEffectRole, ForegroundEffectVersion, MAX_ACTIVE_FILTERED_ELEMENTS_PER_SURFACE,
-    MAX_EFFECT_IMAGE_BYTES, MAX_EFFECT_LAYER_DIMENSION, MAX_EFFECT_PIPELINE_VARIANTS,
+    MAX_ACTIVE_FILTERED_ELEMENTS_PER_SURFACE, MAX_EFFECT_IMAGE_BYTES, MAX_EFFECT_LAYER_DIMENSION,
     MAX_EFFECT_SURFACE_BYTES, MAX_FILTER_DECLARATIONS_PER_DOCUMENT, MAX_FILTER_NESTING_DEPTH,
-    MAX_FOREGROUND_BLUR_SIGMA, MAX_FOREGROUND_EFFECT_EXPANSION, MAX_FOREGROUND_EFFECT_FACTOR,
-    MAX_FOREGROUND_EFFECT_FUNCTIONS, MAX_FOREGROUND_EFFECT_SERIALIZED_BYTES,
-    MAX_FOREGROUND_SHADOW_OFFSET, MAX_HUE_ROTATION_TURNS,
 };
-pub use frame::{
-    FRAME_PLAN_SCHEMA_VERSION, FramePlan, FrameReason, FrameReasonSet, RenderSurfaceId,
-};
+#[cfg(feature = "gpu-renderer")]
+pub use effects::{MAX_EFFECT_PIPELINE_VARIANTS, MAX_FOREGROUND_EFFECT_FUNCTIONS};
+pub use frame::{FramePlan, FrameReason, FrameReasonSet, RenderSurfaceId};
+#[cfg(feature = "gpu-renderer")]
+pub use scene::ResourceLifecycle;
+#[cfg(test)]
+pub use scene::SceneBounds;
+#[cfg(all(test, feature = "gpu-renderer"))]
+pub use scene::SceneResource;
+#[cfg(test)]
 pub use scene::{
-    MAX_RETAINED_RESOURCES, MAX_SCENE_CHILDREN, MAX_SCENE_DELTA_ENTRIES, MAX_SCENE_DEPTH,
-    MAX_SCENE_NODES, ResourceChange, ResourceKind, ResourceLifecycle, ResourceOwner, RetainedScene,
-    SceneBounds, SceneChangeKind, SceneDelta, SceneEffect, SceneNode, SceneNodeChange, SceneNodeId,
-    SceneNodeKind, SceneResource, SceneResourceId, SceneResourceKey, SceneResourceVersion,
-    SceneRevision, SceneSubpart,
+    ResourceChange, ResourceOwner, SceneNode, SceneNodeChange, SceneNodeId, SceneResourceKey,
+    SceneSubpart,
+};
+#[cfg(any(test, feature = "gpu-renderer"))]
+pub use scene::{ResourceKind, SceneNodeKind};
+pub use scene::{
+    RetainedScene, SceneChangeKind, SceneDelta, SceneEffect, SceneResourceId, SceneResourceVersion,
+    SceneRevision,
 };
 
 pub(crate) fn stable_hash_bytes(bytes: &[u8]) -> u64 {

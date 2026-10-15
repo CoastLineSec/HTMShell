@@ -18,6 +18,13 @@ pub struct RenderTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(feature = "gpu-renderer"),
+    allow(
+        dead_code,
+        reason = "finite shared backend error vocabulary includes GPU-only failures"
+    )
+)]
 pub enum BackendErrorKind {
     BackendUnavailable,
     AdapterUnavailable,
@@ -118,6 +125,13 @@ pub trait Renderer {
         live: &[(SceneResourceId, SceneResourceVersion)],
     ) -> Result<(), BackendError>;
 
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "backend reset contract is exercised by recovery tests; live recovery reconstructs its backend"
+        )
+    )]
     fn reset(&mut self) -> Result<(), BackendError>;
 
     fn release_target(&mut self, surface: RenderSurfaceId);

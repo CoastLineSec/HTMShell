@@ -92,6 +92,7 @@ pub enum ForegroundEffectAlphaModel {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+#[cfg(test)]
 pub enum ForegroundEffectCompositionStage {
     DescendantEffects,
     SourceGraphic,
@@ -102,6 +103,7 @@ pub enum ForegroundEffectCompositionStage {
     ParentFilteringAndStacking,
 }
 
+#[cfg(test)]
 pub const FOREGROUND_EFFECT_COMPOSITION_ORDER: [ForegroundEffectCompositionStage; 7] = [
     ForegroundEffectCompositionStage::DescendantEffects,
     ForegroundEffectCompositionStage::SourceGraphic,
@@ -327,6 +329,7 @@ impl ForegroundEffectList {
             .all(ForegroundEffect::is_visual_identity)
     }
 
+    #[cfg(test)]
     pub fn semantically_eq(&self, other: &Self) -> bool {
         self.color_space == other.color_space
             && self.alpha_model == other.alpha_model
@@ -341,6 +344,7 @@ impl ForegroundEffectList {
         })
     }
 
+    #[cfg(test)]
     pub fn structurally_compatible_with(&self, other: &Self) -> bool {
         self.functions.len() == other.functions.len()
             && self
@@ -403,6 +407,7 @@ impl ForegroundEffectList {
         output
     }
 
+    #[cfg(test)]
     pub fn color_matrix_runs(&self) -> Result<Vec<ColorMatrixRun>, ForegroundEffectRejection> {
         let mut runs = Vec::new();
         let mut start = None;
@@ -493,6 +498,7 @@ impl ColorMatrix {
         })
     }
 
+    #[cfg(test)]
     pub fn then(self, previous: Self) -> Result<Self, ForegroundEffectRejection> {
         let left = self.coefficients();
         let right = previous.coefficients();
@@ -511,6 +517,7 @@ impl ColorMatrix {
         Self::from_f64_rows(output)
     }
 
+    #[cfg(test)]
     pub fn serialize_canonical(&self) -> String {
         let mut output = String::from("rgba_affine_4x5_v1[");
         for (row_index, row) in self.coefficients.iter().enumerate() {
@@ -679,6 +686,7 @@ impl ColorMatrix {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg(test)]
 pub struct ColorMatrixRun {
     pub start: usize,
     pub function_count: usize,
@@ -827,6 +835,7 @@ pub(crate) fn normalize_computed_filter(
     ForegroundEffectList::from_functions(id, functions)
 }
 
+#[cfg(test)]
 pub(crate) fn validate_future_effect_layer_limits(
     width: u32,
     height: u32,

@@ -1,5 +1,15 @@
 # Renderer architecture
 
+## Review boundaries
+
+Production renderer modules do not suppress unused imports or dead code as a
+whole. Test-only offscreen facades, semantic probes, and diagnostic serializers
+are compiled for tests. The remaining dead-code allowances name the finite
+shared error vocabulary or retained metadata field they preserve and state why
+the current backend does not consume it. Keep future allowances equally narrow.
+Paint support must also cover retained invalidation, damage, and interaction;
+the [coverage matrix](paint-coverage.md) records those distinct boundaries.
+
 HTMShell builds one immutable retained scene from document, style, layout, text,
 SVG, image, and paint state. Scene nodes and individual resource usages use
 generation-scoped identities that do not depend on memory addresses, HTML IDs,

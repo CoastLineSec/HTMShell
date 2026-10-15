@@ -540,10 +540,12 @@ impl CpuRenderSession {
         self.full_repaint_pending = false;
     }
 
+    #[cfg(feature = "gpu-renderer")]
     pub(crate) fn reject_prepared(&mut self, recoverable: bool) {
         self.recovery_pending |= recoverable;
     }
 
+    #[cfg(any(test, feature = "gpu-renderer"))]
     pub(crate) fn request_full_repaint(&mut self) {
         self.full_repaint_pending = true;
     }
@@ -553,6 +555,7 @@ impl CpuRenderSession {
         self.next_revision
     }
 
+    #[cfg(test)]
     pub(crate) fn reset_backend(&mut self) -> Result<(), RuntimeError> {
         self.renderer.reset().map_err(runtime_backend_error)?;
         self.current_surface = None;
@@ -562,6 +565,7 @@ impl CpuRenderSession {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn current_scene(&self) -> Option<&Arc<RetainedScene>> {
         self.current_scene.as_ref()
     }

@@ -208,6 +208,7 @@ pub struct RetainedScene {
 }
 
 impl RetainedScene {
+    #[cfg(test)]
     pub fn node(&self, id: SceneNodeId) -> Option<&SceneNode> {
         self.nodes
             .binary_search_by_key(&id, |node| node.id)
@@ -215,6 +216,7 @@ impl RetainedScene {
             .map(|index| &self.nodes[index])
     }
 
+    #[cfg(test)]
     pub fn resource(
         &self,
         id: &SceneResourceId,
@@ -295,6 +297,7 @@ impl SceneDelta {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn build_retained_scene(
     document: &HtmlDocument,
     identities: &IdentityRegistry,

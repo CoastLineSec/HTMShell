@@ -13,7 +13,7 @@ use crate::render::{
     MAX_FOREGROUND_EFFECT_FUNCTIONS,
 };
 use anyrender::recording::RenderCommand;
-use anyrender::{ImageRenderer, PaintScene, Scene};
+use anyrender::{PaintScene, Scene};
 use kurbo::{Affine, Rect, Shape};
 use peniko::{ImageBrush, ImageData};
 use vello::wgpu;
@@ -207,6 +207,7 @@ pub(super) struct PackedColorOperations {
 }
 
 impl PackedColorOperations {
+    #[cfg(test)]
     pub(super) fn from_list(list: &ForegroundEffectList) -> Result<Self, BackendError> {
         Self::from_effects(&list.functions)
     }
@@ -275,6 +276,7 @@ impl PackedColorOperations {
         &self.bytes
     }
 
+    #[cfg(test)]
     pub(super) fn operation_count(&self) -> usize {
         self.operation_count
     }
