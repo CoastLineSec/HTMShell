@@ -1670,157 +1670,89 @@ fn pipewire_reference_is_derived_from_the_typed_public_inventory() {
 }
 
 #[test]
-fn private_pipewire_final_parity_is_complete_when_present() {
-    let path = workspace_root().join(".internal/research/pipewire-final-parity.md");
-    if !path.is_file() {
-        return;
+fn service_validation_contract_is_tracked_and_explicit() {
+    let root = workspace_root();
+    let contract = fs::read_to_string(root.join("docs/architecture/service-validation.md"))
+        .expect("the service validation contract is required in every checkout");
+    for name in ["Clock", "UPower", "Power Profiles", "PipeWire"] {
+        assert!(contract.contains(name), "missing service contract: {name}");
     }
-    let text = fs::read_to_string(&path).expect("private parity matrix is UTF-8");
-    let rows = text
-        .lines()
-        .filter(|line| line.starts_with("| PW-"))
-        .collect::<Vec<_>>();
-    assert_eq!(rows.len(), 101, "PipeWire parity row count changed");
-    for (index, row) in rows.iter().enumerate() {
+    assert!(contract.contains("not a proof of external API parity"));
+    assert!(!contract.contains(".internal"));
+}
+
+#[test]
+fn clock_public_contract_is_complete_without_private_evidence() {
+    let root = workspace_root();
+    let reference = read_joined(&[
+        root.join("docs/types/HTMShell.Services.Clock/Clock.md"),
+        root.join("docs/types/HTMShell.Elements/clock-text.md"),
+        root.join("docs/types/HTMShell.Actions/Clock.md"),
+    ]);
+    assert!(documented_name(&reference, "clock.time"));
+    for attribute in CLOCK_PUBLIC_ATTRIBUTES {
         assert!(
-            row.starts_with(&format!("| PW-{:03} |", index + 1)),
-            "PipeWire parity row ordering changed: {row}"
-        );
-        assert_eq!(
-            row.matches('|').count(),
-            12,
-            "PipeWire parity row must contain all eleven fields: {row}"
-        );
-        let fields = row.split('|').map(str::trim).collect::<Vec<_>>();
-        assert!(
-            matches!(
-                fields[10],
-                "IMPLEMENTED" | "EQUIVALENT" | "NOT APPLICABLE" | "DEFERRED BY JAMES"
-            ),
-            "invalid final PipeWire classification: {row}"
-        );
-        assert!(
-            !fields[11].is_empty(),
-            "PipeWire parity row omits notes: {row}"
+            reference.contains(attribute),
+            "undocumented clock attribute: {attribute}"
         );
     }
-    for unresolved in ["UNRESOLVED", "| PLANNED |", "| PENDING |", "TODO"] {
+    for conversion in CLOCK_FORMAT_CONVERSIONS {
         assert!(
-            !text.contains(unresolved),
-            "PipeWire parity matrix remains unresolved: {unresolved}"
+            ClockFormat::compile(conversion).is_ok(),
+            "invalid public clock conversion: {conversion}"
+        );
+        assert!(
+            reference.contains(conversion),
+            "undocumented clock conversion: {conversion}"
         );
     }
 }
 
 #[test]
-fn private_clock_parity_matrix_is_resolved_when_present() {
-    let path = workspace_root().join(".internal/research/system-clock-parity.md");
-    if !path.is_file() {
-        return;
-    }
-    let text = fs::read_to_string(&path).expect("private parity matrix is UTF-8");
-    for capability in [
-        "`date`",
-        "`hours`",
-        "`minutes`",
-        "`seconds`",
-        "`precision`",
-        "Hours precision",
-        "Minutes precision",
-        "Seconds precision",
-        "`enabled` default",
-        "`enabled: false`",
-        "Runtime enable",
-        "Multiple independent instances",
-        "Clock-change behavior",
-        "Formatted date and time",
-    ] {
+fn power_public_contract_is_complete_without_private_evidence() {
+    let root = workspace_root();
+    let reference = read_joined(&markdown_files(
+        &root.join("docs/types/HTMShell.Services.UPower"),
+    ));
+    for key in StateBindingKey::ALL.into_iter().filter(|key| {
+        ["battery.", "upower.", "power_profile."]
+            .iter()
+            .any(|prefix| key.as_str().starts_with(prefix))
+    }) {
         assert!(
-            text.contains(capability),
-            "SystemClock parity row is missing: {capability}"
+            documented_name(&reference, key.as_str()),
+            "undocumented power key: {}",
+            key.as_str()
         );
-    }
-    for unresolved in ["| PLANNED |", "UNRESOLVED", "TODO"] {
-        assert!(
-            !text.contains(unresolved),
-            "SystemClock parity matrix remains unresolved: {unresolved}"
-        );
-    }
-    for row in text
-        .lines()
-        .filter(|line| line.starts_with('|') && !line.starts_with("| ---"))
-    {
-        if row.contains("Quickshell capability") {
-            continue;
+        for token in key.token_values() {
+            assert!(
+                documented_name(&reference, token),
+                "undocumented power token: {token}"
+            );
         }
-        assert!(
-            row.ends_with("| EQUIVALENT |")
-                || row.ends_with("| IMPLEMENTED |")
-                || row.ends_with("| NOT APPLICABLE |")
-                || row.ends_with("| DEFERRED BY JAMES |"),
-            "invalid final parity classification: {row}"
-        );
     }
-}
-
-#[test]
-fn private_upower_parity_matrix_is_complete_when_present() {
-    let path = workspace_root().join(".internal/research/upower-parity.md");
-    if !path.is_file() {
-        return;
-    }
-    let text = fs::read_to_string(&path).expect("private parity matrix is UTF-8");
-    for capability in [
-        "`UPower.displayDevice`",
-        "`UPower.onBattery`",
-        "`UPower.devices`",
-        "`UPowerDevice.ready`",
-        "`UPowerDevice.model`",
-        "`UPowerDeviceState.toString`",
-        "`UPowerDeviceType.toString`",
-        "`PowerProfiles.profile`",
-        "`PowerProfiles.hasPerformanceProfile`",
-        "`PowerProfiles.holds`",
-        "`PowerProfiles.degradationReason`",
-        "`PowerProfile.toString`",
-        "`PerformanceDegradationReason.toString`",
-    ] {
+    for token in UPowerDeviceType::ALL
+        .into_iter()
+        .map(|value| value.token().as_str())
+        .chain(
+            UPowerDeviceState::ALL
+                .into_iter()
+                .map(|value| value.token().as_str()),
+        )
+        .chain(
+            PowerProfile::ALL
+                .into_iter()
+                .map(|value| value.token().as_str()),
+        )
+        .chain(
+            PerformanceDegradationReason::ALL
+                .into_iter()
+                .map(|value| value.token().as_str()),
+        )
+    {
         assert!(
-            text.contains(capability),
-            "UPower parity row is missing: {capability}"
-        );
-    }
-    for device_type in UPowerDeviceType::ALL {
-        assert!(
-            text.contains(&format!("`{}`", device_type.token().as_str()))
-                || text.contains(&format!("Type `{:?}`", device_type)),
-            "UPower device type parity row is missing: {device_type:?}"
-        );
-    }
-    for unresolved in ["| PENDING |", "UNRESOLVED", "TODO"] {
-        assert!(
-            !text.contains(unresolved),
-            "UPower parity matrix remains unresolved: {unresolved}"
-        );
-    }
-    let rows: Vec<_> = text
-        .lines()
-        .filter(|line| line.starts_with('|') && !line.starts_with("| ---"))
-        .filter(|line| !line.contains("Quickshell capability"))
-        .collect();
-    assert_eq!(rows.len(), 73, "UPower parity row count changed");
-    for row in rows {
-        assert_eq!(
-            row.matches('|').count(),
-            10,
-            "parity row must contain all nine fields: {row}"
-        );
-        assert!(
-            row.ends_with("| EQUIVALENT |")
-                || row.ends_with("| IMPLEMENTED |")
-                || row.ends_with("| NOT APPLICABLE |")
-                || row.ends_with("| DEFERRED BY JAMES |"),
-            "invalid final parity classification: {row}"
+            documented_name(&reference, token),
+            "undocumented power enum token: {token}"
         );
     }
 }

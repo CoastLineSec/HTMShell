@@ -38,3 +38,4 @@ HTMShell is an experimental native shell runtime authored with local HTML, CSS, 
 ## Architecture
 
 - [Renderer architecture](architecture/renderer.md)
+- [Service contract validation](architecture/service-validation.md)
