@@ -793,13 +793,37 @@ fn output_local_input_maps_are_isolated_and_create_no_runtime_demand() {
     let overlay_input = overlay.component_instances()[0].inputs();
     assert_eq!(panel_a_input.version(), panel_b_input.version());
     assert_ne!(panel_a_input.version(), overlay_input.version());
+    // Literal storage is immutable and can be shared; output-local identity
+    // belongs to the instances and consumers, not a duplicate allocation.
+    assert!(std::ptr::eq(panel_a_input.values(), panel_b_input.values()));
     assert!(!std::ptr::eq(
         panel_a_input.values(),
-        panel_b_input.values()
+        overlay_input.values()
     ));
+    let ComponentInputValue::String(mut detached) = panel_a_input.values()[0].value().clone()
+    else {
+        panic!("literal string expected");
+    };
+    detached.push_str(" locally changed");
+    assert_eq!(
+        panel_a_input.values()[0].value().canonical_string(),
+        "default value"
+    );
+    assert_eq!(
+        panel_b_input.values()[0].value().canonical_string(),
+        "default value"
+    );
+    assert_eq!(
+        overlay_input.values()[0].value().canonical_string(),
+        "different value"
+    );
     assert_ne!(
         panel_a.component_instances()[0].id(),
         panel_b.component_instances()[0].id()
+    );
+    assert_ne!(
+        panel_a.component_input_consumers()[0].instance_id(),
+        panel_b.component_input_consumers()[0].instance_id()
     );
     for document in [&panel_a, &panel_b, &overlay] {
         assert_eq!(

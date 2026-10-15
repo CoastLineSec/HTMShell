@@ -24,12 +24,15 @@ use serde::Serialize;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 use style_traits::ParsingMode;
 use stylo::parser::{Parse, ParserContext};
 use stylo::stylesheets::{CssRuleType, Origin, UrlExtraData};
 use stylo::values::specified;
 use url::Url;
+
+mod semantic_version;
+use semantic_version::{SemanticVersionBuilder, SharedSemanticVersion};
 
 pub const MAX_COMPONENT_NAME_BYTES: usize = 64;
 pub const MAX_COMPONENT_EXPORTS_PER_PACKAGE: usize = 256;
@@ -638,28 +641,56 @@ impl ComponentInputValue {
     }
 
     pub fn canonical_string(&self) -> String {
+        self.canonical_value().into_owned()
+    }
+
+    pub(crate) fn canonical_value(&self) -> std::borrow::Cow<'_, str> {
         match self {
-            Self::String(value) => value.clone(),
-            Self::Number(value) => value.canonical(),
-            Self::Boolean(value) => value.to_string(),
-            Self::Token(value) => value.as_str().to_owned(),
-            Self::Color(value) => value.canonical(),
-            Self::Length(value) => value.canonical(),
-            Self::ResourceReference(value) => value.deterministic_id().to_owned(),
-            Self::StateReference(value) => value.deterministic_id().to_owned(),
+            Self::String(value) => std::borrow::Cow::Borrowed(value),
+            Self::Number(value) => std::borrow::Cow::Owned(value.canonical()),
+            Self::Boolean(value) => {
+                std::borrow::Cow::Borrowed(if *value { "true" } else { "false" })
+            }
+            Self::Token(value) => std::borrow::Cow::Borrowed(value.as_str()),
+            Self::Color(value) => std::borrow::Cow::Owned(value.canonical()),
+            Self::Length(value) => std::borrow::Cow::Owned(value.canonical()),
+            Self::ResourceReference(value) => std::borrow::Cow::Borrowed(value.deterministic_id()),
+            Self::StateReference(value) => std::borrow::Cow::Borrowed(value.deterministic_id()),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ComponentInputDeclaration {
+    data: Arc<ComponentInputDeclarationData>,
+}
+
+#[derive(Debug)]
+struct ComponentInputDeclarationData {
     name: ComponentInputName,
     input_type: ComponentInputType,
     required: bool,
-    default: Option<ComponentInputValue>,
+    default: Option<Arc<ComponentInputValue>>,
     resource_types: Option<ComponentResourceKindSet>,
     state_value_type: Option<ComponentStateValueType>,
+    // Only an immutable literal plan is memoized. A weak back-reference avoids
+    // a declaration -> plan -> declaration ownership cycle.
+    default_bindings: Mutex<Weak<ComponentInputBindingsData>>,
 }
+
+impl PartialEq for ComponentInputDeclaration {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.data, &other.data)
+            || (self.name() == other.name()
+                && self.input_type() == other.input_type()
+                && self.required() == other.required()
+                && self.default() == other.default()
+                && self.resource_types() == other.resource_types()
+                && self.state_value_type() == other.state_value_type())
+    }
+}
+
+impl Eq for ComponentInputDeclaration {}
 
 impl ComponentInputDeclaration {
     pub(crate) fn new(
@@ -671,37 +702,40 @@ impl ComponentInputDeclaration {
         state_value_type: Option<ComponentStateValueType>,
     ) -> Self {
         Self {
-            name,
-            input_type,
-            required,
-            default,
-            resource_types,
-            state_value_type,
+            data: Arc::new(ComponentInputDeclarationData {
+                name,
+                input_type,
+                required,
+                default: default.map(Arc::new),
+                resource_types,
+                state_value_type,
+                default_bindings: Mutex::new(Weak::new()),
+            }),
         }
     }
 
     pub fn name(&self) -> &ComponentInputName {
-        &self.name
+        &self.data.name
     }
 
     pub fn input_type(&self) -> ComponentInputType {
-        self.input_type
+        self.data.input_type
     }
 
     pub fn required(&self) -> bool {
-        self.required
+        self.data.required
     }
 
     pub fn default(&self) -> Option<&ComponentInputValue> {
-        self.default.as_ref()
+        self.data.default.as_deref()
     }
 
     pub fn resource_types(&self) -> Option<ComponentResourceKindSet> {
-        self.resource_types
+        self.data.resource_types
     }
 
     pub fn state_value_type(&self) -> Option<ComponentStateValueType> {
-        self.state_value_type
+        self.data.state_value_type
     }
 }
 
@@ -715,7 +749,7 @@ pub enum ComponentInputProvenance {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedComponentInput {
     declaration: ComponentInputDeclaration,
-    value: ComponentInputValue,
+    value: Arc<ComponentInputValue>,
     provenance: ComponentInputProvenance,
 }
 
@@ -734,11 +768,15 @@ impl ResolvedComponentInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ComponentInputVersion(Arc<str>);
+pub struct ComponentInputVersion(SharedSemanticVersion);
 
 impl ComponentInputVersion {
     pub fn deterministic_string(&self) -> &str {
-        &self.0
+        self.0.as_str()
+    }
+
+    pub(crate) fn encoded_len(&self) -> usize {
+        self.0.byte_len()
     }
 }
 
@@ -749,12 +787,12 @@ pub struct ResolvedComponentInputs {
 }
 
 impl ResolvedComponentInputs {
-    fn new(values: Vec<ResolvedComponentInput>) -> Self {
-        let version = component_input_version(&values);
-        Self {
+    fn new(values: Vec<ResolvedComponentInput>) -> Result<Self, PackageLoadError> {
+        let version = component_input_version(&values)?;
+        Ok(Self {
             values: values.into(),
             version,
-        }
+        })
     }
 
     pub fn values(&self) -> &[ResolvedComponentInput] {
@@ -800,7 +838,7 @@ enum DirectResourceBindingOwner {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ComponentInputBindingValue {
-    Literal(ComponentInputValue),
+    Literal(Arc<ComponentInputValue>),
     DirectResource {
         owner: DirectResourceBindingOwner,
         name: ComponentResourceName,
@@ -826,21 +864,27 @@ struct ComponentInputBinding {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ComponentInputBindings {
+    data: Arc<ComponentInputBindingsData>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ComponentInputBindingsData {
     values: Arc<[ComponentInputBinding]>,
     version: ComponentInputVersion,
+    literal_inputs: Option<ResolvedComponentInputs>,
 }
 
 impl ComponentInputBindings {
-    fn new(values: Vec<ComponentInputBinding>) -> Self {
-        let mut serialized = String::from("component-input-bindings-v2;");
-        let mut encoder = ComponentSemanticEncoder::new(&mut serialized);
+    fn new(values: Vec<ComponentInputBinding>) -> Result<Self, PackageLoadError> {
+        let mut serialized = SemanticVersionBuilder::new("component-input-bindings-v2;");
+        let mut encoder = ComponentSemanticEncoder::shared(&mut serialized);
         encoder.count(values.len());
         for value in &values {
             encoder.input_signature(&value.declaration);
             match &value.value {
                 ComponentInputBindingValue::Literal(literal) => {
                     encoder.field("literal");
-                    encoder.field(&literal.canonical_string());
+                    encoder.literal(literal);
                 }
                 ComponentInputBindingValue::DirectResource { owner, name, kind } => {
                     encoder.field("direct-resource");
@@ -874,18 +918,43 @@ impl ComponentInputBindings {
                 }
             }
         }
-        Self {
-            values: values.into(),
-            version: ComponentInputVersion(serialized.into()),
-        }
+        let literal_values: Option<Vec<_>> = values
+            .iter()
+            .map(|binding| {
+                let ComponentInputBindingValue::Literal(value) = &binding.value else {
+                    return None;
+                };
+                if matches!(
+                    value.as_ref(),
+                    ComponentInputValue::ResourceReference(_)
+                        | ComponentInputValue::StateReference(_)
+                ) {
+                    return None;
+                }
+                Some(ResolvedComponentInput {
+                    declaration: binding.declaration.clone(),
+                    value: Arc::clone(value),
+                    provenance: binding.provenance,
+                })
+            })
+            .collect();
+        Ok(Self {
+            data: Arc::new(ComponentInputBindingsData {
+                values: values.into(),
+                version: ComponentInputVersion(serialized.finish()?),
+                literal_inputs: literal_values
+                    .map(ResolvedComponentInputs::new)
+                    .transpose()?,
+            }),
+        })
     }
 
     fn values(&self) -> &[ComponentInputBinding] {
-        &self.values
+        &self.data.values
     }
 
     fn version(&self) -> &ComponentInputVersion {
-        &self.version
+        &self.data.version
     }
 }
 
@@ -1066,15 +1135,17 @@ fn parse_component_length(value: &str) -> Result<ComponentLength, String> {
     Ok(ComponentLength(normalized.to_bits()))
 }
 
-fn component_input_version(values: &[ResolvedComponentInput]) -> ComponentInputVersion {
-    let mut serialized = String::from("component-inputs-v2;");
-    let mut encoder = ComponentSemanticEncoder::new(&mut serialized);
+fn component_input_version(
+    values: &[ResolvedComponentInput],
+) -> Result<ComponentInputVersion, PackageLoadError> {
+    let mut serialized = SemanticVersionBuilder::new("component-inputs-v2;");
+    let mut encoder = ComponentSemanticEncoder::shared(&mut serialized);
     encoder.count(values.len());
     for value in values {
         encoder.input_signature(&value.declaration);
-        encoder.field(&value.value.canonical_string());
+        encoder.literal(&value.value);
     }
-    ComponentInputVersion(serialized.into())
+    Ok(ComponentInputVersion(serialized.finish()?))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -1497,11 +1568,15 @@ impl ComponentSlotProjectionOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ComponentSlotProjectionVersion(Arc<str>);
+pub struct ComponentSlotProjectionVersion(SharedSemanticVersion);
 
 impl ComponentSlotProjectionVersion {
     pub fn deterministic_string(&self) -> &str {
-        &self.0
+        self.0.as_str()
+    }
+
+    pub(crate) fn encoded_len(&self) -> usize {
+        self.0.byte_len()
     }
 }
 
@@ -2198,16 +2273,22 @@ fn resolve_instance_input_bindings(
     invocation_source_ordinal: u32,
     state: &mut InstantiationState<'_>,
 ) -> Result<ResolvedComponentInputs, PackageLoadError> {
+    if let Some(literal_inputs) = &bindings.data.literal_inputs {
+        return Ok(literal_inputs.clone());
+    }
     let mut resolved = Vec::with_capacity(bindings.values().len());
     for binding in bindings.values() {
-        let value = match &binding.value {
-            ComponentInputBindingValue::Literal(value) => value.clone(),
-            ComponentInputBindingValue::DirectResource { name, kind, .. } => {
-                let key = PreparedResourceReferenceBindingKey::new(
-                    &instance.invocation_path,
-                    binding.declaration.name().clone(),
-                );
-                let origin = state
+        let value = if let ComponentInputBindingValue::Literal(value) = &binding.value {
+            Arc::clone(value)
+        } else {
+            Arc::new(match &binding.value {
+                ComponentInputBindingValue::Literal(_) => unreachable!("literal handled above"),
+                ComponentInputBindingValue::DirectResource { name, kind, .. } => {
+                    let key = PreparedResourceReferenceBindingKey::new(
+                        &instance.invocation_path,
+                        binding.declaration.name().clone(),
+                    );
+                    let origin = state
                     .prepared_resource_origins
                     .get(&key)
                     .cloned()
@@ -2220,40 +2301,40 @@ fn resolve_instance_input_bindings(
                         ),
                     )
                 })?;
-                if origin.source().kind() != *kind
-                    || !binding
-                        .declaration
-                        .resource_types()
-                        .is_some_and(|accepted| accepted.contains(*kind))
-                {
-                    return Err(PackageLoadError::new(
-                        PackageErrorKind::ComponentResourceReferenceDirectResourceWrongKind,
-                        format!(
-                            "resource-reference input `{}` direct resource kind changed during instantiation",
-                            binding.declaration.name()
-                        ),
+                    if origin.source().kind() != *kind
+                        || !binding
+                            .declaration
+                            .resource_types()
+                            .is_some_and(|accepted| accepted.contains(*kind))
+                    {
+                        return Err(PackageLoadError::new(
+                            PackageErrorKind::ComponentResourceReferenceDirectResourceWrongKind,
+                            format!(
+                                "resource-reference input `{}` direct resource kind changed during instantiation",
+                                binding.declaration.name()
+                            ),
+                        ));
+                    }
+                    let id: Arc<str> = Arc::from(format!(
+                        "resource-input-direct:{}:{}:{}:{}:{}@{}",
+                        state.document_serial,
+                        instance.deterministic_string(),
+                        binding.declaration.name(),
+                        origin.deterministic_id(state.generation),
+                        invocation_source_ordinal,
+                        state.generation.get()
                     ));
+                    ComponentInputValue::ResourceReference(Arc::new(
+                        ComponentResourceReferenceValue::new(
+                            id,
+                            Arc::clone(origin.source()),
+                            origin,
+                            Arc::from([]),
+                        ),
+                    ))
                 }
-                let id: Arc<str> = Arc::from(format!(
-                    "resource-input-direct:{}:{}:{}:{}:{}@{}",
-                    state.document_serial,
-                    instance.deterministic_string(),
-                    binding.declaration.name(),
-                    origin.deterministic_id(state.generation),
-                    invocation_source_ordinal,
-                    state.generation.get()
-                ));
-                ComponentInputValue::ResourceReference(Arc::new(
-                    ComponentResourceReferenceValue::new(
-                        id,
-                        Arc::clone(origin.source()),
-                        origin,
-                        Arc::from([]),
-                    ),
-                ))
-            }
-            ComponentInputBindingValue::ForwardedResource { input } => {
-                let caller = caller_inputs
+                ComponentInputBindingValue::ForwardedResource { input } => {
+                    let caller = caller_inputs
                     .and_then(|inputs| inputs.get(input))
                     .and_then(|value| match value {
                         ComponentInputValue::ResourceReference(value) => Some(Arc::clone(value)),
@@ -2267,82 +2348,84 @@ fn resolve_instance_input_bindings(
                             ),
                         )
                     })?;
-                let actual_kind = caller.source().kind();
-                if !binding
-                    .declaration
-                    .resource_types()
-                    .is_some_and(|accepted| accepted.contains(actual_kind))
-                {
-                    return Err(PackageLoadError::new(
-                        PackageErrorKind::ComponentResourceReferenceForwardingKindsIncompatible,
-                        format!(
-                            "forwarded resource kind `{}` is incompatible with input `{}`",
-                            actual_kind.as_str(),
-                            binding.declaration.name()
-                        ),
+                    let actual_kind = caller.source().kind();
+                    if !binding
+                        .declaration
+                        .resource_types()
+                        .is_some_and(|accepted| accepted.contains(actual_kind))
+                    {
+                        return Err(PackageLoadError::new(
+                            PackageErrorKind::ComponentResourceReferenceForwardingKindsIncompatible,
+                            format!(
+                                "forwarded resource kind `{}` is incompatible with input `{}`",
+                                actual_kind.as_str(),
+                                binding.declaration.name()
+                            ),
+                        ));
+                    }
+                    let id: Arc<str> = Arc::from(format!(
+                        "resource-input-forward:{}:{}:{}:{}:{}@{}",
+                        caller.deterministic_id(),
+                        state.document_serial,
+                        instance.deterministic_string(),
+                        binding.declaration.name(),
+                        invocation_source_ordinal,
+                        state.generation.get()
                     ));
-                }
-                let id: Arc<str> = Arc::from(format!(
-                    "resource-input-forward:{}:{}:{}:{}:{}@{}",
-                    caller.deterministic_id(),
-                    state.document_serial,
-                    instance.deterministic_string(),
-                    binding.declaration.name(),
-                    invocation_source_ordinal,
-                    state.generation.get()
-                ));
-                let mut forwarding = caller.forwarding_provenance().to_vec();
-                if forwarding.len() >= MAX_COMPONENT_NESTING_DEPTH {
-                    return Err(PackageLoadError::new(
-                        PackageErrorKind::ComponentResourceReferenceForwardingDepth,
-                        format!(
-                            "resource-reference forwarding exceeds {MAX_COMPONENT_NESTING_DEPTH} hops"
+                    let mut forwarding = caller.forwarding_provenance().to_vec();
+                    if forwarding.len() >= MAX_COMPONENT_NESTING_DEPTH {
+                        return Err(PackageLoadError::new(
+                            PackageErrorKind::ComponentResourceReferenceForwardingDepth,
+                            format!(
+                                "resource-reference forwarding exceeds {MAX_COMPONENT_NESTING_DEPTH} hops"
+                            ),
+                        ));
+                    }
+                    forwarding.push(Arc::clone(&id));
+                    ComponentInputValue::ResourceReference(Arc::new(
+                        ComponentResourceReferenceValue::new(
+                            id,
+                            Arc::clone(caller.source()),
+                            caller.origin().clone(),
+                            forwarding.into(),
                         ),
-                    ));
+                    ))
                 }
-                forwarding.push(Arc::clone(&id));
-                ComponentInputValue::ResourceReference(Arc::new(
-                    ComponentResourceReferenceValue::new(
-                        id,
-                        Arc::clone(caller.source()),
-                        caller.origin().clone(),
-                        forwarding.into(),
-                    ),
-                ))
-            }
-            ComponentInputBindingValue::DirectState { authorization } => {
-                if binding.declaration.state_value_type() != Some(authorization.value_type()) {
-                    return Err(PackageLoadError::new(
-                        PackageErrorKind::ComponentStateReferenceAssignmentTypeMismatch,
-                        format!(
-                            "state-reference input `{}` direct source type changed during instantiation",
-                            binding.declaration.name()
+                ComponentInputBindingValue::DirectState { authorization } => {
+                    if binding.declaration.state_value_type() != Some(authorization.value_type()) {
+                        return Err(PackageLoadError::new(
+                            PackageErrorKind::ComponentStateReferenceAssignmentTypeMismatch,
+                            format!(
+                                "state-reference input `{}` direct source type changed during instantiation",
+                                binding.declaration.name()
+                            ),
+                        ));
+                    }
+                    let source_route_identity: Arc<str> = Arc::from(format!(
+                        "state-route:{}:{}",
+                        authorization.source().as_str(),
+                        authorization.scope().as_str(),
+                    ));
+                    let id: Arc<str> = Arc::from(format!(
+                        "state-input-direct:{}:{}:{}:{}:{}@{}",
+                        state.document_serial,
+                        instance.deterministic_string(),
+                        binding.declaration.name(),
+                        authorization.deterministic_id(state.generation),
+                        invocation_source_ordinal,
+                        state.generation.get()
+                    ));
+                    ComponentInputValue::StateReference(Arc::new(
+                        ComponentStateReferenceValue::new(
+                            id,
+                            source_route_identity,
+                            Arc::clone(authorization),
+                            Arc::from([]),
                         ),
-                    ));
+                    ))
                 }
-                let source_route_identity: Arc<str> = Arc::from(format!(
-                    "state-route:{}:{}",
-                    authorization.source().as_str(),
-                    authorization.scope().as_str(),
-                ));
-                let id: Arc<str> = Arc::from(format!(
-                    "state-input-direct:{}:{}:{}:{}:{}@{}",
-                    state.document_serial,
-                    instance.deterministic_string(),
-                    binding.declaration.name(),
-                    authorization.deterministic_id(state.generation),
-                    invocation_source_ordinal,
-                    state.generation.get()
-                ));
-                ComponentInputValue::StateReference(Arc::new(ComponentStateReferenceValue::new(
-                    id,
-                    source_route_identity,
-                    Arc::clone(authorization),
-                    Arc::from([]),
-                )))
-            }
-            ComponentInputBindingValue::ForwardedState { input } => {
-                let caller = caller_inputs
+                ComponentInputBindingValue::ForwardedState { input } => {
+                    let caller = caller_inputs
                     .and_then(|inputs| inputs.get(input))
                     .and_then(|value| match value {
                         ComponentInputValue::StateReference(value) => Some(Arc::clone(value)),
@@ -2356,44 +2439,47 @@ fn resolve_instance_input_bindings(
                             ),
                         )
                     })?;
-                if binding.declaration.state_value_type() != Some(caller.value_type()) {
-                    return Err(PackageLoadError::new(
-                        PackageErrorKind::ComponentStateReferenceForwardingTypeMismatch,
-                        format!(
-                            "forwarded state type `{}` is incompatible with input `{}`",
-                            caller.value_type().as_str(),
-                            binding.declaration.name()
-                        ),
+                    if binding.declaration.state_value_type() != Some(caller.value_type()) {
+                        return Err(PackageLoadError::new(
+                            PackageErrorKind::ComponentStateReferenceForwardingTypeMismatch,
+                            format!(
+                                "forwarded state type `{}` is incompatible with input `{}`",
+                                caller.value_type().as_str(),
+                                binding.declaration.name()
+                            ),
+                        ));
+                    }
+                    let id: Arc<str> = Arc::from(format!(
+                        "state-input-forward:{}:{}:{}:{}:{}@{}",
+                        caller.deterministic_id(),
+                        state.document_serial,
+                        instance.deterministic_string(),
+                        binding.declaration.name(),
+                        invocation_source_ordinal,
+                        state.generation.get()
                     ));
-                }
-                let id: Arc<str> = Arc::from(format!(
-                    "state-input-forward:{}:{}:{}:{}:{}@{}",
-                    caller.deterministic_id(),
-                    state.document_serial,
-                    instance.deterministic_string(),
-                    binding.declaration.name(),
-                    invocation_source_ordinal,
-                    state.generation.get()
-                ));
-                let mut forwarding = caller.forwarding_provenance().to_vec();
-                if forwarding.len() >= MAX_COMPONENT_NESTING_DEPTH {
-                    return Err(PackageLoadError::new(
-                        PackageErrorKind::ComponentStateReferenceForwardingDepth,
-                        format!(
-                            "state-reference forwarding exceeds {MAX_COMPONENT_NESTING_DEPTH} hops"
+                    let mut forwarding = caller.forwarding_provenance().to_vec();
+                    if forwarding.len() >= MAX_COMPONENT_NESTING_DEPTH {
+                        return Err(PackageLoadError::new(
+                            PackageErrorKind::ComponentStateReferenceForwardingDepth,
+                            format!(
+                                "state-reference forwarding exceeds {MAX_COMPONENT_NESTING_DEPTH} hops"
+                            ),
+                        ));
+                    }
+                    forwarding.push(Arc::clone(&id));
+                    ComponentInputValue::StateReference(Arc::new(
+                        ComponentStateReferenceValue::new(
+                            id,
+                            Arc::clone(&caller.source_route_identity),
+                            Arc::clone(caller.authorization()),
+                            forwarding.into(),
                         ),
-                    ));
+                    ))
                 }
-                forwarding.push(Arc::clone(&id));
-                ComponentInputValue::StateReference(Arc::new(ComponentStateReferenceValue::new(
-                    id,
-                    Arc::clone(&caller.source_route_identity),
-                    Arc::clone(caller.authorization()),
-                    forwarding.into(),
-                )))
-            }
+            })
         };
-        if matches!(value, ComponentInputValue::ResourceReference(_)) {
+        if matches!(value.as_ref(), ComponentInputValue::ResourceReference(_)) {
             state.resource_reference_values = state
                 .resource_reference_values
                 .checked_add(1)
@@ -2412,7 +2498,7 @@ fn resolve_instance_input_bindings(
                 ));
             }
         }
-        if matches!(value, ComponentInputValue::StateReference(_)) {
+        if matches!(value.as_ref(), ComponentInputValue::StateReference(_)) {
             state.state_reference_values =
                 state.state_reference_values.checked_add(1).ok_or_else(|| {
                     PackageLoadError::new(
@@ -2435,7 +2521,7 @@ fn resolve_instance_input_bindings(
             provenance: binding.provenance,
         });
     }
-    Ok(ResolvedComponentInputs::new(resolved))
+    ResolvedComponentInputs::new(resolved)
 }
 
 #[derive(Debug, Clone)]
@@ -4135,18 +4221,57 @@ fn unresolved_slot_version(
 /// field is UTF-8 byte-counted, and lists carry their element count. Authored
 /// delimiters can therefore never be mistaken for a structural boundary.
 struct ComponentSemanticEncoder<'a> {
-    output: &'a mut String,
+    output: ComponentSemanticOutput<'a>,
+}
+
+enum ComponentSemanticOutput<'a> {
+    Flat(&'a mut String),
+    Shared(&'a mut SemanticVersionBuilder),
 }
 
 impl<'a> ComponentSemanticEncoder<'a> {
     fn new(output: &'a mut String) -> Self {
-        Self { output }
+        Self {
+            output: ComponentSemanticOutput::Flat(output),
+        }
+    }
+
+    fn shared(output: &'a mut SemanticVersionBuilder) -> Self {
+        Self {
+            output: ComponentSemanticOutput::Shared(output),
+        }
     }
 
     fn field(&mut self, value: &str) {
-        self.output.push_str(&value.len().to_string());
-        self.output.push(':');
-        self.output.push_str(value);
+        match &mut self.output {
+            ComponentSemanticOutput::Flat(output) => {
+                output.push_str(&value.len().to_string());
+                output.push(':');
+                output.push_str(value);
+            }
+            ComponentSemanticOutput::Shared(output) => output.field(value),
+        }
+    }
+
+    fn literal(&mut self, value: &Arc<ComponentInputValue>) {
+        match &mut self.output {
+            ComponentSemanticOutput::Flat(_) => self.field(&value.canonical_value()),
+            ComponentSemanticOutput::Shared(output) => output.value(value),
+        }
+    }
+
+    fn version(&mut self, value: &SharedSemanticVersion) {
+        match &mut self.output {
+            ComponentSemanticOutput::Flat(_) => self.field(value.as_str()),
+            ComponentSemanticOutput::Shared(output) => output.version(value),
+        }
+    }
+
+    fn shared_string(&mut self, value: &Arc<str>) {
+        match &mut self.output {
+            ComponentSemanticOutput::Flat(_) => self.field(value),
+            ComponentSemanticOutput::Shared(output) => output.shared_string(value),
+        }
     }
 
     fn count(&mut self, count: usize) {
@@ -4365,7 +4490,17 @@ fn build_projection_plans(
         } else {
             ComponentSlotProjectionOutcome::EmptyOptional
         };
-        let version = component_projection_version(outcome, &assigned, slot);
+        let version = component_projection_version(outcome, &assigned, slot).map_err(|error| {
+            component_error(
+                error.kind(),
+                owner,
+                logical_source,
+                format!(
+                    "component `{component}` slot `{}`: {error}",
+                    slot.declaration().name()
+                ),
+            )
+        })?;
         plans.push(ComponentProjectionPlan {
             name: slot.declaration().name().clone(),
             outcome,
@@ -4381,19 +4516,19 @@ fn component_projection_version(
     outcome: ComponentSlotProjectionOutcome,
     assigned: &[ComponentTemplateNode],
     slot: &ComponentSlotDefinition,
-) -> ComponentSlotProjectionVersion {
-    let mut value = String::from("component-slot-projection-v3;");
-    let mut encoder = ComponentSemanticEncoder::new(&mut value);
+) -> Result<ComponentSlotProjectionVersion, PackageLoadError> {
+    let mut value = SemanticVersionBuilder::new("component-slot-projection-v3;");
+    let mut encoder = ComponentSemanticEncoder::shared(&mut value);
     encoder.field(slot.declaration().name().as_str());
     encoder.field(outcome.as_str());
     match outcome {
         ComponentSlotProjectionOutcome::Assigned => {
             serialize_component_nodes(assigned, &mut encoder)
         }
-        ComponentSlotProjectionOutcome::Fallback => encoder.field(slot.fallback_version()),
+        ComponentSlotProjectionOutcome::Fallback => encoder.shared_string(&slot.fallback_version),
         ComponentSlotProjectionOutcome::EmptyOptional => {}
     }
-    ComponentSlotProjectionVersion(value.into())
+    Ok(ComponentSlotProjectionVersion(value.finish()?))
 }
 
 fn serialize_component_nodes(
@@ -4446,12 +4581,12 @@ fn serialize_component_nodes(
             } => {
                 encoder.field("resolved-host");
                 encoder.field(&target.deterministic_string());
-                encoder.field(inputs.version().deterministic_string());
+                encoder.version(&inputs.version().0);
                 encoder.count(projections.len());
                 for projection in projections.iter() {
                     encoder.field(projection.name.as_str());
                     encoder.field(projection.outcome.as_str());
-                    encoder.field(projection.version.deterministic_string());
+                    encoder.version(&projection.version.0);
                 }
             }
             ComponentTemplateNode::Slot { name, fallback, .. } => {
@@ -4478,6 +4613,10 @@ fn serialize_component_nodes(
 #[cfg(test)]
 #[path = "component/semantic_tests.rs"]
 mod semantic_version_tests;
+
+#[cfg(test)]
+#[path = "component/sharing_tests.rs"]
+mod sharing_tests;
 
 struct ComponentResolutionContext<'a> {
     packages: &'a BTreeMap<PackageId, Arc<ResolvedPackage>>,
@@ -4662,6 +4801,27 @@ fn resolve_component_input_bindings(
     caller_inputs: &[ComponentInputDeclaration],
     caller_state_references: &[Arc<SurfaceStateReferenceAuthorization>],
 ) -> Result<ComponentInputBindings, PackageLoadError> {
+    let all_defaults = supplied.is_empty()
+        && declarations.iter().all(|declaration| {
+            declaration.default().is_some()
+                && !matches!(
+                    declaration.input_type(),
+                    ComponentInputType::ResourceReference | ComponentInputType::StateReference
+                )
+        });
+    if all_defaults
+        && let Some(cached) = declarations
+            .first()
+            .and_then(|declaration| declaration.data.default_bindings.lock().ok()?.upgrade())
+        && cached.values.len() == declarations.len()
+        && cached
+            .values
+            .iter()
+            .zip(declarations)
+            .all(|(value, declaration)| value.declaration == *declaration)
+    {
+        return Ok(ComponentInputBindings { data: cached });
+    }
     let supplied: BTreeMap<_, _> = supplied.into_iter().collect();
     for name in supplied.keys() {
         if !declarations
@@ -4940,7 +5100,7 @@ fn resolve_component_input_bindings(
                 (value, ComponentInputProvenance::Supplied)
             }
             Some(literal) => (
-                ComponentInputBindingValue::Literal(
+                ComponentInputBindingValue::Literal(Arc::new(
                     parse_component_input_literal(declaration.input_type(), literal).map_err(
                         |error| {
                             component_error(
@@ -4954,12 +5114,12 @@ fn resolve_component_input_bindings(
                             )
                         },
                     )?,
-                ),
+                )),
                 ComponentInputProvenance::Supplied,
             ),
-            None => match declaration.default() {
+            None => match declaration.data.default.as_ref() {
                 Some(value) => (
-                    ComponentInputBindingValue::Literal(value.clone()),
+                    ComponentInputBindingValue::Literal(Arc::clone(value)),
                     ComponentInputProvenance::Defaulted,
                 ),
                 None => {
@@ -4987,7 +5147,21 @@ fn resolve_component_input_bindings(
             provenance,
         });
     }
-    Ok(ComponentInputBindings::new(values))
+    let bindings = ComponentInputBindings::new(values).map_err(|error| {
+        component_error(
+            error.kind(),
+            owner,
+            logical_source,
+            format!("component `{component}`: {error}"),
+        )
+    })?;
+    if all_defaults
+        && let Some(first) = declarations.first()
+        && let Ok(mut cached) = first.data.default_bindings.lock()
+    {
+        *cached = Arc::downgrade(&bindings.data);
+    }
+    Ok(bindings)
 }
 
 fn resolve_reference_key(

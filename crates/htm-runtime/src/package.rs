@@ -143,6 +143,8 @@ pub enum PackageErrorKind {
     ComponentInputStringLimit,
     ComponentInputLiteralByteLimit,
     ComponentInputCountLimit,
+    ComponentInputDiagnosticLimit,
+    ComponentInputSemanticVersionLimit,
     ComponentInputNamespaceUnknown,
     ComponentInputConsumerTypeMismatch,
     ComponentInputNamespaceOutsideComponent,
@@ -855,7 +857,7 @@ impl PackageSnapshot {
     }
 
     pub fn deterministic_json(&self) -> Result<String, serde_json::Error> {
-        let diagnostic = PackageGraphDiagnostic::from_snapshot(self);
+        let diagnostic = PackageGraphDiagnostic::from_snapshot(self)?;
         serde_json::to_string_pretty(&diagnostic).map(|mut json| {
             json.push('\n');
             json
@@ -1449,14 +1451,36 @@ struct ComponentInputConsumerDiagnostic {
 }
 
 impl<'a> PackageGraphDiagnostic<'a> {
-    fn from_snapshot(snapshot: &'a PackageSnapshot) -> Self {
+    fn from_snapshot(snapshot: &'a PackageSnapshot) -> Result<Self, serde_json::Error> {
+        let mut input_budget = ComponentInputDiagnosticBudget::default();
+        for package in snapshot.packages() {
+            for component in package.components() {
+                input_budget
+                    .declarations(component.inputs())
+                    .map_err(diagnostic_budget_json_error)?;
+            }
+        }
+        for definition in snapshot.components().definitions() {
+            input_budget
+                .declarations(definition.inputs())
+                .map_err(diagnostic_budget_json_error)?;
+            for slot in definition.slots() {
+                input_budget
+                    .add(512)
+                    .map_err(diagnostic_budget_json_error)?;
+                input_budget
+                    .string_len(slot.fallback_version().len())
+                    .map_err(diagnostic_budget_json_error)?;
+            }
+        }
         let mut prepared_root_documents = Vec::new();
         if let Some(manifest) = snapshot.root_manifest() {
-            prepared_root_documents.extend(manifest.surfaces.iter().filter_map(|surface| {
-                surface.prepared_document().map(|prepared| {
+            for surface in &manifest.surfaces {
+                if let Some(prepared) = surface.prepared_document() {
                     let stats = prepared.stats();
-                    let diagnostics = prepared_component_diagnostics(snapshot, prepared);
-                    PreparedDocumentDiagnostic {
+                    let diagnostics =
+                        prepared_component_diagnostics(snapshot, prepared, &mut input_budget)?;
+                    prepared_root_documents.push(PreparedDocumentDiagnostic {
                         logical_path: prepared.logical_path(),
                         component_instances: stats.component_instances,
                         referenced_definitions: stats.referenced_definitions,
@@ -1477,9 +1501,9 @@ impl<'a> PackageGraphDiagnostic<'a> {
                         style_scope_instances: diagnostics.style_scope_instances,
                         style_owned_nodes: diagnostics.style_owned_nodes,
                         resource_usages: diagnostics.resource_usages,
-                    }
-                })
-            }));
+                    });
+                }
+            }
         }
         if let Some(prepared) = snapshot
             .headless_entry()
@@ -1490,7 +1514,8 @@ impl<'a> PackageGraphDiagnostic<'a> {
                 .iter()
                 .any(|entry| entry.logical_path == prepared.logical_path())
             {
-                let diagnostics = prepared_component_diagnostics(snapshot, prepared);
+                let diagnostics =
+                    prepared_component_diagnostics(snapshot, prepared, &mut input_budget)?;
                 prepared_root_documents.push(PreparedDocumentDiagnostic {
                     logical_path: prepared.logical_path(),
                     component_instances: stats.component_instances,
@@ -1515,7 +1540,7 @@ impl<'a> PackageGraphDiagnostic<'a> {
                 });
             }
         }
-        Self {
+        Ok(Self {
             snapshot_generation: snapshot.generation.get(),
             root_package_id: snapshot.root_package().id.as_str(),
             package_count: snapshot.packages.len(),
@@ -1757,9 +1782,184 @@ impl<'a> PackageGraphDiagnostic<'a> {
                 }
             },
             prepared_root_documents,
-        }
+        })
     }
 }
+
+#[derive(Default)]
+struct ComponentInputDiagnosticBudget {
+    bytes: u64,
+}
+
+impl ComponentInputDiagnosticBudget {
+    fn failure() -> PackageLoadError {
+        PackageLoadError::new(
+            PackageErrorKind::ComponentInputDiagnosticLimit,
+            format!(
+                "component input diagnostics exceed the {MAX_CANDIDATE_BYTES}-byte conservative payload budget"
+            ),
+        )
+    }
+
+    fn add(&mut self, bytes: u64) -> Result<(), PackageLoadError> {
+        let next = self
+            .bytes
+            .checked_add(bytes)
+            .filter(|next| *next <= MAX_CANDIDATE_BYTES)
+            .ok_or_else(Self::failure)?;
+        self.bytes = next;
+        Ok(())
+    }
+
+    fn string_len(&mut self, bytes: usize) -> Result<(), PackageLoadError> {
+        // One input byte may become a six-byte JSON Unicode escape. Include
+        // quotes and charge repeated values/versions on every emitted record.
+        let escaped = u64::try_from(bytes)
+            .ok()
+            .and_then(|bytes| bytes.checked_mul(6))
+            .and_then(|bytes| bytes.checked_add(2))
+            .ok_or_else(Self::failure)?;
+        self.add(escaped)
+    }
+
+    fn declarations(
+        &mut self,
+        inputs: &[ComponentInputDeclaration],
+    ) -> Result<(), PackageLoadError> {
+        for input in inputs {
+            self.add(512)?;
+            self.string_len(input.name().as_str().len())?;
+            if let Some(value) = input.default() {
+                self.string_len(value.canonical_value().len())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn consumer_fields(
+        &mut self,
+        instance_path: &str,
+        input: &str,
+        state_binding_identity: Option<&str>,
+        state_source_route_identity: Option<&str>,
+    ) -> Result<(), PackageLoadError> {
+        self.add(512)?;
+        self.string_len(instance_path.len())?;
+        self.string_len(input.len())?;
+        if let Some(identity) = state_binding_identity {
+            self.string_len(identity.len())?;
+        }
+        if let Some(identity) = state_source_route_identity {
+            self.string_len(identity.len())?;
+        }
+        Ok(())
+    }
+
+    fn instantiated(
+        &mut self,
+        document: &crate::component::InstantiatedDocument,
+        generation: PackageSnapshotGeneration,
+    ) -> Result<(), PackageLoadError> {
+        for instance in &document.instances {
+            self.add(512)?;
+            self.string_len(instance.logical_path().len())?;
+            self.string_len(instance.inputs().version().encoded_len())?;
+            for input in instance.inputs().values() {
+                self.add(1024)?;
+                self.string_len(input.declaration().name().as_str().len())?;
+                self.string_len(input.value().canonical_value().len())?;
+                match input.value() {
+                    crate::ComponentInputValue::StateReference(value) => {
+                        self.string_len(value.source_route_identity().len())?;
+                        self.string_len(value.authorization().deterministic_id(generation).len())?;
+                        for hop in value.forwarding_provenance() {
+                            self.string_len(hop.len())?;
+                        }
+                    }
+                    crate::ComponentInputValue::ResourceReference(value) => {
+                        self.string_len(
+                            value.source().id().deterministic_string(generation).len(),
+                        )?;
+                        self.string_len(
+                            value
+                                .source()
+                                .semantic_version()
+                                .deterministic_string()
+                                .len(),
+                        )?;
+                        self.string_len(value.origin().owner_diagnostic().len())?;
+                        for hop in value.forwarding_provenance() {
+                            self.string_len(hop.len())?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let instance_paths: BTreeMap<_, _> = document
+            .instances
+            .iter()
+            .map(|instance| (instance.id(), instance.logical_path()))
+            .collect();
+        for consumer in &document.input_consumers {
+            self.consumer_fields(
+                instance_paths
+                    .get(consumer.instance_id())
+                    .copied()
+                    .unwrap_or("unknown-component-instance"),
+                consumer.input().as_str(),
+                consumer.state_binding_id(),
+                consumer
+                    .state_reference()
+                    .map(|reference| reference.source_route_identity()),
+            )?;
+        }
+        for usage in &document.resource_usages {
+            self.add(512)?;
+            self.string_len(usage.id().deterministic_string().len())?;
+            self.string_len(usage.instance().deterministic_string().len())?;
+            self.string_len(usage.origin().deterministic_id(generation).len())?;
+            self.string_len(usage.origin().name().as_str().len())?;
+            self.string_len(usage.source().path().as_str().len())?;
+            self.string_len(usage.origin().owner_diagnostic().len())?;
+            if let Some(identity) = usage.input_value_id() {
+                self.string_len(identity.len())?;
+            }
+        }
+        for projection in &document.slot_projections {
+            self.add(512)?;
+            self.string_len(projection.version().encoded_len())?;
+            self.string_len(projection.id().deterministic_string().len())?;
+            self.string_len(
+                projection
+                    .id()
+                    .slot_definition()
+                    .deterministic_string()
+                    .len(),
+            )?;
+            self.string_len(projection.source().deterministic_string().len())?;
+        }
+        for node in &document.projected_nodes {
+            self.add(256)?;
+            self.string_len(node.projection_id().deterministic_string().len())?;
+            self.string_len(node.caller().deterministic_string().len())?;
+        }
+        for node in &document.fallback_nodes {
+            self.add(256)?;
+            self.string_len(node.projection_id().deterministic_string().len())?;
+            self.string_len(node.instance_id().deterministic_string().len())?;
+        }
+        Ok(())
+    }
+}
+
+fn diagnostic_budget_json_error(error: PackageLoadError) -> serde_json::Error {
+    serde_json::Error::io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+}
+
+#[cfg(test)]
+#[path = "package/input_diagnostic_budget_tests.rs"]
+mod input_diagnostic_budget_tests;
 
 fn input_declaration_diagnostics(
     declarations: &[ComponentInputDeclaration],
@@ -1803,7 +2003,8 @@ struct PreparedComponentDiagnostics {
 fn prepared_component_diagnostics(
     snapshot: &PackageSnapshot,
     prepared: &PreparedDocument,
-) -> PreparedComponentDiagnostics {
+    input_budget: &mut ComponentInputDiagnosticBudget,
+) -> Result<PreparedComponentDiagnostics, serde_json::Error> {
     let Ok(instantiated) = snapshot.instantiate_document(
         prepared,
         0,
@@ -1812,7 +2013,7 @@ fn prepared_component_diagnostics(
             ..Default::default()
         },
     ) else {
-        return PreparedComponentDiagnostics {
+        return Ok(PreparedComponentDiagnostics {
             inputs: Vec::new(),
             consumers: Vec::new(),
             projections: Vec::new(),
@@ -1824,8 +2025,11 @@ fn prepared_component_diagnostics(
             style_scope_instances: Vec::new(),
             style_owned_nodes: Vec::new(),
             resource_usages: Vec::new(),
-        };
+        });
     };
+    input_budget
+        .instantiated(&instantiated, snapshot.generation())
+        .map_err(diagnostic_budget_json_error)?;
     let matching_mode = instantiated.style_activation.as_str();
     let root_style_owner = instantiated
         .style_ownership
@@ -2024,7 +2228,7 @@ fn prepared_component_diagnostics(
             dom_slot_generation: node.dom_slot_generation(),
         })
         .collect();
-    PreparedComponentDiagnostics {
+    Ok(PreparedComponentDiagnostics {
         inputs,
         consumers,
         projections,
@@ -2036,7 +2240,7 @@ fn prepared_component_diagnostics(
         style_scope_instances,
         style_owned_nodes,
         resource_usages,
-    }
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

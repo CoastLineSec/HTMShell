@@ -171,3 +171,19 @@ Text nodes, ordinary attributes, and CSS are not scanned for placeholders. Strin
 | Surface state-reference aliases | 64 |
 | Concrete state-reference values per prepared root | 16,384 |
 | State consumer bindings per prepared root | 50,000 |
+
+Immutable declarations, defaults, and literal-only input maps share storage
+across repeated instances. Sharing does not change component instance identity,
+caller provenance, or ownership. Concrete state and resource references remain
+instance- and document-local.
+
+Semantic versions retain exact length-framed values, not a collision-prone
+digest. Their strings are materialized only when requested. Each encoded
+semantic version is limited to 256 MiB during candidate construction;
+`ComponentInputSemanticVersionLimit` rejects an oversized candidate before
+materialization. Package diagnostic
+serialization has a conservative 256 MiB expanded component-input payload
+budget, including repeated defaults, values, versions, record overhead, and
+worst-case JSON escaping. Exceeding it returns `ComponentInputDiagnosticLimit`
+through the diagnostic serialization error; it does not invalidate a published
+package, truncate values, or change the current snapshot.

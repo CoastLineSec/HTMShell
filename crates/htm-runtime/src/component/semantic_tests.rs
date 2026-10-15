@@ -189,17 +189,21 @@ fn input_binding_versions_frame_literal_delimiters_and_reference_constraints() {
             None,
             None,
         ),
-        value: ComponentInputBindingValue::Literal(ComponentInputValue::String(value.to_owned())),
+        value: ComponentInputBindingValue::Literal(Arc::new(ComponentInputValue::String(
+            value.to_owned(),
+        ))),
         provenance: ComponentInputProvenance::Supplied,
     };
     let left = ComponentInputBindings::new(vec![
         literal("a", "x;b:string::literal:y"),
         literal("b", "z"),
-    ]);
+    ])
+    .unwrap();
     let right = ComponentInputBindings::new(vec![
         literal("a", "x"),
         literal("b", "y;b:string::literal:z"),
-    ]);
+    ])
+    .unwrap();
     assert_ne!(left.version(), right.version());
 
     let state = |value_type| {
@@ -217,6 +221,7 @@ fn input_binding_versions_frame_literal_delimiters_and_reference_constraints() {
             },
             provenance: ComponentInputProvenance::Supplied,
         }])
+        .unwrap()
     };
     assert_ne!(
         state(ComponentStateValueType::String).version(),
@@ -237,6 +242,7 @@ fn input_binding_versions_frame_literal_delimiters_and_reference_constraints() {
             },
             provenance: ComponentInputProvenance::Supplied,
         }])
+        .unwrap()
     };
     assert_ne!(
         resource(vec![ComponentResourceKind::Raster]).version(),
@@ -318,7 +324,7 @@ fn resolved_input_compatibility_preserves_literal_family_order_and_value_indepen
             None,
             None,
         ),
-        value,
+        value: Arc::new(value),
         provenance: ComponentInputProvenance::Supplied,
     };
     let first = value(
@@ -331,7 +337,7 @@ fn resolved_input_compatibility_preserves_literal_family_order_and_value_indepen
         ComponentInputType::Boolean,
         ComponentInputValue::Boolean(true),
     );
-    let original = ResolvedComponentInputs::new(vec![first.clone(), second.clone()]);
+    let original = ResolvedComponentInputs::new(vec![first.clone(), second.clone()]).unwrap();
     let changed_value = ResolvedComponentInputs::new(vec![
         value(
             "first",
@@ -339,24 +345,28 @@ fn resolved_input_compatibility_preserves_literal_family_order_and_value_indepen
             ComponentInputValue::String("different".to_owned()),
         ),
         second.clone(),
-    ]);
+    ])
+    .unwrap();
     assert!(original.is_structurally_compatible_with(&changed_value));
     assert_ne!(original.version(), changed_value.version());
+    assert!(!original.is_structurally_compatible_with(
+        &ResolvedComponentInputs::new(vec![second.clone(), first.clone()]).unwrap()
+    ));
     assert!(
-        !original.is_structurally_compatible_with(&ResolvedComponentInputs::new(vec![
-            second.clone(),
-            first.clone()
-        ]))
+        !original
+            .is_structurally_compatible_with(&ResolvedComponentInputs::new(vec![first]).unwrap())
     );
-    assert!(!original.is_structurally_compatible_with(&ResolvedComponentInputs::new(vec![first])));
     assert!(
-        !original.is_structurally_compatible_with(&ResolvedComponentInputs::new(vec![
-            value(
-                "first",
-                ComponentInputType::Number,
-                ComponentInputValue::Number(ComponentNumber::parse("1").unwrap())
-            ),
-            second
-        ]))
+        !original.is_structurally_compatible_with(
+            &ResolvedComponentInputs::new(vec![
+                value(
+                    "first",
+                    ComponentInputType::Number,
+                    ComponentInputValue::Number(ComponentNumber::parse("1").unwrap())
+                ),
+                second
+            ])
+            .unwrap()
+        )
     );
 }

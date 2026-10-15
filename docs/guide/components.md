@@ -160,6 +160,11 @@ Strings preserve the HTML-decoded Unicode value and whitespace. Numbers are comp
 
 Each instance owns an immutable input map in declaration order. Required inputs must be supplied, defaults are normalized before publication, and a defaulted value has the same semantic input version as an explicitly supplied equivalent value. Invocation attribute order does not affect the version. Input values do not define component instance or descendant identity.
 
+Immutable declarations, default payloads, and literal-only map backing may be
+shared across instances and outputs. Instance and consumer ownership remain
+local. Concrete resource- and state-reference values are specialized separately
+for each document and are not shared as literal maps.
+
 Components consume a value only through their nearest host's `input.<name>` namespace. `state-text` can display the canonical value of all six types, `state-token` accepts `token` and `boolean`, and `state-value` accepts `number` with raw formatting. These local consumers create no global state key, subscription, action lookup, or native-service demand:
 
 ```html
