@@ -18,7 +18,9 @@ use blitz_dom::node::NodeData;
 use blitz_html::HtmlDocument;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use style_traits::ToCss;
 use stylo::color::ColorSpace;
+use stylo::values::computed::basic_shape::ClipPath;
 
 pub const MAX_SCENE_NODES: usize = 50_000;
 pub const MAX_SCENE_DEPTH: usize = 256;
@@ -390,6 +392,7 @@ pub(crate) fn build_retained_scene_with_resources(
     let mut computed_visibility = BTreeMap::new();
     let mut filter_depths = BTreeMap::new();
     let mut filter_declarations = BTreeSet::new();
+    let mut clip_path_nodes = BTreeSet::new();
     let mut active_filtered_elements = 0usize;
     for (tree_order, slot) in slots.iter().copied().enumerate() {
         let node = document.get_node(slot).ok_or_else(|| {
@@ -490,7 +493,7 @@ pub(crate) fn build_retained_scene_with_resources(
         let effective_clip = if establishes_clip {
             intersect_rect(&inherited_clip, &layout)
         } else {
-            inherited_clip
+            inherited_clip.clone()
         };
         effective_clips.insert(slot, effective_clip.clone());
         let visible = !subtree_suppressed && visibility == "visible";
@@ -557,11 +560,24 @@ pub(crate) fn build_retained_scene_with_resources(
         let expands_conservatively = style_effects
             .as_ref()
             .is_some_and(|(_, _, shadows, _, backdrop)| *shadows || *backdrop);
-        let visual = if expands_conservatively {
+        let mut visual = if expands_conservatively {
             effective_clip.clone()
         } else {
             intersect_rect(&outset_rect(&transformed, 1.0), &effective_clip)
         };
+        // Blitz paints the outline outside this element's own overflow and
+        // clip-path layers. Only the inherited external clip constrains it.
+        if let Some(outline_width) = painted_outline_width(node) {
+            let outline = outset_rect(&layout, outline_width);
+            let outline = transform
+                .map(|coefficients| transformed_bounds(&outline, coefficients))
+                .transpose()?
+                .unwrap_or(outline);
+            visual = union_rect(
+                &visual,
+                &intersect_rect(&outset_rect(&outline, 1.0), &inherited_clip),
+            );
+        }
         let damage = if expands_conservatively {
             surface.clone()
         } else {
@@ -642,12 +658,22 @@ pub(crate) fn build_retained_scene_with_resources(
                 round(values[3]),
             ]
         });
+        let clip_path = node.primary_styles().map(|style| style.clone_clip_path());
+        if clip_path
+            .as_ref()
+            .is_some_and(|clip| !matches!(clip, ClipPath::None | ClipPath::Url(_)))
+        {
+            clip_path_nodes.insert(id);
+        }
+        let clip_path_signature = clip_path
+            .map(|clip| clip.to_css_string())
+            .unwrap_or_default();
         let style_debug = paint_node
             .primary_styles()
             .map(|styles| {
                 let effects = styles.get_effects();
                 format!(
-                    "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+                    "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}",
                     styles.get_inherited_text(),
                     styles.get_font(),
                     styles.get_inherited_box(),
@@ -658,6 +684,8 @@ pub(crate) fn build_retained_scene_with_resources(
                     effects.clip,
                     effects.opacity,
                     effects.mix_blend_mode,
+                    styles.get_outline(),
+                    clip_path_signature,
                 )
             })
             .unwrap_or_else(|| format!("{:?}", paint_node.style));
@@ -806,6 +834,7 @@ pub(crate) fn build_retained_scene_with_resources(
         node.children = children.remove(&node.id).unwrap_or_default();
     }
     apply_foreground_effect_bounds(&mut nodes)?;
+    apply_clip_path_damage_bounds(&mut nodes, &clip_path_nodes);
 
     let resources: Vec<_> = resources.into_values().collect();
     let fingerprint = stable_hash_parts(&[
@@ -1031,6 +1060,55 @@ pub(crate) fn diff_retained_scenes(
         },
         full_scene_replacement,
         unchanged_nodes,
+    }
+}
+
+/// Include overflow descendants in a clip owner's damage. A clip-path can
+/// change the painted result beyond the owner's layout box, and it can be
+/// removed altogether. Keep the complete bounded subtree rather than clipping
+/// this dependency to either the old or new shape.
+fn apply_clip_path_damage_bounds(nodes: &mut [SceneNode], clip_owners: &BTreeSet<SceneNodeId>) {
+    if clip_owners.is_empty() {
+        return;
+    }
+    let indices: BTreeMap<_, _> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.id, index))
+        .collect();
+    let mut ordered: Vec<_> = nodes
+        .iter()
+        .map(|node| (node.tree_order, node.id))
+        .collect();
+    ordered.sort_unstable_by_key(|(order, id)| (std::cmp::Reverse(*order), *id));
+    let mut subtree_bounds = BTreeMap::new();
+    for (_, id) in ordered {
+        let index = indices[&id];
+        let mut bounds = nodes[index].bounds.damage.clone();
+        for child in &nodes[index].children {
+            if let Some(child_bounds) = subtree_bounds.get(child) {
+                bounds = union_rect(&bounds, child_bounds);
+            }
+        }
+        if clip_owners.contains(&id) {
+            nodes[index].bounds.damage = bounds.clone();
+        }
+        subtree_bounds.insert(id, bounds);
+    }
+}
+
+fn painted_outline_width(node: &blitz_dom::Node) -> Option<f32> {
+    use stylo::values::computed::{BorderStyle, OutlineStyle};
+    let style = node.primary_styles()?;
+    let outline = style.get_outline();
+    match outline.outline_style {
+        OutlineStyle::Auto | OutlineStyle::BorderStyle(BorderStyle::None | BorderStyle::Hidden) => {
+            None
+        }
+        OutlineStyle::BorderStyle(_) => {
+            let width = outline.outline_width.0.to_f64_px() as f32;
+            (width.is_finite() && width > 0.0).then_some(width)
+        }
     }
 }
 

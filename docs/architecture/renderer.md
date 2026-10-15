@@ -65,6 +65,9 @@ pipeline variants.
 
 ## Damage and presentation
 
+The [paint coverage matrix](paint-coverage.md) distinguishes parsed/computed
+outline and clip values from painting, retained damage, and control hit support.
+
 Each live GPU presenter owns a complete persistent backing image. Small logical
 damage is converted conservatively to physical coordinates and replayed through
 bounded 64 by 64 pixel tiles. Pointwise content uses a 2 pixel antialias guard.

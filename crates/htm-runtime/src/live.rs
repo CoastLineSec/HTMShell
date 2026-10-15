@@ -5715,6 +5715,191 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    fn paint_only_hover_fixture(suffix: &str, hover: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "htmshell-retained-paint-hover-{}-{suffix}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("panel.html"),
+            "<!doctype html><style>html,body{margin:0;background:transparent}button{position:absolute;left:40px;top:40px;width:100px;height:100px;padding:0;border:0;background:red;outline:8px solid blue;clip-path:circle(45px at 50px 50px)}button:hover{HOVER_DECLARATIONS}</style><body id='panel-root'><button id='overlay-toggle' data-htm-element='action-button' data-htm-action='overlay.toggle'></button></body>".replace("HOVER_DECLARATIONS", hover)
+        ).unwrap();
+        root
+    }
+
+    #[test]
+    fn nonforced_outline_and_clip_path_changes_repaint_with_exterior_damage() {
+        let root = paint_only_hover_fixture(
+            "cpu",
+            "outline-width:12px;outline-color:lime;clip-path:circle(10px at 50px 50px)",
+        );
+        let mut live = LiveDocument::load_surface_document(
+            &root,
+            "panel.html",
+            LiveDocumentKind::Panel,
+            200,
+            200,
+        )
+        .unwrap();
+        let request = LiveRenderRequest::new(200, 200, LIVE_SCALE_DENOMINATOR).unwrap();
+        let initial = live.render_pending_for(request, 44, 1).unwrap().unwrap();
+        let pixel = |frame: &LiveFrame, x, y| {
+            let offset = ((y * frame.buffer_width + x) * 4) as usize;
+            <[u8; 4]>::try_from(&frame.premultiplied_rgba[offset..offset + 4]).unwrap()
+        };
+        assert_eq!(pixel(&initial, 35, 90), [0, 0, 255, 255]);
+        assert_eq!(pixel(&initial, 65, 90), [255, 0, 0, 255]);
+        assert!(live.render_pending_for(request, 44, 1).unwrap().is_none());
+
+        assert!(live.pointer_move(90.0, 90.0).unwrap());
+        let hover = live.render_pending_for(request, 44, 1).unwrap().expect(
+            "computed outline/clip-only changes must not be suppressed as an empty retained delta",
+        );
+        assert_eq!(pixel(&hover, 35, 90), [0, 255, 0, 255]);
+        assert_eq!(pixel(&hover, 65, 90), [0, 0, 0, 0]);
+        let damage = &hover.damage_estimate;
+        assert!(damage.x <= 28.0 && damage.y <= 28.0);
+        assert!(damage.x + damage.width >= 152.0 && damage.y + damage.height >= 152.0);
+        assert!(damage.width < 200.0 && damage.height < 200.0);
+        assert!(live.render_pending_for(request, 44, 1).unwrap().is_none());
+
+        assert!(live.pointer_leave());
+        let restored = live.render_pending_for(request, 44, 1).unwrap().unwrap();
+        assert_eq!(pixel(&restored, 35, 90), [0, 0, 255, 255]);
+        assert_eq!(pixel(&restored, 29, 90), [0, 0, 0, 0]);
+        assert!(restored.damage_estimate.x <= 28.0);
+        assert!(live.render_pending_for(request, 44, 1).unwrap().is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(feature = "gpu-renderer")]
+    #[test]
+    fn nonforced_gpu_outline_and_clip_path_changes_produce_bounded_frame_plans() {
+        let root = paint_only_hover_fixture(
+            "gpu",
+            "outline-width:12px;outline-color:lime;clip-path:circle(10px at 50px 50px)",
+        );
+        let mut live = LiveDocument::load_surface_document(
+            &root,
+            "panel.html",
+            LiveDocumentKind::Panel,
+            200,
+            200,
+        )
+        .unwrap();
+        let request = LiveRenderRequest::new(200, 200, LIVE_SCALE_DENOMINATOR).unwrap();
+        let initial = live
+            .prepare_gpu_pending_for(request, 45, 1)
+            .unwrap()
+            .unwrap();
+        live.accept_gpu_frame(initial);
+        assert!(
+            live.prepare_gpu_pending_for(request, 45, 1)
+                .unwrap()
+                .is_none()
+        );
+        assert!(live.pointer_move(90.0, 90.0).unwrap());
+        let changed = live
+            .prepare_gpu_pending_for(request, 45, 1)
+            .unwrap()
+            .expect("ordinary GPU preparation must retain outline/clip changes");
+        assert!(!changed.plan().full_repaint);
+        assert!(!changed.plan().delta.is_empty());
+        let damage = &changed.damage_estimate;
+        assert!(damage.x <= 28.0 && damage.y <= 28.0);
+        assert!(damage.x + damage.width >= 152.0 && damage.y + damage.height >= 152.0);
+        let frame = live.render_gpu_frame_on_cpu(changed).unwrap();
+        let offset = ((90 * frame.buffer_width + 35) * 4) as usize;
+        assert_eq!(
+            &frame.premultiplied_rgba[offset..offset + 4],
+            &[0, 255, 0, 255]
+        );
+        assert!(
+            live.prepare_gpu_pending_for(request, 45, 1)
+                .unwrap()
+                .is_none()
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nonforced_outline_and_clip_changes_are_independently_retained() {
+        for (suffix, declaration, x, expected) in [
+            ("color-only", "outline-color:lime", 35, [0, 255, 0, 255]),
+            ("width-only", "outline-width:12px", 29, [0, 0, 255, 255]),
+            (
+                "clip-only",
+                "clip-path:circle(10px at 50px 50px)",
+                65,
+                [0, 0, 0, 0],
+            ),
+        ] {
+            let root = paint_only_hover_fixture(suffix, declaration);
+            let mut live = LiveDocument::load_surface_document(
+                &root,
+                "panel.html",
+                LiveDocumentKind::Panel,
+                200,
+                200,
+            )
+            .unwrap();
+            let request = LiveRenderRequest::new(200, 200, LIVE_SCALE_DENOMINATOR).unwrap();
+            live.render_pending_for(request, 47, 1).unwrap().unwrap();
+            live.pointer_move(90.0, 90.0).unwrap();
+            let changed = live
+                .render_pending_for(request, 47, 1)
+                .unwrap()
+                .expect(suffix);
+            let offset = ((90 * changed.buffer_width + x) * 4) as usize;
+            assert_eq!(
+                &changed.premultiplied_rgba[offset..offset + 4],
+                &expected,
+                "{suffix}"
+            );
+            assert!(live.render_pending_for(request, 47, 1).unwrap().is_none());
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn changed_ancestor_clip_damages_overflow_descendants_outside_its_box() {
+        let root = std::env::temp_dir().join(format!(
+            "htmshell-retained-descendant-clip-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("panel.html"),
+            "<!doctype html><style>html,body{margin:0;background:transparent}section{position:absolute;left:40px;top:40px;width:20px;height:20px;clip-path:circle(70px at 50px 50px)}section:hover{clip-path:circle(5px at 50px 50px)}button{position:absolute;left:60px;top:40px;width:20px;height:20px;padding:0;border:0;background:red}</style><body id='panel-root'><section><button id='overlay-toggle' data-htm-element='action-button' data-htm-action='overlay.toggle'></button></section></body>"
+        ).unwrap();
+        let mut live = LiveDocument::load_surface_document(
+            &root,
+            "panel.html",
+            LiveDocumentKind::Panel,
+            200,
+            200,
+        )
+        .unwrap();
+        let request = LiveRenderRequest::new(200, 200, LIVE_SCALE_DENOMINATOR).unwrap();
+        let initial = live.render_pending_for(request, 46, 1).unwrap().unwrap();
+        let offset = ((90 * initial.buffer_width + 110) * 4) as usize;
+        assert_eq!(
+            &initial.premultiplied_rgba[offset..offset + 4],
+            &[255, 0, 0, 255]
+        );
+        assert!(live.pointer_move(110.0, 90.0).unwrap());
+        let changed = live.render_pending_for(request, 46, 1).unwrap().unwrap();
+        assert_eq!(
+            &changed.premultiplied_rgba[offset..offset + 4],
+            &[0, 0, 0, 0]
+        );
+        let damage = &changed.damage_estimate;
+        assert!(damage.x <= 100.0 && damage.y <= 80.0);
+        assert!(damage.x + damage.width >= 120.0 && damage.y + damage.height >= 100.0);
+        assert!(damage.width < 200.0 && damage.height < 200.0);
+        assert!(live.render_pending_for(request, 46, 1).unwrap().is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn alpha_bounds(frame: &LiveFrame) -> Option<(u32, u32, u32, u32)> {
         let mut bounds: Option<(u32, u32, u32, u32)> = None;
         for (index, pixel) in frame
