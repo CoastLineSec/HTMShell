@@ -1045,6 +1045,7 @@ dependencies = [
  "blitz-paint",
  "blitz-traits",
  "cssparser",
+ "html5ever",
  "image",
  "kurbo",
  "peniko",

@@ -13,10 +13,15 @@ use crate::{
 };
 use blitz_dom::node::{ImageData, NodeData, RasterImageData, SpecialElementData, SvgImageData};
 use blitz_dom::{Attribute, DocumentConfig, LocalName, QualName, ns};
-use blitz_html::HtmlDocument;
+use blitz_html::{DocumentHtmlParser, HtmlDocument};
 use cssparser::{Parser, ParserInput, Token};
+use html5ever::TokenizerResult;
+use html5ever::buffer_queue::BufferQueue;
+use html5ever::tokenizer::{TagKind, TokenSink, TokenSinkResult, Tokenizer};
+use html5ever::tree_builder::{TreeBuilder, TreeBuilderOpts};
 use selectors::matching::QuirksMode;
 use serde::Serialize;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
@@ -2453,8 +2458,7 @@ pub(crate) fn parse_component_source(
     logical_source: &str,
     expected: &BTreeMap<ComponentName, ExpectedComponentDefinition>,
 ) -> Result<BTreeMap<ComponentName, UnresolvedComponentDefinition>, PackageLoadError> {
-    reject_duplicate_control_attributes(html, logical_source)?;
-    let document = HtmlDocument::from_html(html, parser_config());
+    let document = parse_component_html(html, logical_source)?;
     validate_document_depth(&document, owner, logical_source)?;
     let body = find_html_element(&document, "body").ok_or_else(|| {
         component_error(
@@ -2757,8 +2761,7 @@ pub(crate) fn prepare_root_document(
     resources: &ComponentResourceCatalog,
     surface: RootSurfaceAssignmentContext<'_>,
 ) -> Result<PreparedDocument, PackageLoadError> {
-    reject_duplicate_control_attributes(html, logical_path)?;
-    let document = HtmlDocument::from_html(html, parser_config());
+    let document = parse_component_html(html, logical_path)?;
     validate_document_depth(&document, owner.id(), logical_path)?;
     let mut state = RootNormalizationState {
         ordinal: 0,
@@ -6213,24 +6216,13 @@ fn next_ordinal(
     Ok(current)
 }
 
-fn reject_duplicate_control_attributes(
+/// Parse with the same tree-builder options as Blitz, inspecting attributes before
+/// HTML recovery discards duplicates. The tree builder, not a substring search,
+/// determines comment, raw-text, script and foreign-content tokenization contexts.
+fn parse_component_html(
     source: &str,
     logical_source: &str,
-) -> Result<(), PackageLoadError> {
-    fn tag_end(source: &str, start: usize) -> Option<usize> {
-        let mut quote = None;
-        for (relative, byte) in source.as_bytes()[start..].iter().copied().enumerate() {
-            match (quote, byte) {
-                (Some(active), byte) if byte == active => quote = None,
-                (Some(_), _) => {}
-                (None, b'\'' | b'"') => quote = Some(byte),
-                (None, b'>') => return Some(start + relative),
-                (None, _) => {}
-            }
-        }
-        None
-    }
-
+) -> Result<HtmlDocument, PackageLoadError> {
     if source.contains('\0') {
         return Err(PackageLoadError::new(
             PackageErrorKind::InvalidComponentInputLiteral,
@@ -6239,187 +6231,252 @@ fn reject_duplicate_control_attributes(
         .at(logical_source));
     }
 
-    fn attribute_names(fragment: &str, tag: &str) -> Vec<String> {
-        let bytes = fragment.as_bytes();
-        let mut index = 1 + tag.len();
-        let mut names = Vec::new();
-        while index < bytes.len() {
-            while index < bytes.len()
-                && (bytes[index].is_ascii_whitespace() || bytes[index] == b'/')
-            {
-                index += 1;
-            }
-            if index >= bytes.len() || bytes[index] == b'>' {
-                break;
-            }
-            let name_start = index;
-            while index < bytes.len()
-                && !bytes[index].is_ascii_whitespace()
-                && !matches!(bytes[index], b'=' | b'>' | b'/')
-            {
-                index += 1;
-            }
-            if name_start < index {
-                names.push(fragment[name_start..index].to_ascii_lowercase());
-            }
-            while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-                index += 1;
-            }
-            if index >= bytes.len() || bytes[index] != b'=' {
-                continue;
-            }
-            index += 1;
-            while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-                index += 1;
-            }
-            if index >= bytes.len() {
-                break;
-            }
-            if matches!(bytes[index], b'\'' | b'"') {
-                let quote = bytes[index];
-                index += 1;
-                while index < bytes.len() && bytes[index] != quote {
-                    index += 1;
-                }
-                index = index.saturating_add(1);
-            } else {
-                while index < bytes.len()
-                    && !bytes[index].is_ascii_whitespace()
-                    && bytes[index] != b'>'
-                {
-                    index += 1;
-                }
-            }
-        }
-        names
+    struct CheckedSink<'a, S> {
+        inner: S,
+        source: &'a str,
+        input: &'a BufferQueue,
+        logical_source: &'a str,
+        previous_token_end: Cell<usize>,
+        error: RefCell<Option<PackageLoadError>>,
     }
 
-    let lowercase = source.to_ascii_lowercase();
-    for tag in [TEMPLATE_ELEMENT, USE_ELEMENT] {
-        let needle = format!("<{tag}");
-        let mut offset = 0usize;
-        while let Some(relative) = lowercase[offset..].find(&needle) {
-            let start = offset + relative;
-            let boundary = lowercase.as_bytes().get(start + needle.len()).copied();
-            if boundary
-                .is_some_and(|byte| !byte.is_ascii_whitespace() && !matches!(byte, b'/' | b'>'))
+    impl<S: TokenSink> TokenSink for CheckedSink<'_, S> {
+        type Handle = S::Handle;
+
+        fn process_token(
+            &self,
+            token: html5ever::tokenizer::Token,
+            line_number: u64,
+        ) -> TokenSinkResult<Self::Handle> {
+            // The tokenizer may push character-reference lookahead back into an
+            // extra queue chunk. Count all remaining chunks without consuming input.
+            let pending = self.input.clone();
+            let remaining: usize = std::iter::from_fn(|| pending.pop_front())
+                .map(|chunk| chunk.len())
+                .sum();
+            let end = self.source.len().saturating_sub(remaining);
+            if let html5ever::tokenizer::Token::TagToken(tag) = &token
+                && tag.kind == TagKind::StartTag
+                && self.error.borrow().is_none()
             {
-                offset = start.saturating_add(needle.len());
-                continue;
+                let names: Vec<String> = if tag.had_duplicate_attributes {
+                    // Character-reference recovery can emit the preceding text
+                    // after looking at '<'. Include that one byte of lookahead.
+                    let search_start = self.previous_token_end.get().saturating_sub(1).min(end);
+                    let fragment = &self.source.as_bytes()[search_start..end];
+                    let start = fragment
+                        .iter()
+                        .position(|byte| *byte == b'<')
+                        .map(|offset| search_start + offset);
+                    start
+                        .map(|start| raw_attribute_names(&self.source[start..end]))
+                        .unwrap_or_default()
+                } else {
+                    tag.attrs
+                        .iter()
+                        .map(|attribute| attribute.name.local.to_string())
+                        .collect()
+                };
+                if let Err(error) = validate_control_attribute_names(tag.name.as_ref(), &names) {
+                    *self.error.borrow_mut() = Some(error.at(self.logical_source));
+                }
             }
-            let Some(end) = tag_end(source, start) else {
-                return Err(PackageLoadError::new(
-                    PackageErrorKind::ComponentSourceParse,
-                    format!("unterminated `<{tag}>` start tag"),
-                )
-                .at(logical_source));
-            };
-            let fragment = &source[start..=end];
-            let attribute = if tag == TEMPLATE_ELEMENT {
-                COMPONENT_ATTRIBUTE
-            } else {
-                "component"
-            };
-            let attribute_names = attribute_names(fragment, tag);
-            let count = attribute_names
-                .iter()
-                .filter(|name| name.as_str() == attribute)
-                .count();
-            if count > 1 {
-                return Err(PackageLoadError::new(
-                    if tag == TEMPLATE_ELEMENT {
-                        PackageErrorKind::InvalidComponentExport
-                    } else {
-                        PackageErrorKind::ComponentInvocationAttributes
-                    },
-                    format!("`<{tag}>` repeats the `{attribute}` attribute"),
-                )
-                .at(logical_source));
-            }
-            if tag == USE_ELEMENT {
-                let mut input_names = BTreeSet::new();
-                let mut input_count = 0usize;
-                for name in attribute_names
-                    .iter()
-                    .filter(|name| name.starts_with("input-"))
+            if matches!(token, html5ever::tokenizer::Token::EOFToken)
+                && self.error.borrow().is_none()
+            {
+                let start = self.previous_token_end.get().saturating_sub(1).min(end);
+                let trailing = &self.source.as_bytes()[start..end];
+                if let Some(open) = trailing.iter().position(|byte| *byte == b'<')
+                    && trailing.get(open + 1).is_some_and(u8::is_ascii_alphabetic)
                 {
-                    input_count = input_count.saturating_add(1);
-                    if !input_names.insert(name) {
-                        return Err(PackageLoadError::new(
-                            PackageErrorKind::ComponentInputDuplicate,
-                            format!("`<htm-use>` repeats the `{name}` attribute"),
+                    *self.error.borrow_mut() = Some(
+                        PackageLoadError::new(
+                            PackageErrorKind::ComponentSourceParse,
+                            "unterminated HTML start tag",
                         )
-                        .at(logical_source));
-                    }
-                }
-                if input_count > MAX_COMPONENT_INPUT_ATTRIBUTES {
-                    return Err(PackageLoadError::new(
-                        PackageErrorKind::ComponentInputCountLimit,
-                        format!(
-                            "`<htm-use>` supplies {input_count} inputs; limit is {MAX_COMPONENT_INPUT_ATTRIBUTES}"
-                        ),
-                    )
-                    .at(logical_source));
+                        .at(self.logical_source),
+                    );
                 }
             }
-            offset = end.saturating_add(1);
+            if !matches!(token, html5ever::tokenizer::Token::ParseError(_)) {
+                self.previous_token_end.set(end);
+            }
+            self.inner.process_token(token, line_number)
+        }
+
+        fn end(&self) {
+            self.inner.end();
+        }
+
+        fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
+            self.inner
+                .adjusted_current_node_present_but_not_in_html_namespace()
         }
     }
-    let bytes = source.as_bytes();
-    let mut offset = 0usize;
-    while let Some(relative) = source[offset..].find('<') {
-        let start = offset + relative;
-        let mut name_start = start.saturating_add(1);
-        if bytes
-            .get(name_start)
-            .is_some_and(|byte| matches!(byte, b'/' | b'!' | b'?'))
+
+    let input = BufferQueue::default();
+    input.push_back(source.into());
+    let mut document = HtmlDocument::from_html("", parser_config());
+    {
+        let mut mutator = document.mutate();
+        mutator.remove_and_drop_all_children(0);
+        let builder = TreeBuilder::new(
+            DocumentHtmlParser::new(&mut mutator),
+            TreeBuilderOpts {
+                exact_errors: false,
+                scripting_enabled: false,
+                iframe_srcdoc: false,
+                drop_doctype: true,
+                quirks_mode: html5ever::tree_builder::QuirksMode::NoQuirks,
+            },
+        );
+        let tokenizer = Tokenizer::new(
+            CheckedSink {
+                inner: builder,
+                source,
+                input: &input,
+                logical_source,
+                previous_token_end: Cell::new(0),
+                error: RefCell::new(None),
+            },
+            Default::default(),
+        );
+        while !matches!(tokenizer.feed(&input), TokenizerResult::Done) {}
+        tokenizer.end();
+        if let Some(error) = tokenizer.sink.error.borrow_mut().take() {
+            return Err(error);
+        }
+    }
+
+    // Preserve Blitz's existing XHTML entry-point selection. Normal HTML takes
+    // the single checked parse above; XHTML retains the existing XML parser.
+    let is_xhtml = source.starts_with("<?xml")
+        || source.starts_with("<!DOCTYPE")
+            && source
+                .lines()
+                .next()
+                .is_some_and(|line| line.contains("XHTML") || line.contains("xhtml"));
+    if is_xhtml {
+        return Ok(HtmlDocument::from_html(source, parser_config()));
+    }
+    Ok(document)
+}
+
+/// Read only a tokenizer-confirmed start tag. Attribute values are never
+/// searched for markup, and quotes are special only immediately after '='.
+fn raw_attribute_names(fragment: &str) -> Vec<String> {
+    let bytes = fragment.as_bytes();
+    let mut index = 1;
+    while index < bytes.len()
+        && !bytes[index].is_ascii_whitespace()
+        && !matches!(bytes[index], b'/' | b'>')
+    {
+        index += 1;
+    }
+    let mut names = Vec::new();
+    while index < bytes.len() {
+        while index < bytes.len() && (bytes[index].is_ascii_whitespace() || bytes[index] == b'/') {
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] == b'>' {
+            break;
+        }
+        let start = index;
+        // HTML allows '=' as the first character of a malformed attribute name.
+        index += 1;
+        while index < bytes.len()
+            && !bytes[index].is_ascii_whitespace()
+            && !matches!(bytes[index], b'=' | b'>' | b'/')
         {
-            offset = name_start.saturating_add(1);
+            index += 1;
+        }
+        names.push(fragment[start..index].to_ascii_lowercase());
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] != b'=' {
             continue;
         }
-        while bytes
-            .get(name_start)
-            .is_some_and(|byte| byte.is_ascii_whitespace())
-        {
-            name_start += 1;
+        index += 1;
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
         }
-        let mut name_end = name_start;
-        while bytes
-            .get(name_end)
-            .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b':' | b'_'))
-        {
-            name_end += 1;
+        if index >= bytes.len() {
+            break;
         }
-        if name_end == name_start {
-            offset = start.saturating_add(1);
-            continue;
+        if matches!(bytes[index], b'\'' | b'"') {
+            let quote = bytes[index];
+            index += 1;
+            while index < bytes.len() && bytes[index] != quote {
+                index += 1;
+            }
+            index = index.saturating_add(1);
+        } else {
+            while index < bytes.len() && !bytes[index].is_ascii_whitespace() && bytes[index] != b'>'
+            {
+                index += 1;
+            }
         }
-        let Some(end) = tag_end(source, start) else {
-            return Err(PackageLoadError::new(
-                PackageErrorKind::ComponentSourceParse,
-                "unterminated HTML start tag",
-            )
-            .at(logical_source));
-        };
-        let tag = source[name_start..name_end].to_ascii_lowercase();
-        let fragment = &source[start..=end];
-        let names = attribute_names(fragment, &tag);
-        let slot_count = names.iter().filter(|name| name.as_str() == "slot").count();
-        if slot_count > 1 {
-            return Err(PackageLoadError::new(
-                PackageErrorKind::ComponentSlotAssignmentDuplicate,
-                format!("`<{tag}>` repeats the `slot` routing attribute"),
-            )
-            .at(logical_source));
+    }
+    names
+}
+
+fn validate_control_attribute_names(tag: &str, names: &[String]) -> Result<(), PackageLoadError> {
+    let count = |name: &str| {
+        names
+            .iter()
+            .filter(|candidate| candidate.as_str() == name)
+            .count()
+    };
+    let failure = |kind, message| Err(PackageLoadError::new(kind, message));
+    let control_attribute = match tag {
+        TEMPLATE_ELEMENT => Some((
+            COMPONENT_ATTRIBUTE,
+            PackageErrorKind::InvalidComponentExport,
+        )),
+        USE_ELEMENT => Some(("component", PackageErrorKind::ComponentInvocationAttributes)),
+        _ => None,
+    };
+    if let Some((attribute, kind)) = control_attribute
+        && count(attribute) > 1
+    {
+        return failure(
+            kind,
+            format!("`<{tag}>` repeats the `{attribute}` attribute"),
+        );
+    }
+    if tag == USE_ELEMENT {
+        let mut inputs = BTreeSet::new();
+        let mut input_count = 0usize;
+        for name in names.iter().filter(|name| name.starts_with("input-")) {
+            input_count += 1;
+            if !inputs.insert(name) {
+                return failure(
+                    PackageErrorKind::ComponentInputDuplicate,
+                    format!("`<htm-use>` repeats the `{name}` attribute"),
+                );
+            }
         }
-        if tag == SLOT_ELEMENT && names.iter().filter(|name| name.as_str() == "name").count() > 1 {
-            return Err(PackageLoadError::new(
-                PackageErrorKind::ComponentSlotAttributesUnsupported,
-                "`<slot>` repeats the `name` attribute",
-            )
-            .at(logical_source));
+        if input_count > MAX_COMPONENT_INPUT_ATTRIBUTES {
+            return failure(
+                PackageErrorKind::ComponentInputCountLimit,
+                format!(
+                    "`<htm-use>` supplies {input_count} inputs; limit is {MAX_COMPONENT_INPUT_ATTRIBUTES}"
+                ),
+            );
         }
-        offset = end.saturating_add(1);
+    }
+    if count("slot") > 1 {
+        return failure(
+            PackageErrorKind::ComponentSlotAssignmentDuplicate,
+            format!("`<{tag}>` repeats the `slot` routing attribute"),
+        );
+    }
+    if tag == SLOT_ELEMENT && count("name") > 1 {
+        return failure(
+            PackageErrorKind::ComponentSlotAttributesUnsupported,
+            "`<slot>` repeats the `name` attribute".to_owned(),
+        );
     }
     Ok(())
 }

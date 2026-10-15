@@ -18,6 +18,7 @@ blitz-paint.workspace = true
 blitz-traits.workspace = true
 cssparser.workspace = true
 image.workspace = true
+html5ever.workspace = true
 kurbo.workspace = true
 peniko.workspace = true
 png.workspace = true
