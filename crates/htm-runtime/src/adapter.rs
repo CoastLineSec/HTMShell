@@ -488,23 +488,22 @@ pub(crate) fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>
     }
     // Frame pixels are premultiplied; PNG stores unassociated (straight) RGBA.
     // Opaque images need no conversion or second full-frame allocation.
-    let straight: std::borrow::Cow<'_, [u8]> = if rgba.chunks_exact(4).any(|pixel| pixel[3] != 255)
-    {
-        let mut pixels = rgba.to_vec();
-        for pixel in pixels.chunks_exact_mut(4) {
-            let alpha = u16::from(pixel[3]);
-            for channel in &mut pixel[..3] {
-                *channel = if alpha == 0 {
-                    0
-                } else {
-                    ((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8
-                };
+    let straight: std::borrow::Cow<'_, [u8]> =
+        if rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255) {
+            let mut pixels = rgba.to_vec();
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                let alpha = u16::from(pixel[3]);
+                for channel in &mut pixel[..3] {
+                    *channel = (u16::from(*channel) * 255 + alpha / 2)
+                        .checked_div(alpha)
+                        .unwrap_or(0)
+                        .min(255) as u8;
+                }
             }
-        }
-        std::borrow::Cow::Owned(pixels)
-    } else {
-        std::borrow::Cow::Borrowed(rgba)
-    };
+            std::borrow::Cow::Owned(pixels)
+        } else {
+            std::borrow::Cow::Borrowed(rgba)
+        };
     let mut encoded = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut encoded, width, height);
