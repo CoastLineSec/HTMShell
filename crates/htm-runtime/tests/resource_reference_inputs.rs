@@ -116,6 +116,78 @@ fn load_error(fixture: &Fixture) -> PackageErrorKind {
         .kind()
 }
 
+#[test]
+fn resolved_input_compatibility_compares_exact_resource_kind_sets() {
+    let fixture = Fixture::new();
+    fixture.write("assets/icon.png", png());
+    fixture.write("assets/icon.svg", svg());
+    let profiles = [
+        ("raster-one", r#"["raster"]"#, "raster"),
+        ("svg-one", r#"["svg"]"#, "svg"),
+        ("either-one", r#"["raster","svg"]"#, "raster"),
+        ("either-two", r#"["svg","raster"]"#, "svg"),
+    ];
+    let exports = profiles
+        .iter()
+        .map(|(name, kinds, _)| export(name, &format!("[{}]", resource_input("icon", kinds)), "[]"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let definitions = profiles
+        .iter()
+        .map(|(name, _, _)| {
+            format!(
+                r#"<template data-htm-component="{name}"><img src="input:icon" alt=""></template>"#
+            )
+        })
+        .collect::<String>();
+    let body = profiles
+        .iter()
+        .map(|(name, _, alias)| {
+            format!(r#"<htm-use component="{name}" input-icon="resource:{alias}"></htm-use>"#)
+        })
+        .collect::<String>();
+    fixture.package(
+        &format!("[{exports}]"),
+        &definitions,
+        r#"[{"name":"raster","type":"raster","source":"assets/icon.png"},{"name":"svg","type":"svg","source":"assets/icon.svg"}]"#,
+        "[]",
+        &body,
+    );
+    let snapshot = PackageSnapshotLoader::new()
+        .load_manifest(fixture.root.join("shell.json"))
+        .unwrap();
+    let surface = snapshot
+        .root_manifest()
+        .unwrap()
+        .surfaces
+        .iter()
+        .find(|surface| surface.id() == "panel")
+        .unwrap();
+    let live = LiveDocument::load_surface_snapshot(
+        Arc::clone(&snapshot),
+        surface,
+        LiveDocumentKind::Panel,
+        480,
+        96,
+    )
+    .unwrap();
+    let inputs = live
+        .component_instances()
+        .iter()
+        .map(|instance| instance.inputs())
+        .collect::<Vec<_>>();
+    for (left, left_inputs) in inputs.iter().enumerate() {
+        for (right, right_inputs) in inputs.iter().enumerate() {
+            assert_eq!(
+                left_inputs.is_structurally_compatible_with(right_inputs),
+                left == right || (left >= 2 && right >= 2)
+            );
+        }
+    }
+    assert_ne!(inputs[2].values()[0].value(), inputs[3].values()[0].value());
+    assert_eq!(live.component_resource_usages().len(), 4);
+}
+
 fn forwarding_chain_fixture(depth: usize, source_kind: &str) -> Fixture {
     assert!(depth > 0);
     let fixture = Fixture::new();

@@ -306,3 +306,57 @@ fn nested_use_versions_frame_raw_assignments_and_normalize_attribute_order() {
         encode(&[("b", "second"), ("a", "first")])
     );
 }
+
+#[test]
+fn resolved_input_compatibility_preserves_literal_family_order_and_value_independence() {
+    let value = |name, input_type, value| ResolvedComponentInput {
+        declaration: ComponentInputDeclaration::new(
+            ComponentInputName::parse(name).unwrap(),
+            input_type,
+            true,
+            None,
+            None,
+            None,
+        ),
+        value,
+        provenance: ComponentInputProvenance::Supplied,
+    };
+    let first = value(
+        "first",
+        ComponentInputType::String,
+        ComponentInputValue::String("one".to_owned()),
+    );
+    let second = value(
+        "second",
+        ComponentInputType::Boolean,
+        ComponentInputValue::Boolean(true),
+    );
+    let original = ResolvedComponentInputs::new(vec![first.clone(), second.clone()]);
+    let changed_value = ResolvedComponentInputs::new(vec![
+        value(
+            "first",
+            ComponentInputType::String,
+            ComponentInputValue::String("different".to_owned()),
+        ),
+        second.clone(),
+    ]);
+    assert!(original.is_structurally_compatible_with(&changed_value));
+    assert_ne!(original.version(), changed_value.version());
+    assert!(
+        !original.is_structurally_compatible_with(&ResolvedComponentInputs::new(vec![
+            second.clone(),
+            first.clone()
+        ]))
+    );
+    assert!(!original.is_structurally_compatible_with(&ResolvedComponentInputs::new(vec![first])));
+    assert!(
+        !original.is_structurally_compatible_with(&ResolvedComponentInputs::new(vec![
+            value(
+                "first",
+                ComponentInputType::Number,
+                ComponentInputValue::Number(ComponentNumber::parse("1").unwrap())
+            ),
+            second
+        ]))
+    );
+}

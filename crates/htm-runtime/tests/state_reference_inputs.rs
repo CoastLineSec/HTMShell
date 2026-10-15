@@ -95,6 +95,83 @@ fn load_error(fixture: &Fixture) -> PackageErrorKind {
 }
 
 #[test]
+fn resolved_input_compatibility_requires_exact_state_types_not_source_identity() {
+    let fixture = Fixture::new();
+    let profiles = [
+        ("string-one", "string", "text"),
+        ("number-one", "number", "number"),
+        ("boolean-one", "boolean", "enabled"),
+        ("token-one", "token", "status"),
+        ("string-two", "string", "output"),
+    ];
+    let exports = profiles
+        .iter()
+        .map(|(name, kind, _)| export(name, &format!("[{}]", state_input("value", kind))))
+        .collect::<Vec<_>>()
+        .join(",");
+    let definitions = profiles
+        .iter()
+        .map(|(name, _, _)| {
+            format!(r#"<template data-htm-component="{name}"><p>reference</p></template>"#)
+        })
+        .collect::<String>();
+    let body = profiles
+        .iter()
+        .map(|(name, _, alias)| {
+            format!(r#"<htm-use component="{name}" input-value="state:{alias}"></htm-use>"#)
+        })
+        .collect::<String>();
+    fixture.package(
+        &format!("[{exports}]"),
+        &definitions,
+        r#"[
+          {"name":"text","source":"clock.time","valueType":"string"},
+          {"name":"number","source":"battery.percentage","valueType":"number"},
+          {"name":"enabled","source":"power_profile.availability","valueType":"boolean"},
+          {"name":"status","source":"overlay.status","valueType":"token"},
+          {"name":"output","source":"output.label","valueType":"string"}
+        ]"#,
+        "[]",
+        &body,
+    );
+    let snapshot = PackageSnapshotLoader::new()
+        .load_manifest(fixture.root.join("shell.json"))
+        .unwrap();
+    let surface = snapshot
+        .root_manifest()
+        .unwrap()
+        .surfaces
+        .iter()
+        .find(|surface| surface.id() == "panel")
+        .unwrap();
+    let live = LiveDocument::load_surface_snapshot(
+        Arc::clone(&snapshot),
+        surface,
+        LiveDocumentKind::Panel,
+        480,
+        96,
+    )
+    .unwrap();
+    for (left_index, left) in live.component_instances().iter().enumerate() {
+        for (right_index, right) in live.component_instances().iter().enumerate() {
+            assert_eq!(
+                left.inputs()
+                    .is_structurally_compatible_with(right.inputs()),
+                profiles[left_index].1 == profiles[right_index].1
+            );
+        }
+    }
+    assert_ne!(
+        live.component_instances()[0].inputs().values()[0].value(),
+        live.component_instances()[4].inputs().values()[0].value()
+    );
+    assert_eq!(
+        live.text_binding_target_count(StateBindingKey::ClockTime),
+        0
+    );
+}
+
+#[test]
 fn state_reference_declarations_are_required_and_exactly_typed() {
     assert_eq!(
         ComponentInputType::parse("state-reference").unwrap(),

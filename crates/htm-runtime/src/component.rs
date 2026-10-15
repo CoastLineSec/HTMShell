@@ -772,6 +772,10 @@ impl ResolvedComponentInputs {
             .map(ResolvedComponentInput::value)
     }
 
+    /// Compare the ordered names and complete value/reference type signatures.
+    /// Concrete values, source identities, defaults and supplied/defaulted
+    /// provenance do not affect the shape of an already resolved input map.
+    /// Requiredness is an assignment rule, not part of that resolved shape.
     pub fn is_structurally_compatible_with(&self, other: &Self) -> bool {
         self.values.len() == other.values.len()
             && self
@@ -781,6 +785,9 @@ impl ResolvedComponentInputs {
                 .all(|(left, right)| {
                     left.declaration.name() == right.declaration.name()
                         && left.declaration.input_type() == right.declaration.input_type()
+                        && left.declaration.state_value_type()
+                            == right.declaration.state_value_type()
+                        && left.declaration.resource_types() == right.declaration.resource_types()
                 })
     }
 }
