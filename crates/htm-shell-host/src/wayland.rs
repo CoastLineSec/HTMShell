@@ -13,10 +13,11 @@ use crate::presenter::{PresenterState, SurfacePresenter};
 use crate::scale::{PresentationProfile, SurfaceScaleState};
 use crate::scheduler::{FrameScheduler, ScheduleDecision};
 use htm_runtime::{
-    ClockDeclaration, ItemBindingKey, LIVE_SCALE_DENOMINATOR, LiveAction, LiveDocument,
-    LiveDocumentKind, MAX_PIPEWIRE_PEAK_DECLARATIONS_PER_TARGET,
-    MAX_PIPEWIRE_PROPERTY_KEYS_PER_PROCESS, PipeWirePeakTarget, RepeatSource, StateBindingKey,
-    StateProviderIdentity, StateProviderIncarnation, StateToken, StateValueVersion,
+    ClockDeclaration, ClockOutputUpdate, ItemBindingKey, LIVE_SCALE_DENOMINATOR, LiveAction,
+    LiveDocument, LiveDocumentKind, MAX_PIPEWIRE_PEAK_DECLARATIONS_PER_TARGET,
+    MAX_PIPEWIRE_PROPERTY_KEYS_PER_PROCESS, PipeWirePeakTarget, ProviderUpdateBatch, RepeatSource,
+    StateBindingKey, StateProviderIdentity, StateProviderIncarnation, StateToken,
+    StateValueVersion,
 };
 #[cfg(feature = "gpu-renderer")]
 use htm_runtime::{
@@ -2383,7 +2384,7 @@ impl State {
             if runtime.pipewire_demand().is_empty() {
                 continue;
             }
-            if !runtime.record_state_provider_version(
+            let versions = [(
                 StateProviderIdentity::PipeWire,
                 StateValueVersion {
                     incarnation: StateProviderIncarnation {
@@ -2392,30 +2393,20 @@ impl State {
                     },
                     semantic_sequence: snapshot.sequence,
                 },
-            ) {
-                continue;
-            }
-            let result = (|| {
-                let state = runtime.apply_bound_state(&projections.text, &projections.tokens)?;
-                let values = runtime.apply_bound_values(&projections.values)?;
-                let booleans = runtime.apply_bound_booleans(&projections.booleans)?;
-                let mut changed = state
-                    .changed_elements
-                    .saturating_add(values.changed_elements)
-                    .saturating_add(booleans.changed_elements);
-                for repeat in &projections.repeats {
-                    let mutation = runtime.apply_repeat_source(repeat)?;
-                    changed = changed
-                        .saturating_add(mutation.insertions)
-                        .saturating_add(mutation.removals)
-                        .saturating_add(mutation.moves)
-                        .saturating_add(mutation.property_updates);
-                }
-                changed = changed.saturating_add(
-                    runtime.apply_pipewire_peak_projections(&peak_projections, surface.mapped)?,
-                );
-                Ok::<usize, htm_runtime::RuntimeError>(changed)
-            })();
+            )];
+            let resolves_before = runtime.measurements().resolve_count;
+            let result = runtime
+                .apply_provider_batch(ProviderUpdateBatch {
+                    versions: &versions,
+                    text: &projections.text,
+                    tokens: &projections.tokens,
+                    values: &projections.values,
+                    booleans: &projections.booleans,
+                    repeats: &projections.repeats,
+                    peaks: Some((&peak_projections, surface.mapped)),
+                    ..Default::default()
+                })
+                .map(|update| update.changed_elements);
             match result {
                 Ok(changed) if changed > 0 && surface.desired_mapped => {
                     surface
@@ -2424,10 +2415,17 @@ impl State {
                     surface.scheduler.mark_dirty();
                 }
                 Ok(_) => {}
-                Err(error) => eprintln!(
-                    "htmshell-live: PipeWire update for surface {} was contained: {error}",
-                    surface.owner
-                ),
+                Err(error) => {
+                    if surface.desired_mapped
+                        && runtime.measurements().resolve_count > resolves_before
+                    {
+                        surface.scheduler.mark_dirty();
+                    }
+                    eprintln!(
+                        "htmshell-live: PipeWire update for surface {} was contained: {error}",
+                        surface.owner
+                    );
+                }
             }
         }
     }
@@ -2479,7 +2477,7 @@ impl State {
             if !subscribes {
                 continue;
             }
-            if !runtime.record_state_provider_versions(&[
+            let versions = [
                 (
                     StateProviderIdentity::UPower,
                     StateValueVersion {
@@ -2500,30 +2498,22 @@ impl State {
                         semantic_sequence: snapshot.sequence,
                     },
                 ),
-            ]) {
-                continue;
-            }
-            documents = documents.saturating_add(1);
-            let result = (|| {
-                let state = runtime.apply_bound_state(&projections.text, &projections.tokens)?;
-                let values = runtime.apply_bound_values(&projections.values)?;
-                let booleans = runtime.apply_bound_booleans(&projections.booleans)?;
-                let mut changed = state
-                    .changed_elements
-                    .saturating_add(values.changed_elements)
-                    .saturating_add(booleans.changed_elements);
-                for repeat in &projections.repeats {
-                    let mutation = runtime.apply_repeat_source(repeat)?;
-                    changed = changed
-                        .saturating_add(mutation.insertions)
-                        .saturating_add(mutation.removals)
-                        .saturating_add(mutation.moves)
-                        .saturating_add(mutation.property_updates);
-                }
-                Ok::<usize, htm_runtime::RuntimeError>(changed)
-            })();
+            ];
+            let resolves_before = runtime.measurements().resolve_count;
+            let result = runtime.apply_provider_batch(ProviderUpdateBatch {
+                versions: &versions,
+                text: &projections.text,
+                tokens: &projections.tokens,
+                values: &projections.values,
+                booleans: &projections.booleans,
+                repeats: &projections.repeats,
+                ..Default::default()
+            });
             match result {
-                Ok(changed) => {
+                Ok(update) if !update.accepted => continue,
+                Ok(update) => {
+                    documents = documents.saturating_add(1);
+                    let changed = update.changed_elements;
                     elements = elements.saturating_add(changed);
                     if changed > 0 {
                         if surface.desired_mapped {
@@ -2538,7 +2528,16 @@ impl State {
                     }
                 }
                 Err(error) => {
+                    documents = documents.saturating_add(1);
                     failures = failures.saturating_add(1);
+                    if runtime.measurements().resolve_count > resolves_before {
+                        if surface.desired_mapped {
+                            surface.scheduler.mark_dirty();
+                            frames = frames.saturating_add(1);
+                        } else {
+                            closed_frames_suppressed = closed_frames_suppressed.saturating_add(1);
+                        }
+                    }
                     eprintln!(
                         "htmshell-live: battery binding update for surface {} was contained: {error}",
                         surface.owner
@@ -2568,94 +2567,93 @@ impl State {
         let mut panel_frames = 0usize;
         let mut closed_frames_suppressed = 0usize;
         let mut failures = 0usize;
-        if let Some(snapshot) = &update.legacy {
-            for surface in &mut self.surfaces {
-                let Some(runtime) = surface.runtime.as_mut() else {
-                    continue;
-                };
-                if runtime.text_binding_target_count(StateBindingKey::ClockTime) == 0 {
-                    continue;
-                }
-                if !runtime.record_state_provider_version(
-                    StateProviderIdentity::Clock,
-                    StateValueVersion {
-                        incarnation: StateProviderIncarnation {
-                            connection_epoch: clock_provider_generation,
-                            source_generation: 0,
-                        },
-                        semantic_sequence: snapshot.sequence,
-                    },
-                ) {
-                    continue;
-                }
-                visited.insert(surface.owner);
-                let values = [(StateBindingKey::ClockTime, snapshot.display_text.clone())];
-                #[cfg(feature = "gpu-renderer")]
-                let diagnostic_updates_before =
-                    runtime.measurements().conservative_full_repaint_requests;
-                match runtime.apply_bound_text(&values) {
-                    Ok(binding) => {
-                        elements = elements.saturating_add(binding.changed_elements);
-                        if binding.changed_elements > 0 {
-                            changed_documents.insert(surface.owner);
-                            #[cfg(feature = "gpu-renderer")]
-                            {
-                                surface.diagnostic_clock_value = snapshot.display_text.clone();
-                                surface.diagnostic_clock_sequence = snapshot.sequence;
-                                surface.diagnostic_clock_provider_generation =
-                                    clock_provider_generation;
-                                surface.diagnostic_conservative_full_repaint_requested =
-                                    runtime.measurements().conservative_full_repaint_requests
-                                        > diagnostic_updates_before;
-                                diagnostic_changed_documents.insert(surface.owner);
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        failures = failures.saturating_add(1);
-                        eprintln!(
-                            "htmshell-live: clock binding update for surface {} was contained: {error}",
-                            surface.owner
-                        );
-                    }
-                }
-            }
-        }
+        let legacy_values = update
+            .legacy
+            .as_ref()
+            .map(|snapshot| vec![(StateBindingKey::ClockTime, snapshot.display_text.clone())])
+            .unwrap_or_default();
+        let mut outputs = std::collections::BTreeMap::<u64, Vec<ClockOutputUpdate<'_>>>::new();
         for declaration in &update.declarations {
-            let Some(surface) = self.surfaces.iter_mut().find(|surface| {
-                surface.runtime.as_ref().is_some_and(|runtime| {
-                    runtime.validate_element_identity(&declaration.id).is_ok()
-                })
-            }) else {
-                failures = failures.saturating_add(1);
+            outputs
+                .entry(declaration.id.document_generation.serial)
+                .or_default()
+                .push(ClockOutputUpdate {
+                    identity: &declaration.id,
+                    text: &declaration.display_text,
+                    datetime: &declaration.datetime,
+                    enabled: declaration.enabled,
+                });
+        }
+        for surface in &mut self.surfaces {
+            let Some(runtime) = surface.runtime.as_mut() else {
                 continue;
             };
-            visited.insert(surface.owner);
-            let runtime = surface.runtime.as_mut().expect("matched above");
-            match runtime.apply_clock_output(
-                &declaration.id,
-                &declaration.display_text,
-                &declaration.datetime,
-                declaration.enabled,
-            ) {
-                Ok(mutation) => {
-                    let changed = usize::from(mutation.changed_text)
-                        + usize::from(mutation.changed_datetime)
-                        + usize::from(mutation.changed_enabled_state);
-                    elements = elements.saturating_add(changed);
-                    if mutation.changed() {
+            let clocks = outputs
+                .remove(&runtime.document_identity().serial)
+                .unwrap_or_default();
+            let text = if runtime.text_binding_target_count(StateBindingKey::ClockTime) > 0 {
+                legacy_values.as_slice()
+            } else {
+                &[]
+            };
+            if clocks.is_empty() && text.is_empty() {
+                continue;
+            }
+            let versions = [(
+                StateProviderIdentity::Clock,
+                StateValueVersion {
+                    incarnation: StateProviderIncarnation {
+                        connection_epoch: clock_provider_generation,
+                        source_generation: 0,
+                    },
+                    semantic_sequence: update.sequence,
+                },
+            )];
+            #[cfg(feature = "gpu-renderer")]
+            let diagnostic_updates_before =
+                runtime.measurements().conservative_full_repaint_requests;
+            let resolves_before = runtime.measurements().resolve_count;
+            match runtime.apply_provider_batch(ProviderUpdateBatch {
+                versions: &versions,
+                text,
+                clocks: &clocks,
+                ..Default::default()
+            }) {
+                Ok(batch) if !batch.accepted => continue,
+                Ok(batch) => {
+                    visited.insert(surface.owner);
+                    elements = elements.saturating_add(batch.changed_elements);
+                    if batch.changed_elements > 0 {
                         changed_documents.insert(surface.owner);
+                        #[cfg(feature = "gpu-renderer")]
+                        if runtime.measurements().conservative_full_repaint_requests
+                            > diagnostic_updates_before
+                        {
+                            if let Some(snapshot) = &update.legacy {
+                                surface.diagnostic_clock_value = snapshot.display_text.clone();
+                            }
+                            surface.diagnostic_clock_sequence = update.sequence;
+                            surface.diagnostic_clock_provider_generation =
+                                clock_provider_generation;
+                            surface.diagnostic_conservative_full_repaint_requested = true;
+                            diagnostic_changed_documents.insert(surface.owner);
+                        }
                     }
                 }
                 Err(error) => {
+                    visited.insert(surface.owner);
                     failures = failures.saturating_add(1);
+                    if runtime.measurements().resolve_count > resolves_before {
+                        changed_documents.insert(surface.owner);
+                    }
                     eprintln!(
-                        "htmshell-live: clock declaration update for surface {} was contained: {error}",
+                        "htmshell-live: clock update batch for surface {} was contained: {error}",
                         surface.owner
                     );
                 }
             }
         }
+        failures = failures.saturating_add(outputs.values().map(Vec::len).sum::<usize>());
         for owner in changed_documents {
             let Some(surface) = self
                 .surfaces
@@ -6166,6 +6164,170 @@ mod tests {
             (0, 0, 0)
         );
         assert!(removed.clock_declarations.is_empty());
+    }
+
+    fn modeled_provider_state(package: PathBuf) -> State {
+        State::new(
+            SessionOptions::Multi(MultiSurfaceHostOptions {
+                package,
+                panel_height: 40,
+                automatic_overlay_cycles: 0,
+                exit_after_automatic_cycles: false,
+                exit_after_overlay_close: false,
+                open_overlay_on_start: false,
+                exit_after_peak_publications: None,
+            }),
+            Instant::now(),
+            0,
+        )
+    }
+
+    #[test]
+    fn clock_fanout_resolves_each_document_once_for_many_declarations() {
+        let package =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/formatted-clock");
+        let mut state = modeled_provider_state(package.clone());
+        state
+            .create_surface_for_output(
+                SurfaceKind::Panel,
+                101,
+                OutputKey {
+                    global_name: 42,
+                    generation: 1,
+                },
+                package,
+                Some("panel.html".into()),
+                "panel",
+                "test",
+                None,
+                false,
+                40,
+                false,
+            )
+            .unwrap();
+        state.initialize_surface_runtime(0, 1280, 40, None).unwrap();
+        let declarations = state.surfaces[0]
+            .runtime
+            .as_ref()
+            .unwrap()
+            .clock_declarations();
+        assert!(declarations.len() > 4);
+        let update = ClockUpdate {
+            legacy: None,
+            declarations: declarations
+                .iter()
+                .map(|clock| crate::clock::ClockDeclarationUpdate {
+                    id: clock.id.clone(),
+                    display_text: "Changed together".into(),
+                    datetime: "2026-10-15T10:01:00Z".into(),
+                    enabled: clock.enabled,
+                    sequence: 100,
+                })
+                .collect(),
+            sequence: 100,
+        };
+        let before = state.surfaces[0]
+            .runtime
+            .as_ref()
+            .unwrap()
+            .measurements()
+            .resolve_count;
+        state.surfaces[0].desired_mapped = true;
+        state.fanout_clock_update(&update);
+        assert_eq!(
+            state.surfaces[0]
+                .runtime
+                .as_ref()
+                .unwrap()
+                .measurements()
+                .resolve_count,
+            before + 1
+        );
+        assert!(state.surfaces[0].scheduler.dirty());
+        state.surfaces[0].scheduler.frame_committed();
+        state.fanout_clock_update(&update);
+        assert_eq!(
+            state.surfaces[0]
+                .runtime
+                .as_ref()
+                .unwrap()
+                .measurements()
+                .resolve_count,
+            before + 1
+        );
+        assert!(!state.surfaces[0].scheduler.dirty());
+        state.surfaces[0].scheduler.frame_callback_done();
+        assert!(!state.surfaces[0].scheduler.frame_callback_outstanding());
+        state.destroy_surface_owner(101);
+        state.clock.shutdown().unwrap();
+    }
+
+    #[test]
+    fn power_batch_resolves_closed_retained_document_without_scheduling() {
+        let package = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/power");
+        let runtime =
+            LiveDocument::load_surface(&package, LiveDocumentKind::TransientOverlay, 800, 600)
+                .unwrap();
+        let mut state = modeled_provider_state(package.clone());
+        state
+            .create_surface_for_output(
+                SurfaceKind::Overlay,
+                102,
+                OutputKey {
+                    global_name: 42,
+                    generation: 1,
+                },
+                package,
+                Some("overlay.html".into()),
+                "overlay",
+                "test",
+                None,
+                false,
+                0,
+                false,
+            )
+            .unwrap();
+        // Keep provider activation out of this pure fanout test. This uses the
+        // existing snapshot projector, not a real bus connection or action.
+        state.surfaces[0].runtime = Some(runtime);
+        let mut snapshot = state.battery.current_snapshot().clone();
+        snapshot.upower_source_generation = 1;
+        snapshot.profiles.source_generation = 1;
+        snapshot.sequence = 1;
+        let before = state.surfaces[0]
+            .runtime
+            .as_ref()
+            .unwrap()
+            .measurements()
+            .resolve_count;
+        state.fanout_battery_snapshot(&snapshot);
+        assert_eq!(
+            state.surfaces[0]
+                .runtime
+                .as_ref()
+                .unwrap()
+                .measurements()
+                .resolve_count,
+            before + 1
+        );
+        assert!(!state.surfaces[0].scheduler.dirty());
+        assert!(!state.surfaces[0].scheduler.frame_callback_outstanding());
+        assert_eq!(state.surfaces[0].summary.frames_committed, 0);
+        assert_eq!(state.surfaces[0].summary.frame_callbacks, 0);
+        assert_eq!(state.battery.summary().frames_scheduled, 0);
+        assert_eq!(state.battery.summary().closed_surface_frames_suppressed, 1);
+        state.fanout_battery_snapshot(&snapshot);
+        assert_eq!(
+            state.surfaces[0]
+                .runtime
+                .as_ref()
+                .unwrap()
+                .measurements()
+                .resolve_count,
+            before + 1
+        );
+        assert_eq!(state.battery.summary().closed_surface_frames_suppressed, 1);
+        state.destroy_surface_owner(102);
     }
 
     #[test]

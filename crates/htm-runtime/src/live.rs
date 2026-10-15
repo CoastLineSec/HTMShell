@@ -524,6 +524,35 @@ impl ClockMutation {
     }
 }
 
+/// One already-resolved formatted Clock projection in a provider update.
+#[derive(Debug, Clone, Copy)]
+pub struct ClockOutputUpdate<'a> {
+    pub identity: &'a ElementInstanceId,
+    pub text: &'a str,
+    pub datetime: &'a str,
+    pub enabled: bool,
+}
+
+/// Finite provider projections applied to one document before one final resolve.
+/// This transports values, not a registry, callback, or dynamic binding source.
+#[derive(Default)]
+pub struct ProviderUpdateBatch<'a> {
+    pub versions: &'a [(crate::StateProviderIdentity, crate::StateValueVersion)],
+    pub text: &'a [(StateBindingKey, String)],
+    pub tokens: &'a [(StateBindingKey, StateToken)],
+    pub values: &'a [(StateBindingKey, NumericValue)],
+    pub booleans: &'a [(StateBindingKey, Option<bool>)],
+    pub repeats: &'a [RepeatSourceSnapshot],
+    pub peaks: Option<(&'a PipeWirePeakProjectionSet, bool)>,
+    pub clocks: &'a [ClockOutputUpdate<'a>],
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProviderBatchUpdate {
+    pub accepted: bool,
+    pub changed_elements: usize,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveRuntimeSnapshot {
     pub document_identity: ExperimentalDocumentIdentity,
@@ -539,6 +568,8 @@ pub struct LiveRuntimeSnapshot {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct LiveRuntimeMeasurements {
     pub conservative_full_repaint_requests: u64,
+    /// Completed explicit live resolves, excluding initial resource resolution.
+    pub resolve_count: u64,
     pub package_read_ms: f64,
     pub html_parse_ms: f64,
     pub initial_resolve_ms: f64,
@@ -617,6 +648,7 @@ pub struct LiveDocument {
     component_input_consumers: Vec<crate::ComponentInputConsumerRecord>,
     state_reference_context: Option<crate::state_identity::StateReferenceContext>,
     state_provider_versions: BTreeMap<crate::StateProviderIdentity, crate::StateValueVersion>,
+    provider_batch_pending_resolve: Option<bool>,
     component_slot_projections: Vec<crate::ComponentSlotProjectionRecord>,
     projected_component_nodes: Vec<crate::ProjectedNodeProvenance>,
     component_fallback_nodes: Vec<crate::ComponentFallbackNodeProvenance>,
@@ -1208,6 +1240,7 @@ impl LiveDocument {
             component_input_consumers,
             state_reference_context: None,
             state_provider_versions: BTreeMap::new(),
+            provider_batch_pending_resolve: None,
             component_slot_projections,
             projected_component_nodes,
             component_fallback_nodes,
@@ -1785,20 +1818,27 @@ impl LiveDocument {
         &mut self,
         versions: &[(crate::StateProviderIdentity, crate::StateValueVersion)],
     ) -> bool {
-        let mut providers = BTreeSet::new();
-        if versions.iter().any(|(provider, version)| {
-            !providers.insert(*provider)
-                || self
-                    .state_provider_versions
-                    .get(provider)
-                    .is_some_and(|prior| version < prior)
-        }) {
+        if !self.accepts_state_provider_versions(versions) {
             return false;
         }
         for &(provider, version) in versions {
             self.state_provider_versions.insert(provider, version);
         }
         true
+    }
+
+    fn accepts_state_provider_versions(
+        &self,
+        versions: &[(crate::StateProviderIdentity, crate::StateValueVersion)],
+    ) -> bool {
+        let mut providers = BTreeSet::new();
+        !versions.iter().any(|(provider, version)| {
+            !providers.insert(*provider)
+                || self
+                    .state_provider_versions
+                    .get(provider)
+                    .is_some_and(|prior| version < prior)
+        })
     }
 
     pub fn live_state_consumer_metadata(&self) -> Vec<crate::LiveStateConsumerMetadata> {
@@ -2125,19 +2165,7 @@ impl LiveDocument {
         datetime: &str,
         enabled: bool,
     ) -> Result<ClockMutation, RuntimeError> {
-        self.validate_element_identity(identity)?;
-        let declaration = self.builtins.clock_declaration(identity).ok_or_else(|| {
-            RuntimeError::InvalidMutationTarget(format!(
-                "target `#{}` is not `clock-text`",
-                identity.html_id
-            ))
-        })?;
-        if declaration.enabled != enabled {
-            return Err(RuntimeError::InvalidMutationTarget(format!(
-                "clock target `#{}` enabled state is stale",
-                identity.html_id
-            )));
-        }
+        self.validate_clock_output(identity, enabled)?;
         let state = if enabled { "enabled" } else { "disabled" };
         let mutation = ClockMutation {
             changed_text: self.element_text(&identity.html_id)? != text,
@@ -2165,6 +2193,27 @@ impl LiveDocument {
             self.resolve();
         }
         Ok(mutation)
+    }
+
+    fn validate_clock_output(
+        &self,
+        identity: &ElementInstanceId,
+        enabled: bool,
+    ) -> Result<(), RuntimeError> {
+        self.validate_element_identity(identity)?;
+        let declaration = self.builtins.clock_declaration(identity).ok_or_else(|| {
+            RuntimeError::InvalidMutationTarget(format!(
+                "target `#{}` is not `clock-text`",
+                identity.html_id
+            ))
+        })?;
+        if declaration.enabled != enabled {
+            return Err(RuntimeError::InvalidMutationTarget(format!(
+                "clock target `#{}` enabled state is stale",
+                identity.html_id
+            )));
+        }
+        Ok(())
     }
 
     pub fn element_datetime(&self, html_id: &str) -> Result<String, RuntimeError> {
@@ -2996,6 +3045,168 @@ impl LiveDocument {
         Ok(bounds)
     }
 
+    /// Apply one provider snapshot with one style/layout resolve at most.
+    /// Invalid projection shapes/targets reject before mutation. Unexpected
+    /// internal mutation errors are contained after flushing pending work, so
+    /// no deferred-resolve state survives an error. This is not a DOM rollback.
+    pub fn apply_provider_batch(
+        &mut self,
+        batch: ProviderUpdateBatch<'_>,
+    ) -> Result<ProviderBatchUpdate, RuntimeError> {
+        if self.provider_batch_pending_resolve.is_some() {
+            return Err(RuntimeError::InvalidMutationTarget(
+                "provider batches cannot nest".into(),
+            ));
+        }
+        if !self.accepts_state_provider_versions(batch.versions) {
+            return Ok(ProviderBatchUpdate::default());
+        }
+        self.validate_provider_batch(&batch)?;
+        if !self.record_state_provider_versions(batch.versions) {
+            return Ok(ProviderBatchUpdate::default());
+        }
+        self.provider_batch_pending_resolve = Some(false);
+        let result = (|| {
+            let state = self.apply_bound_state(batch.text, batch.tokens)?;
+            let values = self.apply_bound_values(batch.values)?;
+            let booleans = self.apply_bound_booleans(batch.booleans)?;
+            let mut changed = state
+                .changed_elements
+                .saturating_add(values.changed_elements)
+                .saturating_add(booleans.changed_elements);
+            for repeat in batch.repeats {
+                let mutation = self.apply_repeat_source(repeat)?;
+                changed = changed
+                    .saturating_add(mutation.insertions)
+                    .saturating_add(mutation.removals)
+                    .saturating_add(mutation.moves)
+                    .saturating_add(mutation.property_updates);
+            }
+            if let Some((peaks, mapped)) = batch.peaks {
+                changed =
+                    changed.saturating_add(self.apply_pipewire_peak_projections(peaks, mapped)?);
+            }
+            for clock in batch.clocks {
+                let mutation = self.apply_clock_output(
+                    clock.identity,
+                    clock.text,
+                    clock.datetime,
+                    clock.enabled,
+                )?;
+                changed = changed
+                    .saturating_add(usize::from(mutation.changed_text))
+                    .saturating_add(usize::from(mutation.changed_datetime))
+                    .saturating_add(usize::from(mutation.changed_enabled_state));
+            }
+            Ok(ProviderBatchUpdate {
+                accepted: true,
+                changed_elements: changed,
+            })
+        })();
+        let needs_resolve =
+            self.provider_batch_pending_resolve.take().unwrap_or(false) || result.is_err();
+        if needs_resolve {
+            self.resolve();
+        }
+        result
+    }
+
+    fn validate_provider_batch(&self, batch: &ProviderUpdateBatch<'_>) -> Result<(), RuntimeError> {
+        let mut seen = BTreeSet::new();
+        for (key, kind) in batch
+            .text
+            .iter()
+            .map(|(key, _)| (*key, StateValueKind::Text))
+            .chain(
+                batch
+                    .tokens
+                    .iter()
+                    .map(|(key, _)| (*key, StateValueKind::Token)),
+            )
+            .chain(
+                batch
+                    .values
+                    .iter()
+                    .map(|(key, _)| (*key, StateValueKind::Value)),
+            )
+            .chain(
+                batch
+                    .booleans
+                    .iter()
+                    .map(|(key, _)| (*key, StateValueKind::Boolean)),
+            )
+        {
+            if !key.supports(kind) || !seen.insert((key, kind)) {
+                return Err(RuntimeError::InvalidMutationTarget(format!(
+                    "provider batch has an unsupported or duplicate projection for `{}`",
+                    key.as_str()
+                )));
+            }
+            for target in self.builtins.binding_targets(key, kind) {
+                let identity = self.builtins.indexed_node(target).ok_or_else(|| {
+                    RuntimeError::InvalidMutationTarget(format!(
+                        "provider batch target `#{target}` disappeared"
+                    ))
+                })?;
+                self.identities.resolve(&self.document, identity)?;
+            }
+        }
+        for (key, token) in batch.tokens {
+            if !token.valid_for(*key) {
+                return Err(RuntimeError::InvalidMutationTarget(format!(
+                    "token `{}` is invalid for binding `{}`",
+                    token.as_str(),
+                    key.as_str()
+                )));
+            }
+        }
+        for (key, value) in batch.values {
+            for target in self.builtins.binding_targets(*key, StateValueKind::Value) {
+                let format = self
+                    .builtins
+                    .element(target)
+                    .and_then(|declaration| declaration.value_format)
+                    .ok_or_else(|| {
+                        RuntimeError::InvalidMutationTarget(format!(
+                            "numeric binding target `#{target}` has no format"
+                        ))
+                    })?;
+                let formatted = if is_pipewire_volume_key(*key) {
+                    value.format_volume(format)
+                } else {
+                    value.format(format)
+                };
+                formatted.map_err(|error| {
+                    RuntimeError::InvalidMutationTarget(format!(
+                        "numeric binding `{}` could not be formatted: {error}",
+                        key.as_str()
+                    ))
+                })?;
+            }
+        }
+        let mut clocks = BTreeSet::new();
+        for clock in batch.clocks {
+            if !clocks.insert(clock.identity.clone()) {
+                return Err(RuntimeError::InvalidMutationTarget(
+                    "provider batch repeats a Clock target".into(),
+                ));
+            }
+            self.validate_clock_output(clock.identity, clock.enabled)?;
+        }
+        let mut repeats = BTreeSet::new();
+        let mut projected_nodes = self.total_repeated_nodes();
+        for repeat in batch.repeats {
+            if !repeats.insert(repeat.source) {
+                return Err(RuntimeError::InvalidMutationTarget(
+                    "provider batch repeats a collection source".into(),
+                ));
+            }
+            let (_, nodes) = self.repeat_projection_plan(repeat, projected_nodes)?;
+            projected_nodes = nodes;
+        }
+        Ok(())
+    }
+
     pub fn apply_bound_text(
         &mut self,
         values: &[(StateBindingKey, String)],
@@ -3363,11 +3574,11 @@ impl LiveDocument {
         Ok(update)
     }
 
-    pub fn apply_repeat_source(
-        &mut self,
+    fn repeat_projection_plan(
+        &self,
         snapshot: &RepeatSourceSnapshot,
-    ) -> Result<RepeatMutation, RuntimeError> {
-        let started = Instant::now();
+        mut projected_document_nodes: usize,
+    ) -> Result<(Vec<String>, usize), RuntimeError> {
         if snapshot.items.len() > MAX_ITEMS_PER_REPEAT {
             return Err(RuntimeError::LimitExceeded(format!(
                 "repeat source `{}` has {} items; limit is {MAX_ITEMS_PER_REPEAT}",
@@ -3390,9 +3601,16 @@ impl LiveDocument {
             .filter(|(_, repeat)| repeat.declaration.source == snapshot.source)
             .map(|(id, _)| id.clone())
             .collect();
-        let mut projected_document_nodes = self.total_repeated_nodes();
         for repeat_id in &repeat_ids {
             let repeat = &self.repeats[repeat_id];
+            if snapshot.source_generation < repeat.source_generation {
+                return Err(RuntimeError::InvalidMutationTarget(format!(
+                    "stale `{}` source generation {} follows {}",
+                    snapshot.source.as_str(),
+                    snapshot.source_generation,
+                    repeat.source_generation
+                )));
+            }
             let current = Self::repeat_node_count(repeat)?;
             let desired = Self::desired_repeat_node_count(&repeat.declaration, snapshot)?;
             if desired > MAX_CLONED_NODES_PER_REPEAT {
@@ -3413,6 +3631,15 @@ impl LiveDocument {
                 snapshot.source.as_str()
             )));
         }
+        Ok((repeat_ids, projected_document_nodes))
+    }
+
+    pub fn apply_repeat_source(
+        &mut self,
+        snapshot: &RepeatSourceSnapshot,
+    ) -> Result<RepeatMutation, RuntimeError> {
+        let started = Instant::now();
+        let (repeat_ids, _) = self.repeat_projection_plan(snapshot, self.total_repeated_nodes())?;
         let mut total = RepeatMutation::default();
         for repeat_id in repeat_ids {
             let update = self.reconcile_repeat(&repeat_id, snapshot)?;
@@ -5149,8 +5376,13 @@ impl LiveDocument {
     }
 
     fn resolve(&mut self) {
+        if let Some(pending) = &mut self.provider_batch_pending_resolve {
+            *pending = true;
+            return;
+        }
         let started = Instant::now();
         self.document.resolve(self.started.elapsed().as_secs_f64());
+        self.measurements.resolve_count = self.measurements.resolve_count.saturating_add(1);
         self.measurements.last_resolve_ms = elapsed_ms(started);
     }
 }
@@ -5897,6 +6129,125 @@ mod tests {
         assert!(damage.x + damage.width >= 120.0 && damage.y + damage.height >= 100.0);
         assert!(damage.width < 200.0 && damage.height < 200.0);
         assert!(live.render_pending_for(request, 46, 1).unwrap().is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn provider_batch_resolves_mixed_projections_repeats_and_clocks_once() {
+        let root =
+            std::env::temp_dir().join(format!("htmshell-provider-batch-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let clocks = (0..32).map(|index| format!(
+            "<time id='clock-{index}' data-htm-element='clock-text' data-htm-format='%H:%M'></time>"
+        )).collect::<String>();
+        std::fs::write(root.join("panel.html"), format!(r#"<!doctype html><html><body><main id="panel-root">
+            <button id="overlay-toggle">Details</button>
+            <span id="text" data-htm-element="state-text" data-htm-bind="battery.percentage"></span>
+            <div id="token" data-htm-element="state-token" data-htm-bind="battery.status"></div>
+            <data id="value" data-htm-element="state-value" data-htm-bind="battery.energy" data-htm-format="energy"></data>
+            <button id="enabled" data-htm-element="action-button" data-htm-action="power_profile.set_balanced" data-htm-enabled-bind="power_profile.availability">Balanced</button>
+            <ul><template id="devices" data-htm-element="repeat" data-htm-source="upower.devices"><li><span data-htm-element="state-text" data-htm-local-id="model" data-htm-bind="item.model"></span></li></template></ul>
+            {clocks}</main></body></html>"#)).unwrap();
+        let mut live =
+            LiveDocument::load_surface(&root, LiveDocumentKind::Panel, 800, 200).unwrap();
+        let declarations = live.clock_declarations();
+        let clocks = declarations
+            .iter()
+            .map(|clock| ClockOutputUpdate {
+                identity: &clock.id,
+                text: "10:01",
+                datetime: "2026-10-15T10:01:00Z",
+                enabled: true,
+            })
+            .collect::<Vec<_>>();
+        let versions = [(
+            crate::StateProviderIdentity::UPower,
+            crate::StateValueVersion {
+                incarnation: crate::StateProviderIncarnation {
+                    connection_epoch: 2,
+                    source_generation: 3,
+                },
+                semantic_sequence: 1,
+            },
+        )];
+        let text = [(StateBindingKey::BatteryPercentage, "57%".into())];
+        let tokens = [(StateBindingKey::BatteryStatus, StateToken::Discharging)];
+        let values = [(StateBindingKey::BatteryEnergy, NumericValue::Decimal(42.25))];
+        let booleans = [(StateBindingKey::PowerProfileAvailability, Some(true))];
+        let repeats = [RepeatSourceSnapshot {
+            source: RepeatSource::UPowerDevices,
+            source_generation: 3,
+            items: vec![device_item("device", "Test battery", 57.0)],
+        }];
+        let batch = || ProviderUpdateBatch {
+            versions: &versions,
+            text: &text,
+            tokens: &tokens,
+            values: &values,
+            booleans: &booleans,
+            repeats: &repeats,
+            clocks: &clocks,
+            ..Default::default()
+        };
+        let before = live.measurements().resolve_count;
+        let changed = live.apply_provider_batch(batch()).unwrap();
+        assert!(changed.accepted && changed.changed_elements > 32);
+        assert_eq!(live.measurements().resolve_count, before + 1);
+        assert_eq!(live.element_text("text").unwrap(), "57%");
+        assert_eq!(live.element_text("clock-31").unwrap(), "10:01");
+        let equal = live.apply_provider_batch(batch()).unwrap();
+        assert!(equal.accepted);
+        assert_eq!(equal.changed_elements, 0);
+        assert_eq!(live.measurements().resolve_count, before + 1);
+
+        let old_versions = [(
+            crate::StateProviderIdentity::UPower,
+            crate::StateValueVersion {
+                incarnation: crate::StateProviderIncarnation {
+                    connection_epoch: 1,
+                    source_generation: 99,
+                },
+                semantic_sequence: 99,
+            },
+        )];
+        let old_repeats = [RepeatSourceSnapshot {
+            source: RepeatSource::UPowerDevices,
+            source_generation: 1,
+            items: Vec::new(),
+        }];
+        let stale = live
+            .apply_provider_batch(ProviderUpdateBatch {
+                versions: &old_versions,
+                text: &[(StateBindingKey::BatteryPercentage, "stale".into())],
+                repeats: &old_repeats,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!stale.accepted);
+        assert_eq!(live.element_text("text").unwrap(), "57%");
+        assert_eq!(live.repeats["devices"].source_generation, 3);
+        assert_eq!(
+            live.state_provider_versions[&crate::StateProviderIdentity::UPower],
+            versions[0].1
+        );
+        assert_eq!(live.measurements().resolve_count, before + 1);
+
+        let invalid = live.apply_provider_batch(ProviderUpdateBatch {
+            text: &[(StateBindingKey::BatteryPercentage, "invalid".into())],
+            tokens: &[(StateBindingKey::BatteryStatus, StateToken::Low)],
+            ..Default::default()
+        });
+        assert!(invalid.is_err());
+        assert_eq!(live.element_text("text").unwrap(), "57%");
+        assert_eq!(live.measurements().resolve_count, before + 1);
+        assert!(live.provider_batch_pending_resolve.is_none());
+        live.apply_bound_text(&[(StateBindingKey::BatteryPercentage, "58%".into())])
+            .unwrap();
+        assert_eq!(
+            live.measurements().resolve_count,
+            before + 2,
+            "single-projection API stays immediate"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -6851,12 +7202,23 @@ mod tests {
             monitorable_nodes: BTreeSet::from(["1:42".into(), "1:43".into()]),
             nodes: BTreeMap::from([("1:42".into(), ready)]),
         };
+        let resolves = overlay.measurements().resolve_count;
         assert!(
             overlay
-                .apply_pipewire_peak_projections(&projections, true)
+                .apply_provider_batch(ProviderUpdateBatch {
+                    values: &[(
+                        StateBindingKey::PipeWireDefaultSinkVolume,
+                        NumericValue::Decimal(0.72)
+                    )],
+                    booleans: &[(StateBindingKey::PipeWireDefaultSinkCanSetVolume, Some(true))],
+                    peaks: Some((&projections, true)),
+                    ..Default::default()
+                })
                 .unwrap()
+                .changed_elements
                 > 0
         );
+        assert_eq!(overlay.measurements().resolve_count, resolves + 1);
         assert_eq!(
             overlay
                 .registered_attribute("default-output-peaks", STATE_ATTRIBUTE)

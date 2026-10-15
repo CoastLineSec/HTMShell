@@ -130,14 +130,15 @@ pub use incremental::{
 #[cfg(feature = "gpu-renderer")]
 pub use live::LiveGpuPreparedFrame;
 pub use live::{
-    ClockMutation, LIVE_SCALE_DENOMINATOR, LiveAction, LiveDocument, LiveDocumentKind, LiveFrame,
-    LiveFrameRect, LiveInteractionState, LiveRenderRequest, LiveRuntimeMeasurements,
-    LiveRuntimeSnapshot, MAX_LIVE_SCALE_NUMERATOR, PipeWireAudioOperation, PipeWireAudioTarget,
-    PipeWireControlIdentity, PipeWireControlLocator, PipeWireControlRequest, PipeWireControlState,
-    PipeWireDefaultControlRequest, PipeWireDefaultRole, PipeWireDefaultTarget,
-    PipeWireDesiredVolume, PipeWirePeakActionRequest, PipeWirePeakDeclarationDemand,
-    PipeWirePeakMonitorIdentity, PipeWirePeakMonitorLocator, PipeWirePeakOperation,
-    PipeWirePeakProjection, PipeWirePeakProjectionSet, PipeWirePeakStreamState, PipeWirePeakTarget,
+    ClockMutation, ClockOutputUpdate, LIVE_SCALE_DENOMINATOR, LiveAction, LiveDocument,
+    LiveDocumentKind, LiveFrame, LiveFrameRect, LiveInteractionState, LiveRenderRequest,
+    LiveRuntimeMeasurements, LiveRuntimeSnapshot, MAX_LIVE_SCALE_NUMERATOR, PipeWireAudioOperation,
+    PipeWireAudioTarget, PipeWireControlIdentity, PipeWireControlLocator, PipeWireControlRequest,
+    PipeWireControlState, PipeWireDefaultControlRequest, PipeWireDefaultRole,
+    PipeWireDefaultTarget, PipeWireDesiredVolume, PipeWirePeakActionRequest,
+    PipeWirePeakDeclarationDemand, PipeWirePeakMonitorIdentity, PipeWirePeakMonitorLocator,
+    PipeWirePeakOperation, PipeWirePeakProjection, PipeWirePeakProjectionSet,
+    PipeWirePeakStreamState, PipeWirePeakTarget, ProviderBatchUpdate, ProviderUpdateBatch,
 };
 pub use model::{
     Artifact, DiagnosticNode, DiagnosticReport, ExperimentOptions, ExperimentRun,
