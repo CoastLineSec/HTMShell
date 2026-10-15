@@ -4,7 +4,7 @@ HTMShell currently runs from its Cargo workspace. There is no packaged installat
 
 ## Requirements
 
-- Rust 1.97 or newer, with Cargo
+- Rust 1.99.0 and Cargo for the pinned validation toolchain
 - A C linker and `pkg-config`
 - Development files for the system `libdbus-1` library
 - Development headers and libraries for `libpipewire-0.3` and `libspa-0.2`
@@ -18,6 +18,26 @@ shell. The GPU renderer requires a compatible Vulkan or OpenGL ES driver; a
 Wayland session is not needed for manifest validation or ordinary unit tests.
 
 The locked workspace also contains pinned Git dependencies. Cargo must fetch them once before an offline build can succeed.
+
+## Reproduce validation
+
+`rust-toolchain.toml` pins the compiler used for repository acceptance. The
+workspace's `rust-version` is a compatibility floor, not a record that every
+older compiler was tested. The pinned validation compiler is currently 1.99.0;
+select it explicitly when using distribution packages rather than rustup.
+
+After fetching the locked dependencies once, run:
+
+```sh
+scripts/validate.sh all
+```
+
+`cpu` and `gpu` select an individual configuration. The gate rejects a compiler
+mismatch, then runs formatting, all-target checks and tests, strict Clippy, and
+release builds with the lockfile and offline mode. Documentation and public
+example checks are part of the workspace tests. Ignored hardware tests are
+not included; run the applicable ones explicitly and serially on physical
+hardware. Native visual acceptance remains a separate user-observed procedure.
 
 ## Build
 
