@@ -3,9 +3,11 @@
 
 use blitz_dom::Node;
 use blitz_html::HtmlDocument;
-use kurbo::Point;
+use kurbo::{Point, Shape};
 use std::collections::BTreeSet;
 use stylo::computed_values::{pointer_events::T as PointerEvents, visibility::T as Visibility};
+
+mod geometry;
 
 pub(crate) fn control_hit_path(document: &HtmlDocument, x: f32, y: f32) -> Vec<usize> {
     let viewport = document.viewport();
@@ -77,12 +79,18 @@ fn hit_node(
     }
     let box_x = x - node.scroll_offset.x as f32;
     let box_y = y - node.scroll_offset.y as f32;
+    let box_point = Point::new(f64::from(box_x), f64::from(box_y));
+    // Unlike overflow clipping, clip-path applies to the element itself and to
+    // every painted descendant, even when overflow remains visible.
+    if geometry::clip_path(node).is_some_and(|path| !path.contains(box_point)) {
+        return None;
+    }
     let width = node.final_layout.size.width;
     let height = node.final_layout.size.height;
     let inside = box_x >= 0.0 && box_y >= 0.0 && box_x <= width && box_y <= height;
     let clips = format!("{:?}", node.style.overflow.x) != "Visible"
         || format!("{:?}", node.style.overflow.y) != "Visible";
-    let children_visible = !clips || (inside && inside_clip_corners(node, box_x, box_y));
+    let children_visible = !clips || geometry::inside_rounded_box(node, box_point, true);
 
     if children_visible {
         if node.flags.is_inline_root() {
@@ -137,32 +145,8 @@ fn hit_node(
             return Some(hit.node_id);
         }
     }
-    (inside && control_accepts_pointer(node) && inside_clip_corners(node, box_x, box_y))
-        .then_some(node.id)
-}
-
-fn inside_clip_corners(node: &Node, x: f32, y: f32) -> bool {
-    let Some(radii) = crate::adapter::border_radii(node) else {
-        return true;
-    };
-    let width = node.final_layout.size.width;
-    let height = node.final_layout.size.height;
-    for (radius, right, bottom) in [
-        (radii.top_left, false, false),
-        (radii.top_right, true, false),
-        (radii.bottom_right, true, true),
-        (radii.bottom_left, false, true),
-    ] {
-        let rx = radius[0].min(width / 2.0);
-        let ry = radius[1].min(height / 2.0);
-        if rx <= 0.0 || ry <= 0.0 {
-            continue;
-        }
-        let px = if right { width - x } else { x };
-        let py = if bottom { height - y } else { y };
-        if px < rx && py < ry && ((px - rx) / rx).powi(2) + ((py - ry) / ry).powi(2) > 1.0 {
-            return false;
-        }
-    }
-    true
+    (inside
+        && control_accepts_pointer(node)
+        && geometry::inside_rounded_box(node, box_point, false))
+    .then_some(node.id)
 }

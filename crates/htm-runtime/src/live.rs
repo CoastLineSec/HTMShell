@@ -5601,6 +5601,120 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn action_hits_match_painted_basic_shape_and_asymmetric_corner_clips() {
+        let cases = [
+            ("clip-path:circle(5px at 50px 50px)", "", 10, 25, false),
+            ("clip-path:circle(5px at 50px 50px)", "", 50, 50, true),
+            ("border-top-left-radius:80px", "", 10, 25, false),
+            ("border-top-left-radius:80px", "", 20, 35, true),
+            ("border-radius:80px 80px 0 0", "", 10, 25, true),
+            (
+                "",
+                "section{clip-path:circle(20px at 50px 50px)}",
+                10,
+                25,
+                false,
+            ),
+            (
+                "",
+                "section{clip-path:circle(20px at 50px 50px)}",
+                50,
+                50,
+                true,
+            ),
+            (
+                "",
+                "section{clip-path:circle(20px at 50px 50px);transform:translateX(30px)}",
+                40,
+                25,
+                false,
+            ),
+            (
+                "",
+                "section{clip-path:circle(20px at 50px 50px);transform:translateX(30px)}",
+                80,
+                50,
+                true,
+            ),
+            (
+                "clip-path:ellipse(20px 10px at 50px 50px)",
+                "",
+                10,
+                25,
+                false,
+            ),
+            (
+                "clip-path:polygon(40px 40px,60px 40px,50px 60px)",
+                "",
+                50,
+                48,
+                true,
+            ),
+            ("clip-path:inset(40px)", "", 10, 25, false),
+            ("clip-path:path('M40 40H60V60H40Z')", "", 50, 50, true),
+        ];
+        let root = std::env::temp_dir().join(format!(
+            "htmshell-painted-action-clips-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        for (index, (style, ancestor_css, x, y, expected)) in cases.into_iter().enumerate() {
+            let file = format!("case-{index}.html");
+            std::fs::write(root.join(&file), format!(
+                "<!doctype html><style>html,body{{margin:0;background:black}}section{{position:relative;width:100px;height:100px}}button{{position:absolute;left:0;top:0;width:100px;height:100px;padding:0;border:0;background:red;{style}}}{ancestor_css}</style><body id='panel-root'><section><button id='overlay-toggle' data-htm-element='action-button' data-htm-action='overlay.toggle'><span></span></button></section></body>"
+            )).unwrap();
+            let mut live = LiveDocument::load_surface_document(
+                &root,
+                &file,
+                LiveDocumentKind::Panel,
+                200,
+                150,
+            )
+            .unwrap();
+            let frame = live.render().unwrap();
+            let offset = ((y * frame.buffer_width + x) * 4) as usize;
+            assert_eq!(
+                &frame.premultiplied_rgba[offset..offset + 3],
+                if expected { &[255, 0, 0] } else { &[0, 0, 0] },
+                "paint case {index}: {style} {ancestor_css}"
+            );
+            live.pointer_move(f64::from(x), f64::from(y)).unwrap();
+            live.pointer_primary(true).unwrap();
+            live.pointer_primary(false).unwrap();
+            assert_eq!(
+                live.take_action(),
+                expected.then_some(LiveAction::ToggleOverlay),
+                "hit case {index}: {style} {ancestor_css}"
+            );
+        }
+
+        // A clipped top control must not hide a painted lower control from hit
+        // selection. The clip is not a rectangle-shaped invisible blocker.
+        std::fs::write(root.join("overlap.html"),
+            "<!doctype html><style>html,body{margin:0;background:black}button{position:absolute;left:0;top:0;width:100px;height:100px;padding:0;border:0}#back{background:blue}#overlay-toggle{z-index:2;background:red;clip-path:circle(5px at 50px 50px)}</style><body id='panel-root'><button id='back' data-htm-element='action-button' data-htm-action='power_profile.set_balanced'></button><button id='overlay-toggle' data-htm-element='action-button' data-htm-action='overlay.toggle'></button></body>"
+        ).unwrap();
+        let mut live = LiveDocument::load_surface_document(
+            &root,
+            "overlap.html",
+            LiveDocumentKind::Panel,
+            200,
+            150,
+        )
+        .unwrap();
+        let frame = live.render().unwrap();
+        let offset = ((25 * frame.buffer_width + 10) * 4) as usize;
+        assert_eq!(&frame.premultiplied_rgba[offset..offset + 3], &[0, 0, 255]);
+        live.pointer_move(10.0, 25.0).unwrap();
+        live.pointer_primary(true).unwrap();
+        live.pointer_primary(false).unwrap();
+        assert_eq!(
+            live.take_action(),
+            Some(LiveAction::PowerProfileSetBalanced)
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     fn alpha_bounds(frame: &LiveFrame) -> Option<(u32, u32, u32, u32)> {
         let mut bounds: Option<(u32, u32, u32, u32)> = None;
         for (index, pixel) in frame
