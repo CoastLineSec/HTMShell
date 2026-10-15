@@ -825,59 +825,47 @@ pub(crate) struct ComponentInputBindings {
 
 impl ComponentInputBindings {
     fn new(values: Vec<ComponentInputBinding>) -> Self {
-        let mut serialized = String::from("component-input-bindings-v1;");
+        let mut serialized = String::from("component-input-bindings-v2;");
+        let mut encoder = ComponentSemanticEncoder::new(&mut serialized);
+        encoder.count(values.len());
         for value in &values {
-            serialized.push_str(value.declaration.name().as_str());
-            serialized.push(':');
-            serialized.push_str(value.declaration.input_type().as_str());
-            serialized.push(':');
-            if let Some(kinds) = value.declaration.resource_types() {
-                serialized.push_str(&kinds.canonical_string());
-            }
-            if let Some(value_type) = value.declaration.state_value_type() {
-                serialized.push_str(value_type.as_str());
-            }
-            serialized.push(':');
+            encoder.input_signature(&value.declaration);
             match &value.value {
                 ComponentInputBindingValue::Literal(literal) => {
-                    serialized.push_str("literal:");
-                    serialized.push_str(&literal.canonical_string());
+                    encoder.field("literal");
+                    encoder.field(&literal.canonical_string());
                 }
                 ComponentInputBindingValue::DirectResource { owner, name, kind } => {
-                    serialized.push_str("direct:");
+                    encoder.field("direct-resource");
                     match owner {
                         DirectResourceBindingOwner::Component(definition) => {
-                            serialized.push_str(&definition.deterministic_string());
+                            encoder.field("component-owner");
+                            encoder.field(&definition.deterministic_string());
                         }
                         DirectResourceBindingOwner::Surface(surface) => {
-                            serialized.push_str(&surface.deterministic_string());
+                            encoder.field("surface-owner");
+                            encoder.field(&surface.deterministic_string());
                         }
                     }
-                    serialized.push(':');
-                    serialized.push_str(name.as_str());
-                    serialized.push(':');
-                    serialized.push_str(kind.as_str());
+                    encoder.field(name.as_str());
+                    encoder.field(kind.as_str());
                 }
                 ComponentInputBindingValue::ForwardedResource { input } => {
-                    serialized.push_str("forward:");
-                    serialized.push_str(input.as_str());
+                    encoder.field("forward-resource");
+                    encoder.field(input.as_str());
                 }
                 ComponentInputBindingValue::DirectState { authorization } => {
-                    serialized.push_str("state-direct:");
-                    serialized.push_str(&authorization.owner().deterministic_string());
-                    serialized.push(':');
-                    serialized.push_str(authorization.name().as_str());
-                    serialized.push(':');
-                    serialized.push_str(authorization.source().as_str());
-                    serialized.push(':');
-                    serialized.push_str(authorization.value_type().as_str());
+                    encoder.field("direct-state");
+                    encoder.field(&authorization.owner().deterministic_string());
+                    encoder.field(authorization.name().as_str());
+                    encoder.field(authorization.source().as_str());
+                    encoder.field(authorization.value_type().as_str());
                 }
                 ComponentInputBindingValue::ForwardedState { input } => {
-                    serialized.push_str("state-forward:");
-                    serialized.push_str(input.as_str());
+                    encoder.field("forward-state");
+                    encoder.field(input.as_str());
                 }
             }
-            serialized.push(';');
         }
         Self {
             values: values.into(),
@@ -1072,20 +1060,12 @@ fn parse_component_length(value: &str) -> Result<ComponentLength, String> {
 }
 
 fn component_input_version(values: &[ResolvedComponentInput]) -> ComponentInputVersion {
-    let mut serialized = String::from("component-inputs-v1;");
+    let mut serialized = String::from("component-inputs-v2;");
+    let mut encoder = ComponentSemanticEncoder::new(&mut serialized);
+    encoder.count(values.len());
     for value in values {
-        let name = value.declaration.name().as_str();
-        let canonical = value.value.canonical_string();
-        serialized.push_str(&name.len().to_string());
-        serialized.push(':');
-        serialized.push_str(name);
-        serialized.push(':');
-        serialized.push_str(value.declaration.input_type().as_str());
-        serialized.push(':');
-        serialized.push_str(&canonical.len().to_string());
-        serialized.push(':');
-        serialized.push_str(&canonical);
-        serialized.push(';');
+        encoder.input_signature(&value.declaration);
+        encoder.field(&value.value.canonical_string());
     }
     ComponentInputVersion(serialized.into())
 }
@@ -4117,10 +4097,10 @@ fn unresolved_slot_version(
         for node in nodes {
             match node {
                 UnresolvedTemplateNode::Slot { name, fallback, .. } if name == expected => {
-                    output.push_str("component-slot-fallback-v2:");
-                    output.push_str(name.as_str());
-                    output.push(';');
-                    serialize_unresolved_nodes(fallback, output);
+                    output.push_str("component-slot-fallback-v3;");
+                    let mut encoder = ComponentSemanticEncoder::new(output);
+                    encoder.field(name.as_str());
+                    serialize_unresolved_nodes(fallback, &mut encoder);
                     return true;
                 }
                 UnresolvedTemplateNode::Slot { .. } => {}
@@ -4144,7 +4124,110 @@ fn unresolved_slot_version(
     output
 }
 
-fn serialize_unresolved_nodes(nodes: &[UnresolvedTemplateNode], output: &mut String) {
+/// One length-framed encoder for component content and input signatures. Every
+/// field is UTF-8 byte-counted, and lists carry their element count. Authored
+/// delimiters can therefore never be mistaken for a structural boundary.
+struct ComponentSemanticEncoder<'a> {
+    output: &'a mut String,
+}
+
+impl<'a> ComponentSemanticEncoder<'a> {
+    fn new(output: &'a mut String) -> Self {
+        Self { output }
+    }
+
+    fn field(&mut self, value: &str) {
+        self.output.push_str(&value.len().to_string());
+        self.output.push(':');
+        self.output.push_str(value);
+    }
+
+    fn count(&mut self, count: usize) {
+        self.field(&count.to_string());
+    }
+
+    fn qualified_name(&mut self, name: &QualName) {
+        self.field(name.ns.as_ref());
+        self.field(name.local.as_ref());
+        self.field(name.prefix.as_ref().map_or("", |prefix| prefix.as_ref()));
+    }
+
+    fn attributes(&mut self, attributes: &[Attribute]) {
+        let mut attributes: Vec<_> = attributes.iter().collect();
+        attributes.sort_by(|left, right| {
+            (
+                &left.name.ns,
+                &left.name.local,
+                &left.name.prefix,
+                &left.value,
+            )
+                .cmp(&(
+                    &right.name.ns,
+                    &right.name.local,
+                    &right.name.prefix,
+                    &right.value,
+                ))
+        });
+        self.count(attributes.len());
+        for attribute in attributes {
+            self.qualified_name(&attribute.name);
+            self.field(attribute.value.as_str());
+        }
+    }
+
+    fn consumer(
+        &mut self,
+        name: &QualName,
+        attributes: &[Attribute],
+        kind: ComponentInputConsumerKind,
+        input: &ComponentInputName,
+        format: StateValueFormat,
+    ) {
+        self.field("consumer");
+        self.qualified_name(name);
+        self.attributes(attributes);
+        self.field(kind.as_str());
+        self.field(input.as_str());
+        self.field(format.as_str());
+    }
+
+    fn input_signature(&mut self, declaration: &ComponentInputDeclaration) {
+        self.field(declaration.name().as_str());
+        self.field(declaration.input_type().as_str());
+        self.field(if declaration.required() {
+            "required"
+        } else {
+            "defaulted"
+        });
+        match declaration.resource_types() {
+            Some(kinds) => {
+                self.field("resource-kinds");
+                self.field(&kinds.canonical_string());
+            }
+            None => self.field("no-resource-kinds"),
+        }
+        match declaration.state_value_type() {
+            Some(value_type) => {
+                self.field("state-value-type");
+                self.field(value_type.as_str());
+            }
+            None => self.field("no-state-value-type"),
+        }
+        // The resolved value, not the declaration's unused default or the
+        // supplied/defaulted provenance, determines value semantics.
+    }
+}
+
+fn serialize_unresolved_nodes(
+    nodes: &[UnresolvedTemplateNode],
+    encoder: &mut ComponentSemanticEncoder<'_>,
+) {
+    encoder.count(
+        nodes
+            .iter()
+            .filter(|node| !matches!(node, UnresolvedTemplateNode::Comment { .. }))
+            .count(),
+    );
     for node in nodes {
         match node {
             UnresolvedTemplateNode::Element {
@@ -4153,50 +4236,28 @@ fn serialize_unresolved_nodes(nodes: &[UnresolvedTemplateNode], output: &mut Str
                 children,
                 ..
             } => {
-                output.push_str("e:");
-                output.push_str(name.local.as_ref());
-                let mut attributes = attributes
-                    .iter()
-                    .map(|attribute| {
-                        (
-                            attribute.name.local.as_ref().to_owned(),
-                            attribute.value.to_string(),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                attributes.sort();
-                for (name, value) in attributes {
-                    output.push(':');
-                    output.push_str(&name);
-                    output.push('=');
-                    output.push_str(&value);
-                }
-                output.push(';');
-                serialize_unresolved_nodes(children, output);
-                output.push_str("/e;");
+                encoder.field("element");
+                encoder.qualified_name(name);
+                encoder.attributes(attributes);
+                serialize_unresolved_nodes(children, encoder);
             }
             UnresolvedTemplateNode::ResourceImage {
                 name, attributes, ..
             } => {
-                output.push_str("r:");
-                output.push_str(name.as_str());
-                serialize_attributes(attributes, output);
-                output.push(';');
+                encoder.field("resource-image");
+                encoder.field(name.as_str());
+                encoder.attributes(attributes);
             }
             UnresolvedTemplateNode::InputResourceImage {
                 input, attributes, ..
             } => {
-                output.push_str("ir:");
-                output.push_str(input.as_str());
-                serialize_attributes(attributes, output);
-                output.push(';');
+                encoder.field("input-resource-image");
+                encoder.field(input.as_str());
+                encoder.attributes(attributes);
             }
             UnresolvedTemplateNode::Text { value, .. } => {
-                output.push_str("t:");
-                output.push_str(&value.len().to_string());
-                output.push(':');
-                output.push_str(value);
-                output.push(';');
+                encoder.field("text");
+                encoder.field(value);
             }
             UnresolvedTemplateNode::Comment { .. } => {}
             UnresolvedTemplateNode::Use {
@@ -4205,65 +4266,39 @@ fn serialize_unresolved_nodes(nodes: &[UnresolvedTemplateNode], output: &mut Str
                 children,
                 ..
             } => {
-                output.push_str("u:");
-                output.push_str(&reference.deterministic_string());
-                for (name, value) in supplied_inputs {
-                    output.push(':');
-                    output.push_str(name.as_str());
-                    output.push('=');
-                    output.push_str(value);
+                encoder.field("unresolved-use");
+                encoder.field(&reference.deterministic_string());
+                let mut supplied: Vec<_> = supplied_inputs.iter().collect();
+                supplied.sort_by(|left, right| left.0.cmp(&right.0));
+                encoder.count(supplied.len());
+                for (name, value) in supplied {
+                    encoder.field(name.as_str());
+                    encoder.field(value);
                 }
-                output.push(';');
+                encoder.count(children.len());
                 for child in children {
-                    output.push_str("r:");
-                    output.push_str(child.slot.as_str());
-                    output.push(';');
-                    serialize_unresolved_nodes(std::slice::from_ref(&child.node), output);
-                    output.push_str("/r;");
+                    encoder.field(child.slot.as_str());
+                    serialize_unresolved_nodes(std::slice::from_ref(&child.node), encoder);
                 }
-                output.push_str("/u;");
             }
             UnresolvedTemplateNode::Slot { name, fallback, .. } => {
-                output.push_str("s:");
-                output.push_str(name.as_str());
-                output.push(';');
-                serialize_unresolved_nodes(fallback, output);
-                output.push_str("/s;");
+                encoder.field("slot");
+                encoder.field(name.as_str());
+                serialize_unresolved_nodes(fallback, encoder);
             }
             UnresolvedTemplateNode::InputConsumer {
+                name,
+                attributes,
                 consumer_kind,
                 input,
+                value_format,
                 children,
                 ..
             } => {
-                output.push_str("i:");
-                output.push_str(consumer_kind.as_str());
-                output.push(':');
-                output.push_str(input.as_str());
-                output.push(';');
-                serialize_unresolved_nodes(children, output);
-                output.push_str("/i;");
+                encoder.consumer(name, attributes, *consumer_kind, input, *value_format);
+                serialize_unresolved_nodes(children, encoder);
             }
         }
-    }
-}
-
-fn serialize_attributes(attributes: &[Attribute], output: &mut String) {
-    let mut attributes = attributes
-        .iter()
-        .map(|attribute| {
-            (
-                attribute.name.local.as_ref().to_owned(),
-                attribute.value.to_string(),
-            )
-        })
-        .collect::<Vec<_>>();
-    attributes.sort();
-    for (name, value) in attributes {
-        output.push(':');
-        output.push_str(&name);
-        output.push('=');
-        output.push_str(&value);
     }
 }
 
@@ -4340,20 +4375,30 @@ fn component_projection_version(
     assigned: &[ComponentTemplateNode],
     slot: &ComponentSlotDefinition,
 ) -> ComponentSlotProjectionVersion {
-    let mut value = format!(
-        "component-slot-projection-v2:{}:{};",
-        slot.declaration().name(),
-        outcome.as_str()
-    );
+    let mut value = String::from("component-slot-projection-v3;");
+    let mut encoder = ComponentSemanticEncoder::new(&mut value);
+    encoder.field(slot.declaration().name().as_str());
+    encoder.field(outcome.as_str());
     match outcome {
-        ComponentSlotProjectionOutcome::Assigned => serialize_component_nodes(assigned, &mut value),
-        ComponentSlotProjectionOutcome::Fallback => value.push_str(slot.fallback_version()),
+        ComponentSlotProjectionOutcome::Assigned => {
+            serialize_component_nodes(assigned, &mut encoder)
+        }
+        ComponentSlotProjectionOutcome::Fallback => encoder.field(slot.fallback_version()),
         ComponentSlotProjectionOutcome::EmptyOptional => {}
     }
     ComponentSlotProjectionVersion(value.into())
 }
 
-fn serialize_component_nodes(nodes: &[ComponentTemplateNode], output: &mut String) {
+fn serialize_component_nodes(
+    nodes: &[ComponentTemplateNode],
+    encoder: &mut ComponentSemanticEncoder<'_>,
+) {
+    encoder.count(
+        nodes
+            .iter()
+            .filter(|node| !matches!(node, ComponentTemplateNode::Comment { .. }))
+            .count(),
+    );
     for node in nodes {
         match node {
             ComponentTemplateNode::Element {
@@ -4362,55 +4407,28 @@ fn serialize_component_nodes(nodes: &[ComponentTemplateNode], output: &mut Strin
                 children,
                 ..
             } => {
-                output.push_str("e:");
-                output.push_str(name.local.as_ref());
-                output.push('[');
-                let mut attributes = attributes
-                    .iter()
-                    .map(|attribute| {
-                        (
-                            attribute.name.local.as_ref().to_owned(),
-                            attribute.value.to_string(),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                attributes.sort();
-                for (name, value) in attributes {
-                    output.push_str(&name.len().to_string());
-                    output.push(':');
-                    output.push_str(&name);
-                    output.push('=');
-                    output.push_str(&value.len().to_string());
-                    output.push(':');
-                    output.push_str(&value);
-                    output.push(';');
-                }
-                output.push(']');
-                serialize_component_nodes(children, output);
-                output.push_str("/e;");
+                encoder.field("element");
+                encoder.qualified_name(name);
+                encoder.attributes(attributes);
+                serialize_component_nodes(children, encoder);
             }
             ComponentTemplateNode::ResourceImage {
                 name, attributes, ..
             } => {
-                output.push_str("r:");
-                output.push_str(name.as_str());
-                serialize_attributes(attributes, output);
-                output.push(';');
+                encoder.field("resource-image");
+                encoder.field(name.as_str());
+                encoder.attributes(attributes);
             }
             ComponentTemplateNode::InputResourceImage {
                 input, attributes, ..
             } => {
-                output.push_str("ir:");
-                output.push_str(input.as_str());
-                serialize_attributes(attributes, output);
-                output.push(';');
+                encoder.field("input-resource-image");
+                encoder.field(input.as_str());
+                encoder.attributes(attributes);
             }
             ComponentTemplateNode::Text { value, .. } => {
-                output.push_str("t:");
-                output.push_str(&value.len().to_string());
-                output.push(':');
-                output.push_str(value);
-                output.push(';');
+                encoder.field("text");
+                encoder.field(value);
             }
             ComponentTemplateNode::Comment { .. } => {}
             ComponentTemplateNode::Host {
@@ -4419,42 +4437,40 @@ fn serialize_component_nodes(nodes: &[ComponentTemplateNode], output: &mut Strin
                 projections,
                 ..
             } => {
-                output.push_str("h:");
-                output.push_str(&target.deterministic_string());
-                output.push(':');
-                output.push_str(inputs.version().deterministic_string());
+                encoder.field("resolved-host");
+                encoder.field(&target.deterministic_string());
+                encoder.field(inputs.version().deterministic_string());
+                encoder.count(projections.len());
                 for projection in projections.iter() {
-                    output.push(':');
-                    output.push_str(projection.name.as_str());
-                    output.push('=');
-                    output.push_str(projection.version.deterministic_string());
+                    encoder.field(projection.name.as_str());
+                    encoder.field(projection.outcome.as_str());
+                    encoder.field(projection.version.deterministic_string());
                 }
-                output.push(';');
             }
             ComponentTemplateNode::Slot { name, fallback, .. } => {
-                output.push_str("s:");
-                output.push_str(name.as_str());
-                output.push(';');
-                serialize_component_nodes(fallback, output);
-                output.push_str("/s;");
+                encoder.field("slot");
+                encoder.field(name.as_str());
+                serialize_component_nodes(fallback, encoder);
             }
             ComponentTemplateNode::InputConsumer {
+                name,
+                attributes,
                 consumer_kind,
                 input,
+                value_format,
                 children,
                 ..
             } => {
-                output.push_str("i:");
-                output.push_str(consumer_kind.as_str());
-                output.push(':');
-                output.push_str(input.as_str());
-                output.push(';');
-                serialize_component_nodes(children, output);
-                output.push_str("/i;");
+                encoder.consumer(name, attributes, *consumer_kind, input, *value_format);
+                serialize_component_nodes(children, encoder);
             }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "component/semantic_tests.rs"]
+mod semantic_version_tests;
 
 struct ComponentResolutionContext<'a> {
     packages: &'a BTreeMap<PackageId, Arc<ResolvedPackage>>,

@@ -168,6 +168,62 @@ fn default_slot_declarations_and_template_matching_are_exact() {
 }
 
 #[test]
+fn fallback_consumer_tag_and_style_changes_update_fallback_and_projection_versions() {
+    fn versions(content: &str) -> (String, String) {
+        let fixture = Fixture::new();
+        let exports = format!(
+            "[{}]",
+            slot_export(
+                "content-frame",
+                false,
+                r#"[{"name":"label","type":"string","default":"label"}]"#,
+            )
+        );
+        fixture.write_package(
+            &exports,
+            &definition("content-frame", &format!("<slot>{content}</slot>")),
+            r#"<htm-use component="content-frame"></htm-use>"#,
+        );
+        let manifest = ValidatedManifest::load(fixture.manifest()).unwrap();
+        let fallback = manifest.snapshot().components().definitions()[0]
+            .default_slot()
+            .unwrap()
+            .fallback_version()
+            .to_owned();
+        let document = LiveDocument::load_surface_snapshot(
+            Arc::clone(manifest.snapshot()),
+            manifest.surface("panel").unwrap(),
+            LiveDocumentKind::Panel,
+            800,
+            52,
+        )
+        .unwrap();
+        let projection = document.component_slot_projections()[0]
+            .version()
+            .deterministic_string()
+            .to_owned();
+        (fallback, projection)
+    }
+
+    let red = versions(
+        r#"<span class="red" style="color:red" data-htm-element="state-text" data-htm-bind="input.label"></span>"#,
+    );
+    let reordered = versions(
+        r#"<span data-htm-bind="input.label" data-htm-element="state-text" style="color:red" class="red"></span>"#,
+    );
+    assert_eq!(red, reordered);
+    for changed in [
+        r#"<span class="blue" style="color:red" data-htm-element="state-text" data-htm-bind="input.label"></span>"#,
+        r#"<span class="red" style="color:blue" data-htm-element="state-text" data-htm-bind="input.label"></span>"#,
+        r#"<output class="red" style="color:red" data-htm-element="state-text" data-htm-bind="input.label"></output>"#,
+    ] {
+        let changed = versions(changed);
+        assert_ne!(red.0, changed.0);
+        assert_ne!(red.1, changed.1);
+    }
+}
+
+#[test]
 fn manifest_rejects_duplicate_and_malformed_slot_declarations() {
     let duplicate = r#"[{"name":"content-frame","source":"components/slots.html","slots":[{"name":"default","required":false},{"name":"default","required":true}]}]"#;
     assert_eq!(
