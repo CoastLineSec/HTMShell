@@ -2559,11 +2559,35 @@ pub struct PowerServiceSummary {
 
 pub type BatteryServiceSummary = PowerServiceSummary;
 
+#[derive(Default)]
+struct ServiceGenerationFence {
+    // Restarted for each transport; only used to validate transport events.
+    transport: u64,
+    // Never restarted when a transport is replaced or demand is released.
+    visible: u64,
+}
+
+impl ServiceGenerationFence {
+    fn accept(&mut self, incoming: u64) -> Option<u64> {
+        if incoming < self.transport {
+            return None;
+        }
+        if incoming > self.transport {
+            let next = self.visible.checked_add(1)?;
+            self.visible = next;
+            self.transport = incoming;
+        }
+        Some(self.visible)
+    }
+}
+
 struct PowerCore {
     upower_subscribers: usize,
     profile_subscribers: usize,
     connection_generation: u64,
     sequence: u64,
+    upower_generation: ServiceGenerationFence,
+    profile_generation: ServiceGenerationFence,
     raw_upower: RawUPowerSnapshot,
     raw_profiles: RawProfilesSnapshot,
     snapshot: PowerSnapshot,
@@ -2577,6 +2601,8 @@ impl Default for PowerCore {
             profile_subscribers: 0,
             connection_generation: 0,
             sequence: 0,
+            upower_generation: ServiceGenerationFence::default(),
+            profile_generation: ServiceGenerationFence::default(),
             raw_upower: RawUPowerSnapshot::default(),
             raw_profiles: RawProfilesSnapshot::default(),
             snapshot: PowerSnapshot::unavailable(),
@@ -2600,9 +2626,14 @@ impl PowerCore {
         self.connection_generation = self.connection_generation.saturating_add(1);
         // Transport-local service-owner counters restart with each connection.
         // The connection fence still rejects all events from earlier epochs.
-        self.raw_upower.source_generation = 0;
-        self.raw_profiles.source_generation = 0;
+        self.upower_generation.transport = 0;
+        self.profile_generation.transport = 0;
         self.connection_generation
+    }
+
+    fn profile_reply_is_current(&self, connection_generation: u64, source_generation: u64) -> bool {
+        connection_generation == self.connection_generation
+            && source_generation == self.profile_generation.transport
     }
 
     fn apply_event(&mut self, event: PowerTransportEvent) -> Option<PowerSnapshot> {
@@ -2641,14 +2672,14 @@ impl PowerCore {
             PowerTransportEvent::UPowerUnavailable {
                 source_generation, ..
             } => {
-                if source_generation < self.raw_upower.source_generation {
+                let prior_transport = self.upower_generation.transport;
+                let Some(visible_generation) = self.upower_generation.accept(source_generation)
+                else {
                     self.summary.stale_events_contained =
                         self.summary.stale_events_contained.saturating_add(1);
                     return None;
-                }
-                if self.raw_upower.available
-                    && source_generation > self.raw_upower.source_generation
-                {
+                };
+                if self.raw_upower.available && source_generation > prior_transport {
                     self.summary.owner_replacements =
                         self.summary.owner_replacements.saturating_add(1);
                 }
@@ -2657,25 +2688,28 @@ impl PowerCore {
                         self.summary.service_disappearances.saturating_add(1);
                 }
                 self.raw_upower = RawUPowerSnapshot {
-                    source_generation,
+                    source_generation: visible_generation,
                     ..RawUPowerSnapshot::default()
                 };
             }
-            PowerTransportEvent::UPowerSnapshot { snapshot, .. } => {
-                if snapshot.source_generation < self.raw_upower.source_generation {
+            PowerTransportEvent::UPowerSnapshot { mut snapshot, .. } => {
+                let prior_transport = self.upower_generation.transport;
+                let Some(visible_generation) =
+                    self.upower_generation.accept(snapshot.source_generation)
+                else {
                     self.summary.stale_events_contained =
                         self.summary.stale_events_contained.saturating_add(1);
                     return None;
-                }
+                };
                 if !self.raw_upower.available && snapshot.available {
                     self.summary.service_appearances =
                         self.summary.service_appearances.saturating_add(1);
-                } else if self.raw_upower.available
-                    && snapshot.source_generation > self.raw_upower.source_generation
+                } else if self.raw_upower.available && snapshot.source_generation > prior_transport
                 {
                     self.summary.owner_replacements =
                         self.summary.owner_replacements.saturating_add(1);
                 }
+                snapshot.source_generation = visible_generation;
                 self.raw_upower = snapshot;
                 self.summary.refreshes = self.summary.refreshes.saturating_add(1);
                 self.summary.source_generation = self.raw_upower.source_generation;
@@ -2683,14 +2717,14 @@ impl PowerCore {
             PowerTransportEvent::ProfilesUnavailable {
                 source_generation, ..
             } => {
-                if source_generation < self.raw_profiles.source_generation {
+                let prior_transport = self.profile_generation.transport;
+                let Some(visible_generation) = self.profile_generation.accept(source_generation)
+                else {
                     self.summary.stale_events_contained =
                         self.summary.stale_events_contained.saturating_add(1);
                     return None;
-                }
-                if self.raw_profiles.available
-                    && source_generation > self.raw_profiles.source_generation
-                {
+                };
+                if self.raw_profiles.available && source_generation > prior_transport {
                     self.summary.owner_replacements =
                         self.summary.owner_replacements.saturating_add(1);
                 }
@@ -2699,25 +2733,29 @@ impl PowerCore {
                         self.summary.service_disappearances.saturating_add(1);
                 }
                 self.raw_profiles = RawProfilesSnapshot {
-                    source_generation,
+                    source_generation: visible_generation,
                     ..RawProfilesSnapshot::default()
                 };
             }
-            PowerTransportEvent::ProfilesSnapshot { snapshot, .. } => {
-                if snapshot.source_generation < self.raw_profiles.source_generation {
+            PowerTransportEvent::ProfilesSnapshot { mut snapshot, .. } => {
+                let prior_transport = self.profile_generation.transport;
+                let Some(visible_generation) =
+                    self.profile_generation.accept(snapshot.source_generation)
+                else {
                     self.summary.stale_events_contained =
                         self.summary.stale_events_contained.saturating_add(1);
                     return None;
-                }
+                };
                 if !self.raw_profiles.available && snapshot.available {
                     self.summary.service_appearances =
                         self.summary.service_appearances.saturating_add(1);
                 } else if self.raw_profiles.available
-                    && snapshot.source_generation > self.raw_profiles.source_generation
+                    && snapshot.source_generation > prior_transport
                 {
                     self.summary.owner_replacements =
                         self.summary.owner_replacements.saturating_add(1);
                 }
+                snapshot.source_generation = visible_generation;
                 self.raw_profiles = snapshot;
                 self.summary.refreshes = self.summary.refreshes.saturating_add(1);
                 self.summary.profile_source_generation = self.raw_profiles.source_generation;
@@ -2727,7 +2765,7 @@ impl PowerCore {
                 succeeded,
                 ..
             } => {
-                if source_generation != self.raw_profiles.source_generation {
+                if !self.profile_reply_is_current(connection_generation, source_generation) {
                     self.summary.stale_events_contained =
                         self.summary.stale_events_contained.saturating_add(1);
                     return None;
@@ -3015,8 +3053,8 @@ impl PowerService {
                 self.queued_profile = None;
             }
             if let PowerTransportEvent::ProfilesSnapshot { snapshot, .. } = &event
-                && self.core.raw_profiles.source_generation != 0
-                && snapshot.source_generation != self.core.raw_profiles.source_generation
+                && self.core.profile_generation.transport != 0
+                && snapshot.source_generation != self.core.profile_generation.transport
             {
                 self.pending_profile = None;
                 self.queued_profile = None;
@@ -3027,8 +3065,9 @@ impl PowerService {
                 profile,
                 succeeded: _,
             } = &event
-                && *connection_generation == self.core.connection_generation
-                && *source_generation == self.core.raw_profiles.source_generation
+                && self
+                    .core
+                    .profile_reply_is_current(*connection_generation, *source_generation)
                 && self.pending_profile == Some(*profile)
             {
                 self.pending_profile = None;
@@ -3552,10 +3591,12 @@ mod tests {
             .is_some()
         );
         assert!(core.snapshot.profiles.available);
-        assert_eq!(core.snapshot.upower_source_generation, 1);
-        assert_eq!(core.snapshot.profiles.source_generation, 1);
-        assert_eq!(core.summary.source_generation, 1);
-        assert_eq!(core.summary.profile_source_generation, 1);
+        assert_eq!(core.upower_generation.transport, 1);
+        assert_eq!(core.profile_generation.transport, 1);
+        assert_eq!(core.snapshot.upower_source_generation, 4);
+        assert_eq!(core.snapshot.profiles.source_generation, 4);
+        assert_eq!(core.summary.source_generation, 4);
+        assert_eq!(core.summary.profile_source_generation, 4);
 
         let current = core.snapshot.clone();
         upower.source_generation = 99;
@@ -3615,6 +3656,180 @@ mod tests {
         );
         assert_eq!(core.snapshot, current);
         assert_eq!(core.summary.stale_events_contained, 8);
+    }
+
+    #[test]
+    fn service_generation_fence_preserves_unknown_and_checks_exhaustion() {
+        let mut fence = ServiceGenerationFence::default();
+        assert_eq!(fence.accept(0), Some(0));
+        assert_eq!(fence.accept(1), Some(1));
+        assert_eq!(fence.accept(1), Some(1));
+        assert_eq!(fence.accept(0), None);
+        assert_eq!(fence.accept(3), Some(2));
+        fence.transport = 0;
+        assert_eq!(fence.accept(0), Some(2));
+        assert_eq!(fence.accept(1), Some(3));
+        fence.visible = u64::MAX;
+        assert_eq!(fence.accept(2), None);
+        assert_eq!(fence.transport, 1);
+        assert_eq!(fence.visible, u64::MAX);
+    }
+
+    #[test]
+    fn reconnected_power_repopulates_live_repeats_and_keeps_reply_fences_local() {
+        fn apply(live: &mut htm_runtime::LiveDocument, epoch: u64, snapshot: &PowerSnapshot) {
+            let projections = snapshot.projections();
+            let versions = [
+                (
+                    htm_runtime::StateProviderIdentity::UPower,
+                    htm_runtime::StateValueVersion {
+                        incarnation: htm_runtime::StateProviderIncarnation {
+                            connection_epoch: epoch,
+                            source_generation: snapshot.upower_source_generation,
+                        },
+                        semantic_sequence: snapshot.sequence,
+                    },
+                ),
+                (
+                    htm_runtime::StateProviderIdentity::PowerProfiles,
+                    htm_runtime::StateValueVersion {
+                        incarnation: htm_runtime::StateProviderIncarnation {
+                            connection_epoch: epoch,
+                            source_generation: snapshot.profiles.source_generation,
+                        },
+                        semantic_sequence: snapshot.sequence,
+                    },
+                ),
+            ];
+            assert!(
+                live.apply_provider_batch(htm_runtime::ProviderUpdateBatch {
+                    versions: &versions,
+                    text: &projections.text,
+                    tokens: &projections.tokens,
+                    values: &projections.values,
+                    booleans: &projections.booleans,
+                    repeats: &projections.repeats,
+                    ..Default::default()
+                })
+                .unwrap()
+                .accepted
+            );
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/power");
+        let mut live = htm_runtime::LiveDocument::load_surface(
+            &root,
+            htm_runtime::LiveDocumentKind::TransientOverlay,
+            800,
+            600,
+        )
+        .unwrap();
+        let mut core = PowerCore::default();
+        core.next_connection_generation();
+        let mut upower = RawUPowerSnapshot {
+            available: true,
+            source_generation: 0,
+            on_battery: Some(true),
+            display: Some(raw_device(2, "Display")),
+            devices: BTreeMap::from([("/device".into(), raw_device(2, "Test battery"))]),
+        };
+        let mut profiles = RawProfilesSnapshot {
+            available: true,
+            source_generation: 0,
+            active_profile: Some("balanced".into()),
+            profiles: vec!["balanced".into()],
+            holds: vec![RawProfileHold {
+                profile: "balanced".into(),
+                application_id: "test.app".into(),
+                reason: "Test hold".into(),
+            }],
+            ..RawProfilesSnapshot::default()
+        };
+        for generation in 1..=3 {
+            upower.source_generation = generation;
+            profiles.source_generation = generation;
+            for event in [
+                PowerTransportEvent::UPowerSnapshot {
+                    connection_generation: 1,
+                    snapshot: upower.clone(),
+                },
+                PowerTransportEvent::ProfilesSnapshot {
+                    connection_generation: 1,
+                    snapshot: profiles.clone(),
+                },
+            ] {
+                apply(&mut live, 1, &core.apply_event(event).unwrap());
+            }
+        }
+        assert_eq!(live.measurements().repeated_item_count, 2);
+        let old_device = core.snapshot.devices[0].key.clone();
+        let old_hold = core.snapshot.profiles.holds[0].key.clone();
+        let unavailable = core
+            .apply_event(PowerTransportEvent::BusDisconnected {
+                connection_generation: 1,
+                reason: "modeled reconnect".into(),
+            })
+            .unwrap();
+        apply(&mut live, 1, &unavailable);
+        assert_eq!(live.measurements().repeated_item_count, 0);
+
+        core.next_connection_generation();
+        for event in [
+            PowerTransportEvent::UPowerUnavailable {
+                connection_generation: 2,
+                source_generation: 0,
+            },
+            PowerTransportEvent::ProfilesUnavailable {
+                connection_generation: 2,
+                source_generation: 0,
+            },
+        ] {
+            if let Some(snapshot) = core.apply_event(event) {
+                apply(&mut live, 2, &snapshot);
+            }
+        }
+        assert_eq!(core.snapshot.upower_source_generation, 3);
+        assert_eq!(core.snapshot.profiles.source_generation, 3);
+        upower.source_generation = 1;
+        profiles.source_generation = 1;
+        for event in [
+            PowerTransportEvent::UPowerSnapshot {
+                connection_generation: 2,
+                snapshot: upower,
+            },
+            PowerTransportEvent::ProfilesSnapshot {
+                connection_generation: 2,
+                snapshot: profiles,
+            },
+        ] {
+            apply(&mut live, 2, &core.apply_event(event).unwrap());
+        }
+        assert_eq!(core.snapshot.upower_source_generation, 4);
+        assert_eq!(core.snapshot.profiles.source_generation, 4);
+        assert_eq!(live.measurements().repeated_item_count, 2);
+        assert_ne!(old_device, core.snapshot.devices[0].key);
+        assert_ne!(old_hold, core.snapshot.profiles.holds[0].key);
+        assert!(core.profile_reply_is_current(2, 1));
+        assert!(
+            !core.profile_reply_is_current(2, 4),
+            "visible generations are not transport dispatch tokens"
+        );
+        assert!(!core.profile_reply_is_current(1, 1));
+        core.apply_event(PowerTransportEvent::ProfileRequestResult {
+            connection_generation: 2,
+            source_generation: 1,
+            profile: PowerProfile::Balanced,
+            succeeded: false,
+        });
+        assert_eq!(core.summary.profile_request_failures, 1);
+        core.apply_event(PowerTransportEvent::ProfileRequestResult {
+            connection_generation: 2,
+            source_generation: 4,
+            profile: PowerProfile::Balanced,
+            succeeded: false,
+        });
+        assert_eq!(core.summary.profile_request_failures, 1);
+        assert_eq!(core.summary.stale_events_contained, 1);
+        assert_eq!(live.measurements().repeated_item_count, 2);
     }
 
     #[test]
