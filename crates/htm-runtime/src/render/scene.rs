@@ -16,6 +16,7 @@ use crate::{
 };
 use blitz_dom::node::NodeData;
 use blitz_html::HtmlDocument;
+use kurbo::Affine;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use style_traits::ToCss;
@@ -127,6 +128,22 @@ pub struct SceneBounds {
     pub visual: LogicalRect,
     pub clip: LogicalRect,
     pub damage: LogicalRect,
+}
+
+struct SourceGraphicGeometry {
+    paint: LogicalRect,
+    content_clip: Option<LogicalRect>,
+    external_clip: LogicalRect,
+    transform: Affine,
+    paint_parent: Option<SceneNodeId>,
+}
+
+#[derive(Clone)]
+struct RecordedPaintGeometry {
+    transform: Affine,
+    paint_parent: Option<usize>,
+    external_clip: LogicalRect,
+    content_clip: Option<LogicalRect>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -332,6 +349,17 @@ pub(crate) fn build_retained_scene_with_resources(
     validate_rect(&surface)?;
     let live = identities.live_identities(document)?;
     let slots = author_slots(document);
+    let has_foreground_filters = slots.iter().any(|slot| {
+        document.get_node(*slot).is_some_and(|node| {
+            node.primary_styles()
+                .is_some_and(|style| !style.get_effects().filter.0.is_empty())
+        })
+    });
+    let recorded_paint = if has_foreground_filters {
+        collect_recorded_paint_geometry(document, &surface)?
+    } else {
+        BTreeMap::new()
+    };
     let maximum_nodes = slots
         .len()
         // One primary node per authored slot, plus the surface clear node.
@@ -396,6 +424,10 @@ pub(crate) fn build_retained_scene_with_resources(
     let mut filter_depths = BTreeMap::new();
     let mut filter_declarations = BTreeSet::new();
     let mut clip_path_nodes = BTreeSet::new();
+    // Filter inputs cannot be derived from final visible/damage bounds. Keep
+    // complete paint dependencies until descendant filters have run; viewport
+    // and ancestor clips constrain only their final composition.
+    let mut source_geometry = BTreeMap::new();
     let mut active_filtered_elements = 0usize;
     for (tree_order, slot) in slots.iter().copied().enumerate() {
         let node = document.get_node(slot).ok_or_else(|| {
@@ -415,16 +447,36 @@ pub(crate) fn build_retained_scene_with_resources(
                 )
             })
         });
-        let inherited_filter_depth = node
-            .parent
-            .and_then(|parent| filter_depths.get(&parent).copied())
-            .unwrap_or(0usize);
+        let mut filter_parent = recorded_paint.get(&slot).and_then(|node| node.paint_parent);
+        let mut remaining = recorded_paint.len();
+        let inherited_filter_depth = loop {
+            let Some(parent) = filter_parent else {
+                break 0usize;
+            };
+            if let Some(depth) = filter_depths.get(&parent) {
+                break *depth;
+            }
+            if remaining == 0 {
+                return Err(RuntimeError::InvalidPackage(
+                    "foreground filter paint ancestry contains a cycle".into(),
+                ));
+            }
+            remaining -= 1;
+            filter_parent = recorded_paint
+                .get(&parent)
+                .and_then(|node| node.paint_parent);
+        };
         if let Some(Ok(list)) = foreground_filter.as_ref() {
             filter_declarations.insert(list.version);
             if filter_declarations.len() > MAX_FILTER_DECLARATIONS_PER_DOCUMENT {
                 filter_declarations.remove(&list.version);
                 foreground_filter = Some(Err(ForegroundEffectRejection::DeclarationCount));
             }
+        }
+        // Document declaration limits still include hidden authored styles,
+        // but only a reached paint node can own an executable layer/ancestry.
+        if !recorded_paint.contains_key(&slot) {
+            foreground_filter = None;
         }
         let filter_depth = if foreground_filter.as_ref().is_some_and(Result::is_ok) {
             inherited_filter_depth.saturating_add(1)
@@ -471,20 +523,21 @@ pub(crate) fn build_retained_scene_with_resources(
             |styles| format!("{:?}", styles.get_inherited_box().visibility).to_ascii_lowercase(),
         );
         computed_visibility.insert(slot, visibility.clone());
-        let opacity = node
+        let computed_opacity = node
             .primary_styles()
-            .map(|styles| round(styles.get_effects().opacity))
+            .map(|styles| styles.get_effects().opacity)
             .unwrap_or(1.0);
-        if !opacity.is_finite() {
+        if !computed_opacity.is_finite() {
             return Err(RuntimeError::InvalidPackage(
                 "retained scene contains nonfinite opacity".into(),
             ));
         }
+        let opacity = round(computed_opacity);
         let parent_suppressed = node
             .parent
             .and_then(|parent| ancestor_suppression.get(&parent).copied())
             .unwrap_or(false);
-        let subtree_suppressed = parent_suppressed || display == "none" || opacity == 0.0;
+        let subtree_suppressed = parent_suppressed || display == "none" || computed_opacity == 0.0;
         ancestor_suppression.insert(slot, subtree_suppressed);
         let overflow_x = format!("{:?}", node.style.overflow.x).to_ascii_lowercase();
         let overflow_y = format!("{:?}", node.style.overflow.y).to_ascii_lowercase();
@@ -547,7 +600,7 @@ pub(crate) fn build_retained_scene_with_resources(
         let transformed = transform
             .map(|coefficients| transformed_bounds(&base_visual, coefficients))
             .transpose()?
-            .unwrap_or(base_visual);
+            .unwrap_or_else(|| base_visual.clone());
         let style_effects = node.primary_styles().map(|styles| {
             let background = format!("{:?}", styles.get_background().background_image);
             let shadows = format!("{:?}", styles.get_effects().box_shadow);
@@ -568,6 +621,47 @@ pub(crate) fn build_retained_scene_with_resources(
         } else {
             intersect_rect(&outset_rect(&transformed, 1.0), &effective_clip)
         };
+        let paint_geometry = if has_foreground_filters {
+            resolve_recorded_paint_geometry(document, slot, &recorded_paint)?
+        } else {
+            None
+        };
+        let source_transform = paint_geometry.as_ref().map_or_else(
+            || Affine::translate((f64::from(absolute.x), f64::from(absolute.y))),
+            |geometry| geometry.transform,
+        );
+        let local_visual = safe_rect(
+            base_visual.x - absolute.x,
+            base_visual.y - absolute.y,
+            base_visual.width,
+            base_visual.height,
+        );
+        let mut source_visual = outset_rect(
+            &transformed_bounds(&local_visual, source_transform.as_coeffs())?,
+            1.0,
+        );
+        if has_foreground_filters && let Some(styles) = node.primary_styles() {
+            for shadow in styles
+                .get_effects()
+                .box_shadow
+                .0
+                .iter()
+                .filter(|s| !s.inset)
+            {
+                // Match the pinned painter's finite outset shadow support.
+                let reach = shadow.spread.px() + shadow.base.blur.px() * 2.5;
+                let shadow_bounds = safe_rect(
+                    shadow.base.horizontal.px() - reach,
+                    shadow.base.vertical.px() - reach,
+                    (layout.width + reach * 2.0).max(0.0),
+                    (layout.height + reach * 2.0).max(0.0),
+                );
+                let shadow_bounds =
+                    transformed_bounds(&shadow_bounds, source_transform.as_coeffs())?;
+                validate_rect(&shadow_bounds)?;
+                source_visual = union_rect(&source_visual, &outset_rect(&shadow_bounds, 1.0));
+            }
+        }
         // Blitz paints the outline outside this element's own overflow and
         // clip-path layers. Only the inherited external clip constrains it.
         if let Some(outline_width) = painted_outline_width(node) {
@@ -579,6 +673,49 @@ pub(crate) fn build_retained_scene_with_resources(
             visual = union_rect(
                 &visual,
                 &intersect_rect(&outset_rect(&outline, 1.0), &inherited_clip),
+            );
+            let local_outline = outset_rect(
+                &safe_rect(0.0, 0.0, layout.width, layout.height),
+                outline_width,
+            );
+            source_visual = union_rect(
+                &source_visual,
+                &outset_rect(
+                    &transformed_bounds(&local_outline, source_transform.as_coeffs())?,
+                    1.0,
+                ),
+            );
+        }
+        validate_rect(&source_visual)?;
+        if let Some(paint_geometry) = paint_geometry {
+            let mut paint_parent = paint_geometry.paint_parent;
+            let mut remaining = recorded_paint.len();
+            let parent = loop {
+                let Some(parent) = paint_parent else {
+                    break Some(root);
+                };
+                if let Some(id) = primary_ids.get(&parent) {
+                    break Some(*id);
+                }
+                if remaining == 0 {
+                    return Err(RuntimeError::InvalidPackage(
+                        "foreground source paint ancestry contains a cycle".into(),
+                    ));
+                }
+                remaining -= 1;
+                paint_parent = recorded_paint
+                    .get(&parent)
+                    .and_then(|node| node.paint_parent);
+            };
+            source_geometry.insert(
+                id,
+                SourceGraphicGeometry {
+                    paint: source_visual.clone(),
+                    content_clip: paint_geometry.content_clip,
+                    external_clip: paint_geometry.external_clip,
+                    transform: source_transform,
+                    paint_parent: parent,
+                },
             );
         }
         let damage = if expands_conservatively {
@@ -610,14 +747,13 @@ pub(crate) fn build_retained_scene_with_resources(
             match filter {
                 Ok(list) => {
                     let filtered_bounds = list
-                        .propagated_bounds(&visual)
-                        .map(|bounds| intersect_rect(&bounds, &effective_clip))
-                        .unwrap_or_else(|_| visual.clone());
+                        .propagated_bounds(&source_visual)
+                        .unwrap_or_else(|_| source_visual.clone());
                     let future_layer = ForegroundEffectLayerMetadata::for_list(&list);
                     let coverage = ForegroundEffectCoverage::for_list(&list);
                     effects.push(SceneEffect::ForegroundFilter {
                         list,
-                        source_graphic_bounds: visual.clone(),
+                        source_graphic_bounds: source_visual.clone(),
                         filtered_bounds,
                         nesting_depth: u8::try_from(filter_depth).unwrap_or(u8::MAX),
                         coverage,
@@ -836,7 +972,7 @@ pub(crate) fn build_retained_scene_with_resources(
     for node in &mut nodes {
         node.children = children.remove(&node.id).unwrap_or_default();
     }
-    apply_foreground_effect_bounds(&mut nodes)?;
+    apply_foreground_effect_bounds(&mut nodes, &source_geometry)?;
     apply_clip_path_damage_bounds(&mut nodes, &clip_path_nodes);
 
     let resources: Vec<_> = resources.into_values().collect();
@@ -1212,6 +1348,12 @@ fn intersect_rect(left: &LogicalRect, right: &LogicalRect) -> LogicalRect {
 }
 
 fn union_rect(left: &LogicalRect, right: &LogicalRect) -> LogicalRect {
+    if left.width <= 0.0 || left.height <= 0.0 {
+        return right.clone();
+    }
+    if right.width <= 0.0 || right.height <= 0.0 {
+        return left.clone();
+    }
     let x1 = left.x.min(right.x);
     let y1 = left.y.min(right.y);
     let x2 = (left.x + left.width).max(right.x + right.width);
@@ -1219,7 +1361,209 @@ fn union_rect(left: &LogicalRect, right: &LogicalRect) -> LogicalRect {
     safe_rect(x1, y1, (x2 - x1).max(0.0), (y2 - y1).max(0.0))
 }
 
-fn apply_foreground_effect_bounds(nodes: &mut [SceneNode]) -> Result<(), RuntimeError> {
+/// Match the vendored blitz-paint render_element/draw_children traversal. Paint
+/// reachability, hoisted positions, scroll order and clipping are distinct from
+/// DOM ownership; these private dependencies never change SceneNode.parent.
+fn collect_recorded_paint_geometry(
+    document: &HtmlDocument,
+    surface: &LogicalRect,
+) -> Result<BTreeMap<usize, RecordedPaintGeometry>, RuntimeError> {
+    use stylo::properties::generated::longhands::visibility::computed_value::T as Visibility;
+    use stylo::values::computed::Overflow;
+    let mut output = BTreeMap::new();
+    let Some(root) = document.try_root_element() else {
+        return Ok(output);
+    };
+    let scroll = document.as_ref().viewport_scroll();
+    let mut pending = vec![(
+        root.id,
+        Affine::translate((-scroll.x, -scroll.y)),
+        None,
+        surface.clone(),
+    )];
+    let mut visited = BTreeSet::new();
+    while let Some((slot, parent_transform, paint_parent, external_clip)) = pending.pop() {
+        // All anonymous layout nodes count only against the already allocated
+        // document tree, not the lower authored scene-node limit. Each reached
+        // node is visited once and cycles/duplicate paint edges fail boundedly.
+        if !visited.insert(slot) || visited.len() > document.tree().len() {
+            return Err(RuntimeError::InvalidPackage(
+                "foreground source paint traversal contains a cycle or duplicate node".into(),
+            ));
+        }
+        let node = document.get_node(slot).ok_or_else(|| {
+            RuntimeError::InvalidPackage("foreground source paint node is missing".into())
+        })?;
+        if !matches!(
+            node.data,
+            NodeData::Element(_) | NodeData::AnonymousBlock(_)
+        ) {
+            continue;
+        }
+        let Some(styles) = node.primary_styles() else {
+            continue;
+        };
+        if format!("{:?}", node.style.display).eq_ignore_ascii_case("none")
+            || styles.get_inherited_box().visibility != Visibility::Visible
+            || styles.get_effects().opacity == 0.0
+            || (node
+                .data
+                .is_element_with_tag_name(&blitz_dom::local_name!("input"))
+                && node.attr(blitz_dom::local_name!("type")) == Some("hidden"))
+        {
+            continue;
+        }
+        let transform = parent_transform
+            * Affine::translate((
+                f64::from(node.final_layout.location.x),
+                f64::from(node.final_layout.location.y),
+            ))
+            * node.transform.unwrap_or(Affine::IDENTITY);
+        if transform
+            .as_coeffs()
+            .into_iter()
+            .any(|value| !value.is_finite())
+        {
+            return Err(RuntimeError::InvalidPackage(
+                "foreground source transform is nonfinite".into(),
+            ));
+        }
+        let clips_content = slot != root.id
+            && (node.element_data().is_some_and(|element| {
+                element.raster_image_data().is_some()
+                    || element.sub_doc_data().is_some()
+                    || element.text_input_data().is_some()
+            }) || styles.get_box().overflow_x != Overflow::Visible
+                || styles.get_box().overflow_y != Overflow::Visible);
+        // A border-box rectangle conservatively encloses the painter's exact
+        // padding/content rounded paths; recorded clip commands remain final.
+        let content_clip = clips_content
+            .then(|| {
+                transformed_bounds(
+                    &safe_rect(
+                        0.0,
+                        0.0,
+                        node.final_layout.size.width,
+                        node.final_layout.size.height,
+                    ),
+                    transform.as_coeffs(),
+                )
+            })
+            .transpose()?;
+        let child_clip = content_clip
+            .as_ref()
+            .map(|clip| intersect_rect(&external_clip, clip))
+            .unwrap_or_else(|| external_clip.clone());
+        output.insert(
+            slot,
+            RecordedPaintGeometry {
+                transform,
+                paint_parent,
+                external_clip,
+                content_clip,
+            },
+        );
+        let children_transform =
+            transform.then_translate((-node.scroll_offset.x, -node.scroll_offset.y).into());
+        // Reverse push order reproduces negative-hoisted, ordinary, then
+        // positive-hoisted painting, including the hoisted position offset.
+        if let Some(stacking) = &node.stacking_context {
+            for child in stacking.pos_z_hoisted_children().rev() {
+                pending.push((
+                    child.node_id,
+                    children_transform.pre_translate(
+                        (f64::from(child.position.x), f64::from(child.position.y)).into(),
+                    ),
+                    Some(slot),
+                    child_clip.clone(),
+                ));
+            }
+        }
+        if let Some(children) = &*node.paint_children.borrow() {
+            for child in children.iter().rev() {
+                pending.push((*child, children_transform, Some(slot), child_clip.clone()));
+            }
+        }
+        if let Some(stacking) = &node.stacking_context {
+            for child in stacking.neg_z_hoisted_children().rev() {
+                pending.push((
+                    child.node_id,
+                    children_transform.pre_translate(
+                        (f64::from(child.position.x), f64::from(child.position.y)).into(),
+                    ),
+                    Some(slot),
+                    child_clip.clone(),
+                ));
+            }
+        }
+    }
+    Ok(output)
+}
+
+/// Text and inline fragments are painted by a reached element rather than by
+/// render_element. Anchor their conservative geometry to that actual paint
+/// route, preserving the inline/layout offsets without granting filter plans.
+fn resolve_recorded_paint_geometry(
+    document: &HtmlDocument,
+    slot: usize,
+    recorded: &BTreeMap<usize, RecordedPaintGeometry>,
+) -> Result<Option<RecordedPaintGeometry>, RuntimeError> {
+    if let Some(geometry) = recorded.get(&slot) {
+        return Ok(Some(geometry.clone()));
+    }
+    let mut chain = Vec::new();
+    let mut current = Some(slot);
+    while let Some(id) = current {
+        if let Some(anchor) = recorded.get(&id) {
+            let anchor_node = document.get_node(id).expect("recorded node exists");
+            let mut transform = anchor.transform.then_translate(
+                (-anchor_node.scroll_offset.x, -anchor_node.scroll_offset.y).into(),
+            );
+            for child in chain.into_iter().rev() {
+                let node = document.get_node(child).expect("validated layout ancestor");
+                transform = transform
+                    * Affine::translate((
+                        f64::from(node.final_layout.location.x),
+                        f64::from(node.final_layout.location.y),
+                    ))
+                    * node.transform.unwrap_or(Affine::IDENTITY);
+                if child != slot {
+                    transform = transform
+                        .then_translate((-node.scroll_offset.x, -node.scroll_offset.y).into());
+                }
+            }
+            return Ok(Some(RecordedPaintGeometry {
+                transform,
+                paint_parent: Some(id),
+                external_clip: anchor
+                    .content_clip
+                    .as_ref()
+                    .map(|clip| intersect_rect(&anchor.external_clip, clip))
+                    .unwrap_or_else(|| anchor.external_clip.clone()),
+                content_clip: None,
+            }));
+        }
+        if chain.len() == document.tree().len() || chain.contains(&id) {
+            return Err(RuntimeError::InvalidPackage(
+                "foreground source layout ancestry contains a cycle".into(),
+            ));
+        }
+        let node = document.get_node(id).ok_or_else(|| {
+            RuntimeError::InvalidPackage("foreground source layout ancestor is missing".into())
+        })?;
+        chain.push(id);
+        current = node.layout_parent.get();
+    }
+    Ok(None)
+}
+
+fn apply_foreground_effect_bounds(
+    nodes: &mut [SceneNode],
+    source_geometry: &BTreeMap<SceneNodeId, SourceGraphicGeometry>,
+) -> Result<(), RuntimeError> {
+    if source_geometry.is_empty() {
+        return Ok(());
+    }
     let indices: BTreeMap<_, _> = nodes
         .iter()
         .enumerate()
@@ -1233,12 +1577,30 @@ fn apply_foreground_effect_bounds(nodes: &mut [SceneNode]) -> Result<(), Runtime
 
     let mut subtree_outputs = BTreeMap::new();
     let mut filtered_outputs = BTreeMap::new();
+    let mut source_children: BTreeMap<SceneNodeId, Vec<SceneNodeId>> = BTreeMap::new();
+    for (id, geometry) in source_geometry {
+        if let Some(parent) = geometry.paint_parent {
+            source_children.entry(parent).or_default().push(*id);
+        }
+    }
     for (_, id) in ordered {
         let index = indices[&id];
-        let mut source = nodes[index].bounds.visual.clone();
-        for child in nodes[index].children.clone() {
-            if let Some(bounds) = subtree_outputs.get(&child) {
-                source = union_rect(&source, bounds);
+        let geometry = source_geometry.get(&id);
+        let mut source = geometry
+            .map(|geometry| &geometry.paint)
+            .unwrap_or(&nodes[index].bounds.visual)
+            .clone();
+        let content_clip = geometry.and_then(|geometry| geometry.content_clip.as_ref());
+        for child in source_children.get(&id).into_iter().flatten() {
+            if let Some(bounds) = subtree_outputs.get(child) {
+                // This node's overflow clip is internal to its SourceGraphic,
+                // unlike the viewport or an ancestor's clip. The recorded
+                // painter commands retain the exact rounded/basic-shape clips;
+                // this rectangle is only a conservative allocation dependency.
+                let bounds = content_clip
+                    .map(|clip| intersect_rect(bounds, clip))
+                    .unwrap_or_else(|| bounds.clone());
+                source = union_rect(&source, &bounds);
             }
         }
 
@@ -1259,17 +1621,25 @@ fn apply_foreground_effect_bounds(nodes: &mut [SceneNode]) -> Result<(), Runtime
                     } => (list.clone(), *nesting_depth, *coverage, *future_layer),
                     _ => unreachable!("position selected a foreground filter"),
                 };
-            match list.propagated_bounds(&source) {
+            // The CSS filter executes before the element and ancestor
+            // transforms. Expand in that local space, then map its complete
+            // output back to document coordinates for capture and damage.
+            let transform = geometry.map_or(Affine::IDENTITY, |geometry| geometry.transform);
+            let inverse = transform.inverse();
+            let filter_source = if inverse.as_coeffs().into_iter().all(f64::is_finite) {
+                transformed_bounds(&source, inverse.as_coeffs())?
+            } else {
+                source.clone()
+            };
+            match list.propagated_bounds(&filter_source) {
                 Ok(filtered) => {
-                    let transformed = nodes[index]
-                        .effects
-                        .iter()
-                        .any(|effect| matches!(effect, SceneEffect::Transform { .. }));
-                    output = if transformed && list.expands_geometry() {
-                        nodes[index].bounds.clip.clone()
-                    } else {
-                        intersect_rect(&filtered, &nodes[index].bounds.clip)
-                    };
+                    output = transformed_bounds(&filtered, transform.as_coeffs())?;
+                    let visible = intersect_rect(
+                        &output,
+                        geometry
+                            .map(|geometry| &geometry.external_clip)
+                            .unwrap_or(&nodes[index].bounds.clip),
+                    );
                     nodes[index].effects[filter_index] = SceneEffect::ForegroundFilter {
                         list,
                         source_graphic_bounds: source,
@@ -1278,9 +1648,9 @@ fn apply_foreground_effect_bounds(nodes: &mut [SceneNode]) -> Result<(), Runtime
                         coverage,
                         future_layer,
                     };
-                    nodes[index].bounds.visual = output.clone();
-                    nodes[index].bounds.damage = output.clone();
-                    filtered_outputs.insert(id, output.clone());
+                    nodes[index].bounds.visual = visible.clone();
+                    nodes[index].bounds.damage = visible.clone();
+                    filtered_outputs.insert(id, visible);
                 }
                 Err(reason) => {
                     nodes[index].effects[filter_index] = SceneEffect::RejectedForegroundFilter {
@@ -1293,9 +1663,19 @@ fn apply_foreground_effect_bounds(nodes: &mut [SceneNode]) -> Result<(), Runtime
         subtree_outputs.insert(id, output);
     }
 
-    let parents: BTreeMap<_, _> = nodes.iter().map(|node| (node.id, node.parent)).collect();
+    let parents: BTreeMap<_, _> = nodes
+        .iter()
+        .map(|node| {
+            (
+                node.id,
+                source_geometry
+                    .get(&node.id)
+                    .map_or(node.parent, |geometry| geometry.paint_parent),
+            )
+        })
+        .collect();
     for node in nodes {
-        let mut ancestor = node.parent;
+        let mut ancestor = parents.get(&node.id).copied().flatten();
         let mut remaining = MAX_SCENE_DEPTH;
         while let Some(parent) = ancestor {
             if let Some(filtered) = filtered_outputs.get(&parent) {
@@ -1883,7 +2263,333 @@ mod tests {
             effect_position(|effect| matches!(effect, SceneEffect::Opacity { .. }))
                 < effect_position(|effect| matches!(effect, SceneEffect::Transform { .. }))
         );
-        assert_eq!(node.bounds.damage, safe_rect(8.0, 8.0, 40.0, 20.0));
+        let (source, filtered) = node
+            .effects
+            .iter()
+            .find_map(|effect| match effect {
+                SceneEffect::ForegroundFilter {
+                    source_graphic_bounds,
+                    filtered_bounds,
+                    ..
+                } => Some((source_graphic_bounds, filtered_bounds)),
+                _ => None,
+            })
+            .unwrap();
+        // The complete source includes the 7.5px outset shadow support and
+        // 1px antialias guard, then the 2px X transform. The element's own
+        // overflow clips content, not its background/shadow filter input.
+        assert_eq!(*source, safe_rect(1.5, -0.5, 57.0, 37.0));
+        assert_eq!(filtered, source);
+        // Only final composition/damage is clipped to the viewport at y=0.
+        assert_eq!(node.bounds.visual, safe_rect(1.5, 0.0, 57.0, 36.5));
+        assert_eq!(node.bounds.damage, node.bounds.visual);
+    }
+
+    #[test]
+    fn transformed_scrolling_ancestor_source_matches_the_recorded_filter_transform() {
+        use crate::render::cpu::prepare_scene;
+        use crate::render::cpu_effects::{
+            CpuEffectScratch, collect_effect_plans, execute_cpu_effects, filter_space_transforms,
+            physical_bounds,
+        };
+        use anyrender::recording::RenderCommand;
+        use anyrender::{PaintScene, render_to_buffer};
+        use anyrender_vello_cpu::VelloCpuImageRenderer;
+        let viewport = ViewportSpec {
+            logical_width: 200,
+            logical_height: 120,
+            ..Default::default()
+        };
+        for transform in ["scale(2)", "rotate(20deg) scale(1.5)"] {
+            for z_index in ["auto", "1"] {
+                let mut document = document(&format!(
+                    "<!doctype html><html><head><style>html,body{{margin:0;background:transparent}}#outer{{position:absolute;left:40px;top:20px;width:80px;height:80px;transform:{transform};transform-origin:0 0}}#scroll{{position:relative;width:60px;height:60px;overflow:auto}}#subject{{position:absolute;left:8px;top:8px;width:20px;height:20px;background:red;filter:brightness(.5);z-index:{z_index}}}#filler{{width:120px;height:120px}}</style></head><body><div id=\"outer\"><div id=\"scroll\"><div id=\"subject\"></div><div id=\"filler\"></div></div></div></body></html>"
+                ));
+                let scroll_slot = document.query_selector("#scroll").unwrap().unwrap();
+                assert!(document.scroll_node_by_has_changed(scroll_slot, -7.0, -5.0, |_| {}));
+                document.resolve(0.0);
+                let subject_slot = document.query_selector("#subject").unwrap().unwrap();
+                let retained = retained(&document, 1);
+                let surface = safe_rect(0.0, 0.0, 200.0, 120.0);
+                let recorded_geometry =
+                    collect_recorded_paint_geometry(&document, &surface).unwrap();
+                let subject_geometry = &recorded_geometry[&subject_slot];
+                let source_transform = subject_geometry.transform;
+                if z_index == "1" {
+                    assert_eq!(subject_geometry.external_clip, surface);
+                } else {
+                    assert_ne!(subject_geometry.external_clip, surface);
+                }
+                let prepared = prepare_scene(&mut document, SceneRevision(1), viewport).unwrap();
+                let command = prepared
+                .recording
+                .commands
+                .iter()
+                .find(|command| {
+                    matches!(command, RenderCommand::PushLayer(layer) if layer.filter.is_some())
+                })
+                .unwrap();
+                let RenderCommand::PushLayer(layer) = command else {
+                    unreachable!();
+                };
+                for (source, recorded) in source_transform
+                    .as_coeffs()
+                    .into_iter()
+                    .zip(layer.transform.as_coeffs())
+                {
+                    assert!(
+                        (source - recorded).abs() < 1e-8,
+                        "source transform must match recorded {transform} scroll: {source} != {recorded}"
+                    );
+                }
+                let subject = node_by_selector(&document, &retained, "#subject");
+                let (source, filtered) = subject
+                    .effects
+                    .iter()
+                    .find_map(|effect| match effect {
+                        SceneEffect::ForegroundFilter {
+                            source_graphic_bounds,
+                            filtered_bounds,
+                            ..
+                        } => Some((source_graphic_bounds, filtered_bounds)),
+                        _ => None,
+                    })
+                    .unwrap();
+                let recorded_source = layer
+                    .transform
+                    .transform_rect_bbox(kurbo::Rect::new(0.0, 0.0, 20.0, 20.0));
+                assert!(f64::from(source.x) <= recorded_source.x0);
+                assert!(f64::from(source.y) <= recorded_source.y0);
+                assert!(f64::from(source.x + source.width) >= recorded_source.x1);
+                assert!(f64::from(source.y + source.height) >= recorded_source.y1);
+                let (to_filter, _) = filter_space_transforms(command, 1.0).unwrap();
+                let capture = physical_bounds(filtered, Affine::IDENTITY, to_filter)
+                    .unwrap()
+                    .unwrap();
+                let [_, _, _, _, anchor_x, anchor_y] = layer.transform.as_coeffs();
+                assert!(capture.x0 <= anchor_x && capture.y0 <= anchor_y);
+                assert!(capture.x1 >= anchor_x + 20.0 && capture.y1 >= anchor_y + 20.0);
+                let (output, statistics) = execute_cpu_effects(
+                    &prepared.recording,
+                    &collect_effect_plans(&retained),
+                    200,
+                    120,
+                    1.0,
+                    &mut CpuEffectScratch::default(),
+                )
+                .unwrap();
+                assert_eq!(statistics.layer_creations, 1);
+                let pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
+                    |target| target.append_scene(output, Affine::IDENTITY),
+                    200,
+                    120,
+                );
+                assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
+            }
+        }
+    }
+
+    #[test]
+    fn filter_plans_follow_hidden_and_hoisted_painter_reachability() {
+        use crate::render::cpu::prepare_scene;
+        use crate::render::cpu_effects::{
+            CpuEffectScratch, collect_effect_plans, command_has_foreground_filter,
+            execute_cpu_effects,
+        };
+        let viewport = ViewportSpec {
+            logical_width: 200,
+            logical_height: 120,
+            ..Default::default()
+        };
+        for (visibility, z_index, expected) in [
+            ("hidden", "1", 1),
+            ("hidden", "auto", 0),
+            ("visible", "1", 1),
+            ("hidden;filter:brightness(.5)", "1", 1),
+        ] {
+            let mut document = document(&format!(
+                "<!doctype html><html><head><style>html,body{{margin:0;background:transparent}}#parent{{position:relative;visibility:{visibility};width:60px;height:50px}}#subject{{visibility:visible;position:absolute;z-index:{z_index};left:8px;top:8px;width:20px;height:20px;background:red;filter:invert(1)}}</style></head><body><div id=\"parent\"><div id=\"subject\"></div></div></body></html>"
+            ));
+            let retained = retained(&document, 1);
+            let plans = collect_effect_plans(&retained);
+            let prepared = prepare_scene(&mut document, SceneRevision(1), viewport).unwrap();
+            let recorded = prepared
+                .recording
+                .commands
+                .iter()
+                .filter(|command| command_has_foreground_filter(command))
+                .count();
+            assert_eq!(recorded, expected, "{visibility};z-index:{z_index}");
+            assert_eq!(plans.len(), recorded, "{visibility};z-index:{z_index}");
+            assert!(retained.nodes.iter().flat_map(|node| &node.effects).all(
+                |effect| !matches!(effect, SceneEffect::ForegroundFilter { nesting_depth, .. } if *nesting_depth != 1)
+            ));
+            let (_, statistics) = execute_cpu_effects(
+                &prepared.recording,
+                &plans,
+                200,
+                120,
+                1.0,
+                &mut CpuEffectScratch::default(),
+            )
+            .unwrap();
+            assert_eq!(statistics.layer_creations, expected as u64);
+        }
+    }
+
+    #[test]
+    fn effect_plan_preorder_matches_negative_ordinary_and_positive_hoisted_layers() {
+        use crate::render::cpu::prepare_scene;
+        use crate::render::cpu_effects::{CpuEffectExecution, collect_effect_plans};
+        use anyrender::recording::RenderCommand;
+        let mut document = document(
+            "<!doctype html><html><head><style>html,body{margin:0;background:transparent}#stack{position:relative;z-index:0;margin:8px;width:80px;height:20px}.subject{position:absolute;top:0;width:10px;height:10px;background:red}#negative{z-index:-1;left:4px;filter:brightness(.25)}#ordinary{left:24px;filter:brightness(.5)}#positive{z-index:1;left:44px;filter:brightness(.75)}</style></head><body><div id=\"stack\"><div class=\"subject\" id=\"positive\"></div><div class=\"subject\" id=\"negative\"></div><div class=\"subject\" id=\"ordinary\"></div></div></body></html>",
+        );
+        let retained = retained(&document, 1);
+        let plans = collect_effect_plans(&retained);
+        let prepared = prepare_scene(
+            &mut document,
+            SceneRevision(1),
+            ViewportSpec {
+                logical_width: 200,
+                logical_height: 120,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let recorded_x: Vec<_> = prepared
+            .recording
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                RenderCommand::PushLayer(layer) if layer.filter.is_some() => {
+                    Some(layer.transform.as_coeffs()[4])
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(recorded_x, [12.0, 32.0, 52.0]);
+        assert_eq!(plans.len(), recorded_x.len());
+        for ((plan, recorded_x), expected_brightness) in
+            plans.iter().zip(recorded_x).zip([0.25, 0.5, 0.75])
+        {
+            assert_eq!(
+                f64::from(plan.source_bounds.as_ref().unwrap().x + 1.0),
+                recorded_x
+            );
+            let CpuEffectExecution::Ready(list) = &plan.execution else {
+                panic!("all three layers have executable color filters");
+            };
+            assert!(
+                matches!(&list.functions[0], ForegroundEffect::Color(effect) if effect.value.get() == expected_brightness)
+            );
+        }
+    }
+
+    #[test]
+    fn hoisted_filter_source_bypasses_intermediate_dom_overflow_without_reparenting_dom() {
+        use crate::render::cpu::prepare_scene;
+        use crate::render::cpu_effects::{
+            CpuEffectScratch, collect_effect_plans, execute_cpu_effects,
+        };
+        use anyrender::{PaintScene, render_to_buffer};
+        use anyrender_vello_cpu::VelloCpuImageRenderer;
+        let viewport = ViewportSpec {
+            logical_width: 200,
+            logical_height: 120,
+            ..Default::default()
+        };
+        let mut document = document(
+            "<!doctype html><html><head><style>html,body{margin:0;background:transparent}#outer{position:absolute;z-index:0;left:8px;top:8px;width:4px;height:4px;filter:brightness(.5)}#clip{position:relative;width:4px;height:4px;overflow:hidden}#subject{position:absolute;left:20px;top:0;width:8px;height:8px;z-index:1;background:red;filter:invert(1)}</style></head><body><div id=\"outer\"><div id=\"clip\"><div id=\"subject\"></div></div></div></body></html>",
+        );
+        let retained = retained(&document, 1);
+        let geometry =
+            collect_recorded_paint_geometry(&document, &safe_rect(0.0, 0.0, 200.0, 120.0)).unwrap();
+        let outer_slot = document.query_selector("#outer").unwrap().unwrap();
+        let clip = node_by_selector(&document, &retained, "#clip");
+        let subject = node_by_selector(&document, &retained, "#subject");
+        assert_eq!(subject.parent, Some(clip.id), "DOM ancestry is unchanged");
+        assert_eq!(
+            geometry[&subject.id.dom.unwrap().slot].paint_parent,
+            Some(outer_slot),
+            "SourceGraphic follows actual paint containment"
+        );
+        let outer = node_by_selector(&document, &retained, "#outer");
+        let source = outer
+            .effects
+            .iter()
+            .find_map(|effect| match effect {
+                SceneEffect::ForegroundFilter {
+                    source_graphic_bounds,
+                    ..
+                } => Some(source_graphic_bounds),
+                _ => None,
+            })
+            .unwrap();
+        assert!(source.x + source.width >= 36.0);
+        let prepared = prepare_scene(&mut document, SceneRevision(1), viewport).unwrap();
+        let (output, statistics) = execute_cpu_effects(
+            &prepared.recording,
+            &collect_effect_plans(&retained),
+            200,
+            120,
+            1.0,
+            &mut CpuEffectScratch::default(),
+        )
+        .unwrap();
+        assert_eq!(statistics.layer_creations, 2);
+        let pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
+            |target| target.append_scene(output, Affine::IDENTITY),
+            200,
+            120,
+        );
+        let offset = (10 * 200 + 32) * 4;
+        assert_eq!(&pixels[offset..offset + 4], &[0, 128, 128, 255]);
+    }
+
+    #[test]
+    fn positive_submillipercent_opacity_preserves_recorded_filter_plan_parity() {
+        use crate::render::cpu::prepare_scene;
+        use crate::render::cpu_effects::{
+            CpuEffectScratch, collect_effect_plans, command_has_foreground_filter,
+            execute_cpu_effects,
+        };
+        let viewport = ViewportSpec {
+            logical_width: 200,
+            logical_height: 120,
+            ..Default::default()
+        };
+        for (ancestor_style, subject_style, expected) in [
+            ("", "opacity:.0001", 1),
+            ("opacity:.0001", "", 1),
+            ("opacity:.0001;filter:brightness(.5)", "", 2),
+            ("opacity:0", "", 0),
+        ] {
+            let mut document = document(&format!(
+                "<!doctype html><html><head><style>html,body{{margin:0;background:transparent}}#ancestor{{width:30px;height:30px;{ancestor_style}}}#subject{{width:20px;height:20px;background:red;filter:brightness(.5);{subject_style}}}</style></head><body><div id=\"ancestor\"><div id=\"subject\"></div></div></body></html>"
+            ));
+            let retained = retained(&document, 1);
+            let plans = collect_effect_plans(&retained);
+            let prepared = prepare_scene(&mut document, SceneRevision(1), viewport).unwrap();
+            let recorded = prepared
+                .recording
+                .commands
+                .iter()
+                .filter(|command| command_has_foreground_filter(command))
+                .count();
+            assert_eq!(recorded, expected, "{ancestor_style};{subject_style}");
+            assert_eq!(plans.len(), recorded, "{ancestor_style};{subject_style}");
+            let (_, statistics) = execute_cpu_effects(
+                &prepared.recording,
+                &plans,
+                200,
+                120,
+                1.0,
+                &mut CpuEffectScratch::default(),
+            )
+            .unwrap();
+            assert_eq!(statistics.layer_creations, expected as u64);
+        }
     }
 
     #[test]

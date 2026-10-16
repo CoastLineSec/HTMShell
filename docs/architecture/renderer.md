@@ -52,6 +52,26 @@ transparent exported pixels have zero RGB.
 
 CPU foreground filters isolate the complete element SourceGraphic in a bounded image. The reference compositor applies normalized brightness, contrast, grayscale, hue rotation, invert, opacity, saturation, sepia, blur, and drop-shadow stages from left to right in encoded sRGB. Color runs use safe straight-RGBA matrix processing, while blur convolves canonical premultiplied RGBA with transparent-black edge samples. Direct separable Gaussian convolution handles sigma below 2 physical pixels; a deterministic three-box approximation handles larger sigma. Drop shadow extracts the current stage alpha into a bounded scalar mask, reuses the blur primitives, colors and offsets the mask, and composites the source above it. Scratch and output images share the existing per-surface effect budget. Backdrop filters remain outside this execution path.
 
+Complete filter input/output dependencies are separate from final visible and
+damage bounds. Viewport and ancestor clips do not trim spatial filter inputs.
+Internal content clips remain in the recorded SourceGraphic, and external
+clips remain around its completed output. Filtering occurs before the complete
+element/ancestor transform chain. A nested filter retains off-target samples
+when an enclosing filter needs them, including during tile replay. A wholly
+noncontributing filtered subtree consumes its ordered plan entries without
+allocating effect images.
+
+The source-attributed local `blitz-paint` patch adds an opt-in complete-recording
+mode that bypasses geometric early culling, not authored clip commands.
+Ordinary painter calls retain their default culling policy. HTMShell selects
+complete recording only when the resolved document contains foreground filters;
+the same bounded recording feeds CPU and Vello. Complete recordings admit at
+most 1,024 clip/effect layer pushes, including subdocuments. Preparation rejects
+a larger recording before accepting the new retained scene or rendering with
+silently omitted clips at the pinned painter's layer cap. This is a render
+preparation limit, not a manifest validation rule. See the patch's
+[provenance](../../third-party/blitz-paint/PATCHES.md).
+
 The optional `gpu-renderer` build feature provides an experimental Vello
 backend. It supports offscreen rendering and deterministic readback for tests,
 and it can present directly to an existing Wayland layer-shell surface. The

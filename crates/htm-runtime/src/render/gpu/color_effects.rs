@@ -3,7 +3,8 @@ use super::shadow_effects::{SHADOW_PARAMETER_BYTES, ShadowEffectPipelines, creat
 use super::{BackendError, BackendErrorKind, GPU_WAIT_TIMEOUT, GpuPreparedScene, GpuStatistics};
 use crate::render::cpu_blur::derive_blur_parameters;
 use crate::render::cpu_effects::{
-    CpuEffectExecution, CpuEffectPlan, RecordedNode, command_has_foreground_filter,
+    CpuEffectExecution, CpuEffectPlan, EffectReplayMode, RecordedNode,
+    command_has_foreground_filter, discard_effect_group, effect_replay_mode,
     filter_space_transforms, flatten_nodes, include_outset_box_shadows, parse_commands,
     physical_bounds, remove_identity_filter,
 };
@@ -506,6 +507,7 @@ pub(super) fn render_prepared_scene(
         root_transform,
         target_width,
         target_height,
+        EffectReplayMode::Target,
         device,
         queue,
         renderer,
@@ -588,6 +590,7 @@ fn transform_nodes(
     root_transform: Affine,
     target_width: u32,
     target_height: u32,
+    inherited_mode: EffectReplayMode,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     renderer: &mut vello::Renderer,
@@ -619,6 +622,13 @@ fn transform_nodes(
         } else {
             None
         };
+        let replay_mode = effect_replay_mode(
+            own_plan.as_ref().map(|(_, plan)| plan),
+            inherited_mode,
+            target_width,
+            target_height,
+            root_transform,
+        )?;
 
         transform_nodes(
             children,
@@ -627,6 +637,7 @@ fn transform_nodes(
             root_transform,
             target_width,
             target_height,
+            replay_mode,
             device,
             queue,
             renderer,
@@ -640,12 +651,27 @@ fn transform_nodes(
             statistics,
         )?;
 
+        if replay_mode == EffectReplayMode::Discard {
+            discard_effect_group(push, children);
+            continue;
+        }
+
         let Some((current_plan_index, plan)) = own_plan else {
             continue;
         };
         match plan.execution {
             CpuEffectExecution::Identity => {
-                remove_identity_filter(push, target_width, target_height);
+                remove_identity_filter(
+                    push,
+                    plan.filtered_bounds.as_ref().ok_or_else(|| {
+                        effect_error(
+                            BackendErrorKind::ResourcePreparation,
+                            "identity GPU effect plan has no filtered bounds",
+                            true,
+                        )
+                    })?,
+                    root_transform,
+                )?;
                 statistics.gpu_color_filter_identity_suppressions = statistics
                     .gpu_color_filter_identity_suppressions
                     .saturating_add(1);
@@ -662,7 +688,7 @@ fn transform_nodes(
             }
             CpuEffectExecution::Ready(list) => {
                 let (to_filter_space, from_filter_space) =
-                    filter_space_transforms(push, plan.element_transform)?;
+                    filter_space_transforms(push, physical_scale)?;
                 let filtered_bounds = plan.filtered_bounds.as_ref().ok_or_else(|| {
                     effect_error(
                         BackendErrorKind::ResourcePreparation,
@@ -670,18 +696,10 @@ fn transform_nodes(
                         true,
                     )
                 })?;
-                let Some(bounds) = physical_bounds(
-                    filtered_bounds,
-                    target_width,
-                    target_height,
-                    root_transform,
-                    to_filter_space,
-                )?
+                let Some(bounds) =
+                    physical_bounds(filtered_bounds, root_transform, to_filter_space)?
                 else {
-                    // Retained bounds already include every spatial stage. If
-                    // they do not intersect this replay target, the filtered
-                    // subtree cannot contribute to its authoritative pixels.
-                    remove_identity_filter(push, target_width, target_height);
+                    discard_effect_group(push, children);
                     continue;
                 };
                 let has_blur = list

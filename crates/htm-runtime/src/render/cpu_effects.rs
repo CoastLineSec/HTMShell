@@ -16,7 +16,6 @@ pub(super) struct CpuEffectPlan {
     pub(super) execution: CpuEffectExecution,
     pub(super) source_bounds: Option<LogicalRect>,
     pub(super) filtered_bounds: Option<LogicalRect>,
-    pub(super) element_transform: Option<Affine>,
 }
 
 #[derive(Clone)]
@@ -24,6 +23,13 @@ pub(super) enum CpuEffectExecution {
     Ready(ForegroundEffectList),
     Identity,
     Deferred,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EffectReplayMode {
+    Target,
+    SourceGraphic,
+    Discard,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -83,10 +89,6 @@ pub(super) fn collect_effect_plans(scene: &RetainedScene) -> Vec<CpuEffectPlan> 
         .nodes
         .iter()
         .filter_map(|node| {
-            let element_transform = node.effects.iter().find_map(|effect| match effect {
-                SceneEffect::Transform { coefficients } => Some(Affine::new(*coefficients)),
-                _ => None,
-            });
             node.effects.iter().find_map(|effect| match effect {
                 SceneEffect::ForegroundFilter {
                     list,
@@ -94,9 +96,6 @@ pub(super) fn collect_effect_plans(scene: &RetainedScene) -> Vec<CpuEffectPlan> 
                     filtered_bounds,
                     ..
                 } => {
-                    if filtered_bounds.width <= 0.0 || filtered_bounds.height <= 0.0 {
-                        return None;
-                    }
                     let execution = if list.is_visual_identity() {
                         CpuEffectExecution::Identity
                     } else if list.functions.iter().all(|effect| {
@@ -117,7 +116,6 @@ pub(super) fn collect_effect_plans(scene: &RetainedScene) -> Vec<CpuEffectPlan> 
                             execution,
                             source_bounds: Some(source_graphic_bounds.clone()),
                             filtered_bounds: Some(filtered_bounds.clone()),
-                            element_transform,
                         },
                     ))
                 }
@@ -127,7 +125,6 @@ pub(super) fn collect_effect_plans(scene: &RetainedScene) -> Vec<CpuEffectPlan> 
                         execution: CpuEffectExecution::Deferred,
                         source_bounds: None,
                         filtered_bounds: None,
-                        element_transform,
                     },
                 )),
                 _ => None,
@@ -161,6 +158,7 @@ pub(super) fn execute_cpu_effects(
         target_width,
         target_height,
         scale,
+        EffectReplayMode::Target,
         scratch,
         &mut allocated_bytes,
         &mut statistics,
@@ -310,6 +308,7 @@ fn transform_nodes(
     target_width: u32,
     target_height: u32,
     scale: f64,
+    inherited_mode: EffectReplayMode,
     scratch: &mut CpuEffectScratch,
     allocated_bytes: &mut usize,
     statistics: &mut CpuEffectStatistics,
@@ -332,6 +331,13 @@ fn transform_nodes(
         } else {
             None
         };
+        let replay_mode = effect_replay_mode(
+            own_plan.as_ref(),
+            inherited_mode,
+            target_width,
+            target_height,
+            Affine::scale(scale),
+        )?;
 
         transform_nodes(
             children,
@@ -340,25 +346,40 @@ fn transform_nodes(
             target_width,
             target_height,
             scale,
+            replay_mode,
             scratch,
             allocated_bytes,
             statistics,
         )?;
+
+        if replay_mode == EffectReplayMode::Discard {
+            discard_effect_group(push, children);
+            continue;
+        }
 
         let Some(plan) = own_plan else {
             continue;
         };
         match plan.execution {
             CpuEffectExecution::Identity => {
-                remove_identity_filter(push, target_width, target_height);
+                remove_identity_filter(
+                    push,
+                    plan.filtered_bounds.as_ref().ok_or_else(|| {
+                        effect_error(
+                            BackendErrorKind::ResourcePreparation,
+                            "identity CPU effect plan has no filtered bounds",
+                            false,
+                        )
+                    })?,
+                    Affine::scale(scale),
+                )?;
                 statistics.identity_fast_paths = statistics.identity_fast_paths.saturating_add(1);
             }
             CpuEffectExecution::Deferred => {
                 statistics.deferred_layers = statistics.deferred_layers.saturating_add(1);
             }
             CpuEffectExecution::Ready(list) => {
-                let (to_filter_space, from_filter_space) =
-                    filter_space_transforms(push, plan.element_transform)?;
+                let (to_filter_space, from_filter_space) = filter_space_transforms(push, scale)?;
                 let source_bounds = plan.source_bounds.as_ref().ok_or_else(|| {
                     effect_error(
                         BackendErrorKind::ResourcePreparation,
@@ -367,6 +388,7 @@ fn transform_nodes(
                     )
                 })?;
                 if source_bounds.width <= 0.0 || source_bounds.height <= 0.0 {
+                    discard_effect_group(push, children);
                     continue;
                 }
                 let bounds = physical_bounds(
@@ -377,12 +399,11 @@ fn transform_nodes(
                             false,
                         )
                     })?,
-                    target_width,
-                    target_height,
                     Affine::scale(scale),
                     to_filter_space,
                 )?;
                 let Some(bounds) = bounds else {
+                    discard_effect_group(push, children);
                     continue;
                 };
                 let width = bounds.width;
@@ -700,11 +721,15 @@ fn quantize(value: f32) -> u8 {
 
 pub(super) fn filter_space_transforms(
     command: &RenderCommand,
-    element_transform: Option<Affine>,
+    physical_scale: f64,
 ) -> Result<(Affine, Affine), BackendError> {
-    let Some(element_transform) = element_transform else {
-        return Ok((Affine::IDENTITY, Affine::IDENTITY));
-    };
+    if !physical_scale.is_finite() || physical_scale <= 0.0 {
+        return Err(effect_error(
+            BackendErrorKind::InvalidPlan,
+            "foreground filter physical scale is invalid",
+            false,
+        ));
+    }
     let RenderCommand::PushLayer(layer) = command else {
         return Err(effect_error(
             BackendErrorKind::CommandEncoding,
@@ -712,13 +737,32 @@ pub(super) fn filter_space_transforms(
             false,
         ));
     };
-    if element_transform.determinant().abs() <= f64::EPSILON
-        || layer.transform.determinant().abs() <= f64::EPSILON
+    let [a, b, c, d, x, y] = layer.transform.as_coeffs();
+    if [a, b, c, d, x, y]
+        .into_iter()
+        .any(|coefficient| !coefficient.is_finite())
     {
+        return Err(effect_error(
+            BackendErrorKind::InvalidPlan,
+            "foreground filter transform is nonfinite",
+            false,
+        ));
+    }
+    if [a, b, c, d] == [physical_scale, 0.0, 0.0, physical_scale] {
+        // Preserve the existing device-pixel capture phase exactly when no
+        // CSS linear transform needs undoing, including fractional layout.
         return Ok((Affine::IDENTITY, Affine::IDENTITY));
     }
-    let base_transform = layer.transform * element_transform.inverse();
-    let to_filter_space = base_transform * layer.transform.inverse();
+    if layer.transform.determinant().abs() <= f64::EPSILON {
+        return Ok((Affine::IDENTITY, Affine::IDENTITY));
+    }
+    // The recording includes the element's complete ancestor transform chain
+    // and replay translation. Undo its CSS linear transform at physical scale,
+    // retaining the translation anchor so ordinary pointwise layers do not
+    // rerasterize on a different pixel grid. Integer tile offsets move this
+    // basis and its capture bounds together without changing sample phase.
+    let basis = Affine::new([physical_scale, 0.0, 0.0, physical_scale, x, y]);
+    let to_filter_space = basis * layer.transform.inverse();
     let from_filter_space = to_filter_space.inverse();
     if to_filter_space
         .as_coeffs()
@@ -735,13 +779,10 @@ pub(super) fn filter_space_transforms(
     Ok((to_filter_space, from_filter_space))
 }
 
-pub(super) fn physical_bounds(
+fn presented_effect_rect(
     bounds: &LogicalRect,
-    target_width: u32,
-    target_height: u32,
     root_transform: Affine,
-    to_filter_space: Affine,
-) -> Result<Option<PhysicalEffectBounds>, BackendError> {
+) -> Result<Rect, BackendError> {
     let values = [
         f64::from(bounds.x),
         f64::from(bounds.y),
@@ -751,6 +792,8 @@ pub(super) fn physical_bounds(
     .into_iter()
     .chain(root_transform.as_coeffs());
     if values.into_iter().any(|value| !value.is_finite())
+        || bounds.width < 0.0
+        || bounds.height < 0.0
         || root_transform.determinant().abs() <= f64::EPSILON
     {
         return Err(effect_error(
@@ -767,13 +810,73 @@ pub(super) fn physical_bounds(
         x0 + f64::from(bounds.width),
         y0 + f64::from(bounds.height),
     ));
+    if [presented.x0, presented.y0, presented.x1, presented.y1]
+        .into_iter()
+        .any(|coordinate| !coordinate.is_finite())
+    {
+        return Err(effect_error(
+            BackendErrorKind::InvalidPlan,
+            "foreground effect presentation bounds are nonfinite",
+            false,
+        ));
+    }
+    Ok(presented)
+}
+
+pub(super) fn effect_replay_mode(
+    plan: Option<&CpuEffectPlan>,
+    inherited: EffectReplayMode,
+    target_width: u32,
+    target_height: u32,
+    root_transform: Affine,
+) -> Result<EffectReplayMode, BackendError> {
+    if inherited == EffectReplayMode::Discard {
+        return Ok(EffectReplayMode::Discard);
+    }
+    let Some(plan) = plan else {
+        return Ok(inherited);
+    };
+    let Some(bounds) = plan.filtered_bounds.as_ref() else {
+        // A rejected declaration has no reliable bounds. Keep the existing
+        // explicit fallback boundary unless an ancestor already discarded it.
+        return Ok(EffectReplayMode::SourceGraphic);
+    };
+    let presented = presented_effect_rect(bounds, root_transform)?;
+    if presented.width() <= 0.0 || presented.height() <= 0.0 {
+        return Ok(EffectReplayMode::Discard);
+    }
+    if inherited == EffectReplayMode::SourceGraphic {
+        // The enclosing filter may bring off-target pixels into its result.
+        return Ok(EffectReplayMode::SourceGraphic);
+    }
     let visible = presented.intersect(Rect::new(
         0.0,
         0.0,
         f64::from(target_width),
         f64::from(target_height),
     ));
-    if visible.width() <= 0.0 || visible.height() <= 0.0 {
+    Ok(if visible.width() > 0.0 && visible.height() > 0.0 {
+        EffectReplayMode::SourceGraphic
+    } else {
+        EffectReplayMode::Discard
+    })
+}
+
+pub(super) fn discard_effect_group(push: &mut RenderCommand, children: &mut Vec<RecordedNode>) {
+    children.clear();
+    *push = RenderCommand::PushClipLayer(ClipCommand {
+        transform: Affine::IDENTITY,
+        clip: Rect::ZERO.to_path(0.1),
+    });
+}
+
+pub(super) fn physical_bounds(
+    bounds: &LogicalRect,
+    root_transform: Affine,
+    to_filter_space: Affine,
+) -> Result<Option<PhysicalEffectBounds>, BackendError> {
+    let presented = presented_effect_rect(bounds, root_transform)?;
+    if presented.width() <= 0.0 || presented.height() <= 0.0 {
         return Ok(None);
     }
     // The final target clips the filtered result. The effect layer itself must retain
@@ -874,17 +977,26 @@ fn checked_surface_bytes(current: usize, additional: usize) -> Result<usize, Bac
     Ok(total)
 }
 
-pub(super) fn remove_identity_filter(push: &mut RenderCommand, width: u32, height: u32) {
+pub(super) fn remove_identity_filter(
+    push: &mut RenderCommand,
+    bounds: &LogicalRect,
+    root_transform: Affine,
+) -> Result<(), BackendError> {
+    let clip = presented_effect_rect(bounds, root_transform)?.to_path(0.1);
     let RenderCommand::PushLayer(layer) = push else {
-        return;
+        return Ok(());
     };
     layer.filter = None;
     if layer.alpha == 1.0 && layer.backdrop_filter.is_none() {
         *push = RenderCommand::PushClipLayer(ClipCommand {
             transform: Affine::IDENTITY,
-            clip: Rect::new(0.0, 0.0, f64::from(width), f64::from(height)).to_path(0.1),
+            clip,
         });
+    } else {
+        layer.transform = Affine::IDENTITY;
+        layer.clip = clip;
     }
+    Ok(())
 }
 
 pub(super) fn command_has_foreground_filter(command: &RenderCommand) -> bool {
@@ -904,8 +1016,12 @@ fn effect_error(kind: BackendErrorKind, message: &'static str, recoverable: bool
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{CanonicalF32, ColorEffect, ColorEffectKind, ForegroundEffectId};
+    use crate::render::{
+        CanonicalF32, ColorEffect, ColorEffectKind, DropShadowEffect, EffectColor,
+        ForegroundEffectId,
+    };
     use crate::{ExperimentalDocumentIdentity, ExperimentalNodeIdentity};
+    use std::sync::Arc;
 
     fn list(effects: &[(ColorEffectKind, f32)]) -> ForegroundEffectList {
         ForegroundEffectList::from_functions(
@@ -1056,5 +1172,376 @@ mod tests {
         );
         assert!(checked_surface_bytes(MAX_EFFECT_SURFACE_BYTES, 4).is_err());
         assert!(checked_surface_bytes(usize::MAX, 1).is_err());
+    }
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> LogicalRect {
+        LogicalRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn plan(execution: CpuEffectExecution, bounds: LogicalRect) -> CpuEffectPlan {
+        CpuEffectPlan {
+            execution,
+            source_bounds: Some(bounds.clone()),
+            filtered_bounds: Some(bounds),
+        }
+    }
+
+    fn push_test_filter(scene: &mut Scene, bounds: Rect) {
+        scene.push_layer(
+            peniko::Mix::Normal,
+            1.0,
+            Affine::IDENTITY,
+            &bounds,
+            Some(Arc::new(anyrender::Filter::empty())),
+            None,
+        );
+    }
+
+    #[test]
+    fn replay_target_culling_keeps_nested_source_and_tile_coordinates_complete() {
+        let offscreen = plan(
+            CpuEffectExecution::Ready(list(&[(ColorEffectKind::Opacity, 0.5)])),
+            rect(50.0, 34.0, 2.0, 2.0),
+        );
+        let tile_transform = Affine::translate((-64.0, -32.0));
+        assert_eq!(
+            effect_replay_mode(
+                Some(&offscreen),
+                EffectReplayMode::Target,
+                16,
+                16,
+                tile_transform,
+            )
+            .unwrap(),
+            EffectReplayMode::Discard
+        );
+        assert_eq!(
+            effect_replay_mode(
+                Some(&offscreen),
+                EffectReplayMode::SourceGraphic,
+                16,
+                16,
+                tile_transform,
+            )
+            .unwrap(),
+            EffectReplayMode::SourceGraphic
+        );
+        let physical = physical_bounds(
+            offscreen.filtered_bounds.as_ref().unwrap(),
+            tile_transform,
+            Affine::IDENTITY,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!((physical.x0, physical.y0, physical.width), (-14.0, 2.0, 2));
+
+        let mut recording = Scene::new();
+        push_test_filter(&mut recording, Rect::new(50.0, 34.0, 52.0, 36.0));
+        remove_identity_filter(
+            &mut recording.commands[0],
+            offscreen.filtered_bounds.as_ref().unwrap(),
+            tile_transform,
+        )
+        .unwrap();
+        let RenderCommand::PushClipLayer(clip) = &recording.commands[0] else {
+            panic!("identity filter becomes a complete source clip");
+        };
+        assert_eq!(clip.transform, Affine::IDENTITY);
+        assert_eq!(clip.clip.bounding_box(), Rect::new(-14.0, 2.0, -12.0, 4.0));
+    }
+
+    #[test]
+    fn filter_space_undoes_complete_ancestor_transform_and_tile_offset() {
+        let physical_scale = 1.5;
+        let replay = Affine::translate((-64.0, -32.0)) * Affine::scale(physical_scale);
+        let ancestors = Affine::translate((10.0, 20.0))
+            * Affine::rotate(0.4)
+            * Affine::scale_non_uniform(2.0, 3.0);
+        let element = Affine::translate((3.0, 4.0)) * Affine::rotate(-0.2);
+        let total = replay * ancestors * element;
+        let mut recording = Scene::new();
+        recording.push_layer(
+            peniko::Mix::Normal,
+            1.0,
+            total,
+            &Rect::new(0.0, 0.0, 2.0, 2.0),
+            Some(Arc::new(anyrender::Filter::empty())),
+            None,
+        );
+        let (to_filter, from_filter) =
+            filter_space_transforms(&recording.commands[0], physical_scale).unwrap();
+        let coefficients = total.as_coeffs();
+        let expected = Affine::new([
+            physical_scale,
+            0.0,
+            0.0,
+            physical_scale,
+            coefficients[4],
+            coefficients[5],
+        ]);
+        for (actual, expected) in (to_filter * total)
+            .as_coeffs()
+            .into_iter()
+            .zip(expected.as_coeffs())
+        {
+            assert!((actual - expected).abs() < 1e-10);
+        }
+        for (actual, expected) in (from_filter * to_filter)
+            .as_coeffs()
+            .into_iter()
+            .zip(Affine::IDENTITY.as_coeffs())
+        {
+            assert!((actual - expected).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn filter_space_preserves_fractional_layout_phase_without_css_linear_transform() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for (x, y) in [(10.375, 17.625), (-53.125, -14.375)] {
+                let mut recording = Scene::new();
+                recording.push_layer(
+                    peniko::Mix::Normal,
+                    1.0,
+                    Affine::new([scale, 0.0, 0.0, scale, x, y]),
+                    &Rect::new(0.0, 0.0, 2.0, 2.0),
+                    Some(Arc::new(anyrender::Filter::empty())),
+                    None,
+                );
+                assert_eq!(
+                    filter_space_transforms(&recording.commands[0], scale).unwrap(),
+                    (Affine::IDENTITY, Affine::IDENTITY)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn transformed_filter_capture_phase_is_identical_in_integer_offset_tiles() {
+        for scale in [1.0, 1.25, 1.5] {
+            let replay = Affine::scale(scale);
+            let transform = replay
+                * Affine::translate((10.375, 17.625))
+                * Affine::rotate(0.4)
+                * Affine::scale_non_uniform(2.0, 3.0);
+            let make_command = |transform| {
+                let mut recording = Scene::new();
+                recording.push_layer(
+                    peniko::Mix::Normal,
+                    1.0,
+                    transform,
+                    &Rect::new(0.0, 0.0, 2.0, 2.0),
+                    Some(Arc::new(anyrender::Filter::empty())),
+                    None,
+                );
+                recording.commands.remove(0)
+            };
+            let (to_full, _) = filter_space_transforms(&make_command(transform), scale).unwrap();
+            let world_bounds = rect(15.25, 12.5, 40.125, 25.75);
+            let full = physical_bounds(&world_bounds, replay, to_full)
+                .unwrap()
+                .unwrap();
+            let offset = Affine::translate((-64.0, -32.0));
+            let (to_tile, _) =
+                filter_space_transforms(&make_command(offset * transform), scale).unwrap();
+            let tile = physical_bounds(&world_bounds, offset * replay, to_tile)
+                .unwrap()
+                .unwrap();
+            assert_eq!((tile.width, tile.height), (full.width, full.height));
+            assert_eq!((tile.x0, tile.y0), (full.x0 - 64.0, full.y0 - 32.0));
+            let full_capture = Affine::translate((-full.x0, -full.y0)) * to_full;
+            let tile_capture = Affine::translate((-tile.x0, -tile.y0)) * to_tile * offset;
+            for (full, tile) in full_capture
+                .as_coeffs()
+                .into_iter()
+                .zip(tile_capture.as_coeffs())
+            {
+                assert!((full - tile).abs() < 1e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn retained_empty_filter_preserves_its_preorder_plan_entry() {
+        use crate::render::{
+            ForegroundEffectCoverage, ForegroundEffectLayerMetadata, SceneBounds, SceneNode,
+            SceneNodeId, SceneNodeKind, SceneRevision, SceneSubpart,
+        };
+        let filter = list(&[(ColorEffectKind::Invert, 1.0)]);
+        let bounds = rect(20.0, 0.0, 0.0, 0.0);
+        let node = SceneNode {
+            id: SceneNodeId {
+                document: ExperimentalDocumentIdentity { serial: 1 },
+                dom: None,
+                subpart: SceneSubpart::Box,
+                ordinal: 0,
+            },
+            parent: None,
+            children: Vec::new(),
+            kind: SceneNodeKind::Box,
+            tree_order: 1,
+            paint_order: 1,
+            visible: true,
+            bounds: SceneBounds {
+                layout: bounds.clone(),
+                visual: bounds.clone(),
+                clip: bounds.clone(),
+                damage: bounds.clone(),
+            },
+            effects: vec![SceneEffect::ForegroundFilter {
+                coverage: ForegroundEffectCoverage::for_list(&filter),
+                future_layer: ForegroundEffectLayerMetadata::for_list(&filter),
+                list: filter,
+                source_graphic_bounds: bounds.clone(),
+                filtered_bounds: bounds,
+                nesting_depth: 1,
+            }],
+            resource: None,
+            paint_signature: 0,
+        };
+        let scene = RetainedScene {
+            document: node.id.document,
+            revision: SceneRevision(1),
+            viewport: Default::default(),
+            root: node.id,
+            nodes: vec![node],
+            resources: Vec::new(),
+            content_fingerprint: 0,
+        };
+        let plans = collect_effect_plans(&scene);
+        assert_eq!(plans.len(), 1);
+        assert_eq!(
+            effect_replay_mode(
+                plans.first(),
+                EffectReplayMode::Target,
+                16,
+                16,
+                Affine::IDENTITY,
+            )
+            .unwrap(),
+            EffectReplayMode::Discard
+        );
+    }
+
+    #[test]
+    fn discarded_effect_subtree_consumes_plans_without_allocating_or_executing() {
+        let mut recording = Scene::new();
+        push_test_filter(&mut recording, Rect::new(10_000.0, 0.0, 20_000.0, 10.0));
+        push_test_filter(&mut recording, Rect::new(10_000.0, 0.0, 20_000.0, 10.0));
+        recording.pop_layer();
+        recording.pop_layer();
+        push_test_filter(&mut recording, Rect::new(2.0, 2.0, 4.0, 4.0));
+        recording.fill(
+            peniko::Fill::NonZero,
+            Affine::IDENTITY,
+            peniko::Color::from_rgb8(255, 0, 0),
+            None,
+            &Rect::new(2.0, 2.0, 4.0, 4.0),
+        );
+        recording.pop_layer();
+        let mut plans = vec![
+            plan(
+                CpuEffectExecution::Ready(list(&[(ColorEffectKind::Brightness, 2.0)])),
+                rect(10_000.0, 0.0, 10_000.0, 10.0),
+            ),
+            plan(
+                CpuEffectExecution::Deferred,
+                rect(10_000.0, 0.0, 10_000.0, 10.0),
+            ),
+            plan(
+                CpuEffectExecution::Ready(list(&[(ColorEffectKind::Invert, 1.0)])),
+                rect(2.0, 2.0, 2.0, 2.0),
+            ),
+        ];
+        plans[1].filtered_bounds = None;
+        let (output, statistics) = execute_cpu_effects(
+            &recording,
+            &plans,
+            8,
+            8,
+            1.0,
+            &mut CpuEffectScratch::default(),
+        )
+        .unwrap();
+        assert_eq!(statistics.layer_creations, 1);
+        assert_eq!(statistics.deferred_layers, 0);
+        let pixels = anyrender::render_to_buffer::<VelloCpuImageRenderer, _>(
+            |target| target.append_scene(output, Affine::IDENTITY),
+            8,
+            8,
+        );
+        assert_eq!(
+            &pixels[(2 * 8 + 2) * 4..(2 * 8 + 3) * 4],
+            &[0, 255, 255, 255]
+        );
+    }
+
+    #[test]
+    fn ancestor_shadow_consumes_offscreen_filtered_and_identity_child_sources() {
+        let source = rect(-4.0, 0.0, 2.0, 2.0);
+        let shadow = ForegroundEffectList::from_functions(
+            list(&[]).id,
+            vec![ForegroundEffect::DropShadow(DropShadowEffect {
+                offset_x: CanonicalF32::new(8.0).unwrap(),
+                offset_y: CanonicalF32::new(0.0).unwrap(),
+                sigma: CanonicalF32::new(0.0).unwrap(),
+                color: EffectColor {
+                    red: CanonicalF32::new(0.0).unwrap(),
+                    green: CanonicalF32::new(0.0).unwrap(),
+                    blue: CanonicalF32::new(1.0).unwrap(),
+                    alpha: CanonicalF32::new(1.0).unwrap(),
+                },
+            })],
+        )
+        .unwrap();
+        for (child_execution, expected_alpha, expected_layers) in [
+            (
+                CpuEffectExecution::Ready(list(&[(ColorEffectKind::Opacity, 0.5)])),
+                128,
+                2,
+            ),
+            (CpuEffectExecution::Identity, 255, 1),
+        ] {
+            let mut recording = Scene::new();
+            push_test_filter(&mut recording, Rect::new(-4.0, 0.0, 6.0, 2.0));
+            push_test_filter(&mut recording, Rect::new(-4.0, 0.0, -2.0, 2.0));
+            recording.fill(
+                peniko::Fill::NonZero,
+                Affine::IDENTITY,
+                peniko::Color::from_rgb8(255, 0, 0),
+                None,
+                &Rect::new(-4.0, 0.0, -2.0, 2.0),
+            );
+            recording.pop_layer();
+            recording.pop_layer();
+            let mut parent = plan(CpuEffectExecution::Ready(shadow.clone()), source.clone());
+            parent.filtered_bounds = Some(shadow.propagated_bounds(&source).unwrap());
+            let plans = [parent, plan(child_execution, source.clone())];
+            let (output, statistics) = execute_cpu_effects(
+                &recording,
+                &plans,
+                12,
+                6,
+                1.0,
+                &mut CpuEffectScratch::default(),
+            )
+            .unwrap();
+            assert_eq!(statistics.layer_creations, expected_layers);
+            let pixels = anyrender::render_to_buffer::<VelloCpuImageRenderer, _>(
+                |target| target.append_scene(output, Affine::IDENTITY),
+                12,
+                6,
+            );
+            assert_eq!(
+                &pixels[4 * 4..5 * 4],
+                &[0, 0, expected_alpha, expected_alpha],
+                "the parent must receive the complete child SourceGraphic"
+            );
+        }
     }
 }

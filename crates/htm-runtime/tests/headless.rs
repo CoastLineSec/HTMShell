@@ -411,10 +411,16 @@ fn foreground_filter_reference_matches_the_tracked_cpu_golden() {
     let first = run_package_with_options(&root, options.clone()).expect("first filtered run");
     let second = run_package_with_options(&root, options).expect("second filtered run");
     assert_eq!(first.artifacts.len(), 1);
-    assert_eq!(first.artifacts[0].png, second.artifacts[0].png);
+    assert!(
+        first.artifacts[0].png == second.artifacts[0].png,
+        "two identical foreground-filter runs produced different PNG bytes"
+    );
     let expected =
         std::fs::read(root.join("output/initial.png")).expect("tracked filter CPU golden");
-    assert_eq!(first.artifacts[0].png.as_deref(), Some(expected.as_slice()));
+    assert!(
+        first.artifacts[0].png.as_deref() == Some(expected.as_slice()),
+        "foreground-filter PNG differs from the tracked CPU golden"
+    );
 }
 
 #[test]

@@ -45,6 +45,16 @@ Drop shadow follows rendered alpha rather than box geometry. Transparent image h
 
 The element's external clip, element opacity, and transform apply after its filter list. Consequently, blur may extend outside the SourceGraphic before the external clip is applied. `filter: opacity(50%)` is distinct from the `opacity` property and both apply when both are present.
 
+Content overflow clips constrain descendant pixels while SourceGraphic is
+built. They do not crop the completed blur of the element's own background or
+border. A clipping ancestor constrains the child's completed filtered result.
+Offscreen source pixels are retained when blur or drop shadow can bring them
+into view, including through a nested filter. The same image and surface
+budgets still apply to those complete inputs.
+Complete filter-bearing recordings also admit at most 1,024 clip/effect layer
+pushes across the document and subdocuments. A larger recording reports a
+preparation limit error instead of silently omitting clips or effects.
+
 CPU headless and CPU Wayland presentation use the same reference compositor. The optional experimental Vello path executes all ten functions with bounded native GPU effect layers. It uses the same encoded-sRGB matrices, function order, repeated stages, per-stage clamping, Gaussian parameters, three-box widths, shadow alpha semantics, and transparent-edge behavior as the CPU reference.
 
 Successful Vello foreground-effect frames do not use CPU frame rasterization, GPU readback, or shared-memory presentation. Identity-only lists skip unnecessary GPU effect work. The GPU pipeline converts straight RGBA to premultiplied RGBA before a spatial stage and converts back only when a later color stage or Vello composition requires it. Consecutive premultiplied spatial stages avoid redundant conversions.

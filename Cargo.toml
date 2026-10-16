@@ -52,3 +52,6 @@ strip = false
 libspa-sys = { path = "third-party/libspa-sys" }
 pipewire-sys = { path = "third-party/pipewire-sys" }
 vello_encoding = { path = "third-party/vello_encoding" }
+
+[patch."https://github.com/CoastLineSec/blitz"]
+blitz-paint = { path = "third-party/blitz-paint" }

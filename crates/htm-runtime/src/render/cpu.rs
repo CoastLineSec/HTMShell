@@ -14,7 +14,9 @@ use crate::{ComponentResourceUsage, ExperimentalDocumentIdentity, RuntimeError};
 use anyrender::{PaintScene, Scene, render_to_buffer};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_html::HtmlDocument;
+#[cfg(test)]
 use blitz_paint::paint_scene;
+use blitz_paint::{PaintOptions, paint_scene_with_options};
 use kurbo::Affine;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -581,7 +583,14 @@ pub(super) fn prepare_scene(
     viewport: ViewportSpec,
 ) -> Result<CpuPreparedScene, RuntimeError> {
     let mut recording = Scene::new();
-    paint_scene(
+    let complete_source_graphic = crate::identity::author_slots(document)
+        .into_iter()
+        .filter_map(|slot| document.get_node(slot))
+        .any(|node| {
+            node.primary_styles()
+                .is_some_and(|style| !style.get_effects().filter.0.is_empty())
+        });
+    paint_scene_with_options(
         &mut recording,
         document,
         1.0,
@@ -589,7 +598,37 @@ pub(super) fn prepare_scene(
         viewport.logical_height,
         0,
         0,
+        PaintOptions {
+            disable_culling: complete_source_graphic,
+        },
     );
+    if complete_source_graphic {
+        // The pinned painter admits 1,025 managed layers, then silently omits
+        // later clip/effect pushes. Complete recording reaches offscreen clips
+        // too, so reject before that boundary instead of accepting a recording
+        // with missing semantics. Count every push, including subdocuments and
+        // direct mask/widget pushes, conservatively against the same budget.
+        const MAX_COMPLETE_RECORDING_LAYERS: usize = 1_024;
+        let mut layers = 0usize;
+        for command in &recording.commands {
+            if matches!(
+                command,
+                anyrender::recording::RenderCommand::PushLayer(_)
+                    | anyrender::recording::RenderCommand::PushClipLayer(_)
+            ) {
+                layers = layers.checked_add(1).ok_or_else(|| {
+                    RuntimeError::LimitExceeded(
+                        "complete filter recording layer count overflow".into(),
+                    )
+                })?;
+                if layers > MAX_COMPLETE_RECORDING_LAYERS {
+                    return Err(RuntimeError::LimitExceeded(format!(
+                        "complete filter recording exceeds {MAX_COMPLETE_RECORDING_LAYERS} layers"
+                    )));
+                }
+            }
+        }
+    }
     Ok(CpuPreparedScene {
         revision,
         recording,
@@ -603,6 +642,9 @@ fn runtime_backend_error(error: BackendError) -> RuntimeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod filter_bounds_tests {
+        include!("cpu/filter_bounds_tests.rs");
+    }
     use crate::identity::IdentityRegistry;
     use blitz_dom::{DocumentConfig, StyleThreading};
     use blitz_html::HtmlProvider;

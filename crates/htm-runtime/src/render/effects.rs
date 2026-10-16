@@ -336,14 +336,6 @@ impl ForegroundEffectList {
             && self.functions == other.functions
     }
 
-    pub fn expands_geometry(&self) -> bool {
-        self.functions.iter().any(|effect| match effect {
-            ForegroundEffect::Color(_) => false,
-            ForegroundEffect::Blur(effect) => effect.sigma.get() > 0.0,
-            ForegroundEffect::DropShadow(effect) => effect.color.alpha.get() > 0.0,
-        })
-    }
-
     #[cfg(test)]
     pub fn structurally_compatible_with(&self, other: &Self) -> bool {
         self.functions.len() == other.functions.len()

@@ -7,6 +7,8 @@ mod shadow_effects;
 
 #[cfg(test)]
 mod atlas_regression;
+#[cfg(test)]
+mod filter_bounds_tests;
 
 pub use live::{
     LiveGpuBackendInfo, LiveGpuConfiguration, LiveGpuError, LiveGpuErrorKind, LiveGpuPresenter,

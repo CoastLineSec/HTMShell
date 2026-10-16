@@ -7681,8 +7681,18 @@ mod tests {
         assert!(fringe[0] <= fringe[3]);
         assert!(fringe[1] <= fringe[3]);
         assert!(fringe[2] <= fringe[3]);
+        // The card's overflow clips its descendant content while building
+        // SourceGraphic, not the completed blur of its own background/border.
+        // An ancestor's external clip is tested separately.
+        let outside: [u8; 4] = filtered.premultiplied_rgba[outside_offset..outside_offset + 4]
+            .try_into()
+            .unwrap();
+        assert!(outside[3] > 0);
+        assert!(outside[..3].iter().all(|channel| *channel <= outside[3]));
+        let beyond_support_x = (bounds.x - 8.0).floor() as usize;
+        let beyond_support_offset = (y * 640 + beyond_support_x) * 4;
         assert_eq!(
-            &filtered.premultiplied_rgba[outside_offset..outside_offset + 4],
+            &filtered.premultiplied_rgba[beyond_support_offset..beyond_support_offset + 4],
             &[0, 0, 0, 0]
         );
         assert!(
