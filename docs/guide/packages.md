@@ -1,6 +1,6 @@
 # Local packages
 
-HTMShell loads a shell from a local, read-only package graph. A graph contains one root `shell` package and zero or more `library` packages. The complete graph is validated before any root surface document is instantiated.
+HTMShell loads a shell from a local, read-only package graph. A graph contains one root `shell` package and zero or more `library` packages. The complete graph is validated before any live surface is instantiated.
 
 Package loading is offline. Manifests cannot select network locations, global package search roots, registries, environment expansions, or renderer backends.
 
@@ -126,7 +126,7 @@ Package versions are optional SemVer 2.0.0 metadata. HTMShell records a declared
 
 Unknown fields are rejected. Library manifests must omit `surfaces`.
 
-The optional ordered `components` array is accepted only by schema version 2. Each entry has a `name`, a package-relative `source`, an optional ordered `inputs` array, an optional ordered `slots` array with up to 32 unique default or named declarations, an optional ordered `styles` array with up to 16 component-owned stylesheet paths, and an optional ordered `resources` array with up to 32 named raster or simple SVG declarations. Inputs may use the six literal types, the required `resource-reference` type, or the required `state-reference` type. The manifest export, input, slot, stylesheet, and resource association tables are authoritative. Every exported name must match exactly one inert template declaration, and every declaration must be exported. Inputs, slot projections, contained stylesheet sources, selector ownership, image sources, assignments, forwarding, and consumers resolve before publication. See [components](components.md).
+The optional ordered `components` array is accepted only by schema version 2. Each entry has a `name`, a package-relative `source`, an optional ordered `inputs` array, an optional ordered `slots` array with up to 32 unique default or named declarations, an optional ordered `styles` array with up to 16 component-owned stylesheet paths, and an optional ordered `resources` array with up to 32 named raster or simple SVG declarations. Inputs may use the six literal types or the required `resource-reference`, `state-reference`, and `action-reference` types. The manifest export, input, slot, stylesheet, and resource association tables are authoritative. Every exported name must match exactly one inert template declaration, and every declaration must be exported. Inputs, slot projections, contained stylesheet sources, selector ownership, image sources, assignments, forwarding, and consumers resolve before publication. See [components](components.md).
 
 Component stylesheet paths are relative to the package that owns the export. They are bounded to 512 UTF-8 bytes and 1 MiB per regular non-symlink file. One package may declare at most 64 unique component stylesheet files. A shared path is read and parsed once per package snapshot candidate, while each definition retains its own ordered association. Invalid CSS, imports, URL assets, font sources, or unsupported scope selectors reject the complete candidate without fetching resources.
 
@@ -135,6 +135,16 @@ Component resource declarations contain exactly `name`, `type`, and `source`. Su
 A schema version 2 panel or overlay may declare up to 32 strict local resources with the same entry shape and loader. Its catalog is visible only when that surface root assigns `resource:name` to a declared component `resource-reference` input. A component may assign one of its own resources in the same way or forward a received value with `input:name`; the callee consumes it through `<img src="input:name">`. The source stays caller-owned and the image usage is callee-owned. No path or catalog authority crosses the input boundary, and no read, decode, or parse occurs after catalog construction. Root document-relative loading remains separate from strict catalogs and follows the [root SVG resource policy](#root-svg-resources). See [resource-reference inputs](../types/HTMShell.Component/ResourceReferenceInput.md).
 
 A schema version 2 panel or overlay may also declare up to 64 strict local state aliases in `stateReferences`. Each entry contains exactly `name`, `source`, and `valueType`. Sources use the finite eligible non-contextual state table, and the declared `valueType` must match the source projection. The surface root assigns an alias with `state:name`; a component forwards only a received value with `input:name`; exact existing consumers use `data-htm-bind="input.name"`. Aliases do not change existing root state bindings and create no live demand until a final consumer is instantiated after publication. See [state-reference inputs](../types/HTMShell.Component/StateReferenceInput.md).
+
+A surface may authorize up to 64 strict local action aliases in
+`actionReferences`. Entries have `name`, `source`, and `target` only where the
+finite action requires it. A root assigns `action:name`; components forward only
+received `input:name` values; a final component-owned `action-button` invokes
+`data-htm-action="input:name"`. No registry, command string, target selection,
+component-local action, or parameter language crosses this boundary. Source
+surface and exact target rules, forwarding, guards, and event bindings validate
+atomically before publication. Unused aliases create no invocation or demand.
+See [action-reference inputs](../types/HTMShell.Component/ActionReferenceInput.md).
 
 ## Root SVG resources
 
@@ -216,11 +226,14 @@ A manifestless headless directory containing `index.html` remains valid and uses
 | State-reference aliases per surface | 64 |
 | Concrete state-reference values per prepared root | 16,384 |
 | State consumer bindings per prepared root | 50,000 |
+| Action-reference aliases per surface | 64 |
+| Concrete action-reference values per prepared root | 16,384 |
+| Action event bindings per prepared root | 50,000 |
 | Slots per component | 32 |
 | Slot name | 64 bytes |
 | Image resources per surface | 32 |
 
-Manifest, package, component, input, slot, stylesheet, image resource, state authorization, and graph errors reject the candidate rather than truncating it. Component definitions, literal typed inputs, required static resource-reference inputs, required read-only state-reference inputs, caller-owned default or named slot projection, scoped component stylesheets, named static raster images, and simple self-contained SVG geometry are supported. Component-local IDs, dynamic state rebinding, action-reference inputs, repeat or contextual state integration, advanced or subresource-bearing SVG, CSS URL assets, fonts, optional reference inputs, and hot reload are not implemented.
+Manifest, package, component, input, slot, stylesheet, image resource, state or action authorization, and graph errors reject the candidate rather than truncating it. Component definitions, literal typed inputs, required static resource-reference inputs, required read-only state-reference inputs, required parameterless action-reference inputs, caller-owned default or named slot projection, scoped component stylesheets, named static raster images, and simple self-contained SVG geometry are supported. Component-local IDs, dynamic state rebinding, parameterized or component-local actions, repeat or contextual state integration, advanced or subresource-bearing SVG, CSS URL assets, fonts, optional reference inputs, and hot reload are not implemented.
 
 See the [package graph example](../../examples/package-graph/shell.json), the [`HTMShell.Package`](../types/HTMShell.Package/README.md) reference, and the [`HTMShell.Component`](../types/HTMShell.Component/README.md) reference.
 

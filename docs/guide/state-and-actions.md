@@ -1,6 +1,6 @@
 # State and actions
 
-HTMShell attaches typed behavior to ordinary HTML through 8 built-in declarations. Declarations outside repeats require a unique, nonempty HTML `id`.
+HTMShell attaches typed behavior to ordinary HTML through 8 built-in declarations. Root declarations outside repeats require a unique, nonempty HTML `id`; component-local consumers instead use internal generation-safe identities.
 
 ## Text state
 
@@ -71,6 +71,38 @@ See [state-reference inputs](../types/HTMShell.Component/StateReferenceInput.md)
 ## Collections
 
 [`repeat`](../types/HTMShell.Elements/repeat.md) expands one inert `template` for each keyed source item. Registered descendants use `data-htm-local-id`. Repeats cannot be nested. Power repeats are read-only. `pipewire.nodes` also permits its narrow mute buttons and volume range controls.
+
+## Component action-reference inputs
+
+A schema version 2 surface authorizes a finite action under a local alias:
+
+```json
+"actionReferences": [
+  { "name": "show-details", "source": "overlay.toggle" }
+]
+```
+
+The root assigns it to a required `action-reference` component input with
+`input-activate="action:show-details"`. A component can forward only a received
+action with `input-activate="input:activate"`. Its final component-owned button
+uses `data-htm-element="action-button"` and `data-htm-action="input:activate"`,
+without a public ID or target attribute.
+
+Primary pointer activation invokes that one resolved action. The component
+cannot construct action names, enumerate services, choose a different target,
+write state, or execute a command. Optional Boolean state-reference enabled
+bindings remain separate read-only capabilities. Required PipeWire availability
+guards are derived from the authorized action, not trusted to caller text.
+
+The source and exact target, assignment, forwarding, and final event binding
+validate before publication. No action is invoked during candidate construction
+or provider updates. Live activation reuses existing generation-safe dispatch,
+demand, confirmation, cancellation, and teardown. Temporary provider failure is
+a contained live invocation condition, not package invalidity. Closed overlays
+cannot receive pointer actions and do not present frames.
+
+See [action-reference inputs](../types/HTMShell.Component/ActionReferenceInput.md)
+for the 14 eligible actions, exact targets, limits, availability, and ownership.
 
 ## Actions
 

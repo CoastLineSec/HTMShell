@@ -4,21 +4,29 @@ The repository implements schema-v2 packages, immutable component definitions,
 literal inputs, default and named slots, ownership-scoped styles, static raster
 and simple-SVG resources, and required resource-reference inputs.
 
-Required typed state-reference inputs are implemented and experimental. Their
-manifest, authorization, forwarding, consumer, and modeled lifecycle tests do
-not close native visual acceptance. In particular, the long-lived native Vello
-case involving Clock updates with an open Details overlay still needs direct
-live verification after renderer corrections. Passing CPU or offscreen GPU
-tests does not establish the result of that case.
+Required typed state-reference inputs are implemented and experimental. The
+previous raster-disappearance case did not reproduce in a long-lived native
+Vello run with Details open through 12 Clock changes. A subsequent direct user
+check also kept images visible while hovering with Details confirmed open and
+then crossing a Clock update. This verifies that bounded case, not every state
+source, interaction, or lifecycle acceptance criterion. Passing CPU or offscreen
+GPU tests alone does not establish native visual acceptance.
 
 Do not treat the presence of syntax or an example as completion of its live
 acceptance requirements. Closed retained overlays may keep provider demand and
 retained-DOM updates, but must not present while closed.
 
-Action-reference inputs and component-local state or actions are not
-implemented. Component repeat integration, CSS catalog images, hot reload,
-animation, and physics remain separate future work. Close the current state
-capability and lifecycle acceptance before adding the next capability.
+Required parameterless action-reference inputs provide surface-local aliases,
+explicit assignment, static forwarding, and component-owned primary-pointer
+`action-button` consumers for 14 existing finite actions. Their source and exact
+target authority remain with the host or provider. Native visible action
+acceptance requires direct user verification; the presence of syntax or an
+example does not establish it.
+
+Component-local state or actions, parameterized actions, component repeat
+integration, CSS catalog images, hot reload, animation, and physics remain
+separate future work.
 
 See [state-reference inputs](../types/HTMShell.Component/StateReferenceInput.md)
-and the [renderer architecture](renderer.md) for their implemented contracts.
+and [action-reference inputs](../types/HTMShell.Component/ActionReferenceInput.md),
+plus the [renderer architecture](renderer.md), for their implemented contracts.

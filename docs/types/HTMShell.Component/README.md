@@ -2,7 +2,7 @@
 
 **Kind:** Declarative composition | **Status:** Experimental
 
-`HTMShell.Component` describes manifest-owned inert templates, literal, resource-reference, and state-reference inputs, bounded default and named content slots, scoped package-owned stylesheets, declared static raster and simple SVG resources, explicit references, and deterministic component uses in schema version 2 packages.
+`HTMShell.Component` describes manifest-owned inert templates, literal, resource-reference, state-reference, and action-reference inputs, bounded default and named content slots, scoped package-owned stylesheets, declared static raster and simple SVG resources, explicit references, and deterministic component uses in schema version 2 packages.
 
 ## Component definition
 
@@ -63,7 +63,7 @@ A package exports a definition from its ordered manifest `components` table:
 }
 ```
 
-The entry has `name`, `source`, an optional ordered `inputs` array with literal or required resource-reference or state-reference declarations, an optional ordered `slots` array with up to 32 unique declarations, an optional ordered `styles` array with up to 16 package-owned stylesheet paths, and an optional ordered `resources` array with up to 32 named raster or simple SVG declarations. Shell and library packages may export definitions. Schema version 1 and manifestless headless packages cannot.
+The entry has `name`, `source`, an optional ordered `inputs` array with literal or required reference declarations, an optional ordered `slots` array with up to 32 unique declarations, an optional ordered `styles` array with up to 16 package-owned stylesheet paths, and an optional ordered `resources` array with up to 32 named raster or simple SVG declarations. Shell and library packages may export definitions. Schema version 1 and manifestless headless packages cannot.
 
 The source declares the exported definition exactly once:
 
@@ -116,7 +116,7 @@ References are resolved before publication. Unknown aliases, unknown exports, di
 </htm-use>
 ```
 
-It requires one `component` attribute. Its only additional attributes are `input-<declared-name>` assignments. Literal declarations accept typed literals. Resource-reference declarations accept caller-local `resource:name` or static forwarding from `input:name`. State-reference declarations accept surface-local `state:name` at the root or static forwarding from `input:name`. Renderable direct children are accepted only when they route to a declared slot. Unqualified children route to `default`; direct child `slot="<name>"` attributes route to named slots. Unprefixed inputs, undeclared inputs, host attributes, unknown slots, nested routing attributes, and content without a matching slot are invalid. Invalid uses reject the complete package candidate before rendering.
+It requires one `component` attribute. Its only additional attributes are `input-<declared-name>` assignments. Literal declarations accept typed literals. Resource-reference declarations accept caller-local `resource:name` or static forwarding from `input:name`. State-reference declarations accept surface-local `state:name` at the root or static forwarding from `input:name`. Action-reference declarations accept surface-local `action:name` at the root or static forwarding from `input:name`. Renderable direct children are accepted only when they route to a declared slot. Unqualified children route to `default`; direct child `slot="<name>"` attributes route to named slots. Unprefixed inputs, undeclared inputs, host attributes, unknown slots, nested routing attributes, and content without a matching slot are invalid. Invalid uses reject the complete package candidate before rendering.
 
 Each use creates an internal `ComponentInstance` host with one resolved definition and cloned normalized template children. The source and associated stylesheets are not reparsed per instance, and no string substitution occurs.
 
@@ -128,7 +128,7 @@ A definition belongs to one immutable package snapshot. Its logical identity con
 
 An instance identity additionally contains its document generation, parent component instance when nested, invocation position, and finite host role. Descendant provenance contains the instance identity, template source-node ordinal, and fresh DOM slot generation. Separate uses and separate outputs cannot alias identities. Input and slot content have separate deterministic semantic versions and never define instance or descendant identity.
 
-Library definitions do not own or create surfaces. Package validation reads declared stylesheets and eagerly reads, validates, and decodes or parses declared resources. An unused definition creates no live style scope, resource-reference or state-reference value, resource usage, native-service demand, state consumer binding, action lookup, renderer object, GPU upload, frame, or Wayland object.
+Library definitions do not own or create surfaces. Package validation reads declared stylesheets and eagerly reads, validates, and decodes or parses declared resources. An unused definition creates no live style scope, concrete reference value, resource usage, native-service demand, state consumer or action event binding, renderer object, GPU upload, frame, or Wayland object.
 
 ## Content profile
 
@@ -136,14 +136,19 @@ Definitions may contain ordinary static HTML geometry and text, classes, non-res
 
 Definitions cannot contain:
 
-- action, clock, repeat, range, peak, or contextual-repeat declarations;
-- arbitrary state, action, service, or dynamic resource behavior;
+- clock, repeat, range, peak, or contextual-repeat declarations;
+- direct or arbitrary state, action, service, or dynamic resource behavior;
 - undeclared or duplicate slots, invalid named routing, nested `slot` attributes, and invocation children without a matching slot;
 - component-local IDs or local-reference attributes;
 - scripts, component style elements, stylesheet links, `@import`, or `url()`;
 - undeclared or ordinary relative images, advanced or subresource-bearing SVG, fonts, media, or other component-owned resources.
 
 The existing `state-text`, `state-token`, and `state-value` declarations may consume compatible literal values from the nearest `input.*` host namespace. A component image may consume a resource-reference value through `<img src="input:name">`. Exact typed state consumers may consume a state-reference through `data-htm-bind="input.name"`, while a component-owned button may consume a Boolean enabled projection through `data-htm-enabled-bind="input.name"`. See [component inputs](Input.md).
+
+A component-owned or fallback `action-button` may invoke a required action
+reference with `data-htm-action="input:name"`. It has no public ID or target
+attribute, and no direct service or action-name lookup. Primary pointer activation
+uses one already-resolved bounded action. See [action-reference inputs](ActionReferenceInput.md).
 
 Up to 32 standard-like default or named `slot` insertion points are available when the manifest declares them. Caller children retain caller input, state, action, ID, resource, and CSS ownership. Fallback children belong to the callee. Internal slot boundaries create no box or paint. See [slots](Slot.md).
 
@@ -155,7 +160,14 @@ Required resource-reference inputs pass a caller-owned raster or simple SVG sour
 
 Required state-reference inputs pass one surface-authorized read-only finite state source without exposing a registry or provider. Surface roots assign `state:name`; components statically forward `input:name`; exact existing consumers use `input.name`. The provider owns the source while the final component instance owns each live binding. Optional values, defaults, mutable setters, dynamic rebinding, contextual state, and action authority are unavailable. See [state-reference inputs](StateReferenceInput.md).
 
-`:host`, `::slotted()`, Shadow DOM, package-global library styles, dynamic state rebinding, action-reference inputs, local state, action exports, repeat or contextual state integration, advanced or subresource-bearing SVG, CSS URL assets, fonts, optional reference inputs, and hot reload are unavailable.
+Required action-reference inputs separately pass one surface-authorized
+parameterless action. Surface roots assign `action:name`, components statically
+forward `input:name`, and final `action-button` consumers use `input:name` in
+`data-htm-action`. The provider or host owns the action and exact target; the final
+component instance owns each event binding. A state reference cannot be cast into
+an action. See [action-reference inputs](ActionReferenceInput.md).
+
+`:host`, `::slotted()`, Shadow DOM, package-global library styles, dynamic state rebinding, local state, action exports, parameterized actions, repeat or contextual state integration, advanced or subresource-bearing SVG, CSS URL assets, fonts, optional reference inputs, and hot reload are unavailable.
 
 ## Limits and errors
 
@@ -175,6 +187,9 @@ Required state-reference inputs pass one surface-authorized read-only finite sta
 | State-reference aliases per surface | 64 |
 | Concrete state-reference values per prepared root | 16,384 |
 | State consumer bindings per prepared root | 50,000 |
+| Action-reference aliases per surface | 64 |
+| Concrete action-reference values per prepared root | 16,384 |
+| Action event bindings per prepared root | 50,000 |
 | Slots per component | 32 |
 | Slot name | 64 bytes |
 | Stylesheets per component | 16 |

@@ -28,6 +28,7 @@ fn repeated_default_plans_share_declarations_payloads_maps_and_versions_without_
             &[],
             &[],
             &[],
+            &[],
         )
         .unwrap()
     };

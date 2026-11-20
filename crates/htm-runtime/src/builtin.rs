@@ -1,7 +1,8 @@
 use crate::identity::{IdentityRegistry, author_slots};
 use crate::{
-    ClockFormat, ClockTimeZone, ComponentInputConsumerKind, ComponentInputConsumerRecord,
-    ContextualRepeatSource, ExperimentalDocumentIdentity, ExperimentalNodeIdentity, ItemBindingKey,
+    ClockFormat, ClockTimeZone, ComponentActionConsumerRecord, ComponentActionTarget,
+    ComponentInputConsumerKind, ComponentInputConsumerRecord, ContextualRepeatSource,
+    ExperimentalDocumentIdentity, ExperimentalNodeIdentity, ItemBindingKey,
     MAX_CLOCK_DECLARATIONS_PER_DOCUMENT, MAX_CONTEXTUAL_GRAPH_REPEATS_PER_DOCUMENT,
     MAX_CONTEXTUAL_LINK_GROUP_REPEATS_PER_NODE_TEMPLATE,
     MAX_CONTEXTUAL_LINK_REPEATS_PER_GROUP_TEMPLATE, MAX_CONTEXTUAL_REPEATS_PER_DOCUMENT,
@@ -1713,8 +1714,8 @@ impl BuiltInElementIndex {
         document_generation: ExperimentalDocumentIdentity,
         surface_kind: BuiltInSurfaceKind,
         source: &str,
-        local_input_consumers: &BTreeSet<usize>,
         component_input_consumers: &[ComponentInputConsumerRecord],
+        component_action_consumers: &[ComponentActionConsumerRecord],
     ) -> Result<Self, RuntimeError> {
         ensure_registry_valid()?;
         let mut elements = BTreeMap::new();
@@ -1724,6 +1725,35 @@ impl BuiltInElementIndex {
         let mut boolean_bindings: BTreeMap<StateBindingKey, Vec<String>> = BTreeMap::new();
         let mut actions = Vec::new();
         let mut unresolved_action_targets = BTreeMap::new();
+        let local_input_consumers = component_input_consumers
+            .iter()
+            .map(ComponentInputConsumerRecord::node_slot)
+            .chain(
+                component_action_consumers
+                    .iter()
+                    .map(ComponentActionConsumerRecord::node_slot),
+            )
+            .collect::<BTreeSet<_>>();
+        let mut component_action_slots = BTreeSet::new();
+        for consumer in component_action_consumers {
+            if !component_action_slots.insert(consumer.node_slot()) {
+                return Err(component_action_binding_error(
+                    "component action consumer node is duplicated".to_owned(),
+                ));
+            }
+        }
+        let mut component_action_enabled_consumers = BTreeMap::new();
+        for consumer in component_input_consumers {
+            if component_action_slots.contains(&consumer.node_slot())
+                && component_action_enabled_consumers
+                    .insert(consumer.node_slot(), consumer)
+                    .is_some()
+            {
+                return Err(component_action_binding_error(
+                    "component action has more than one enabled consumer".to_owned(),
+                ));
+            }
+        }
         let slots = author_slots(document);
         let mut id_counts: BTreeMap<String, usize> = BTreeMap::new();
         for slot in &slots {
@@ -2332,6 +2362,7 @@ impl BuiltInElementIndex {
         for (order, consumer) in component_input_consumers
             .iter()
             .filter(|consumer| consumer.is_live_state_reference())
+            .filter(|consumer| !component_action_slots.contains(&consumer.node_slot()))
             .enumerate()
         {
             let reference = consumer.state_reference().ok_or_else(|| {
@@ -2448,6 +2479,111 @@ impl BuiltInElementIndex {
                     .or_default()
                     .push(internal_id.clone()),
             }
+            elements.insert(internal_id, indexed);
+        }
+
+        for (order, consumer) in component_action_consumers.iter().enumerate() {
+            let authorization = consumer.action_reference().authorization();
+            let action = authorization.action();
+            if !surface_kind.permits(action) {
+                return Err(component_action_binding_error(format!(
+                    "component action input `{}` resolves to `{}` which is not permitted from this surface kind",
+                    consumer.input(),
+                    action.as_str()
+                )));
+            }
+            let internal_id = format!("\0component-action:{}", consumer.binding_id());
+            if elements.contains_key(&internal_id) {
+                return Err(component_action_binding_error(
+                    "component action binding identity is duplicated".to_owned(),
+                ));
+            }
+            let node = document.get_node(consumer.node_slot()).ok_or_else(|| {
+                component_action_binding_error(
+                    "component action consumer node disappeared during discovery".to_owned(),
+                )
+            })?;
+            let element = node.element_data().ok_or_else(|| {
+                component_action_binding_error(
+                    "component action consumer no longer denotes an element".to_owned(),
+                )
+            })?;
+            if element.name.local.as_ref() != "button" {
+                return Err(component_action_binding_error(
+                    "component action consumer must remain a button".to_owned(),
+                ));
+            }
+            let (clock_target, pipewire_target) =
+                component_action_targets(action, authorization.target())?;
+            if let Some(target) = clock_target {
+                unresolved_action_targets.insert(internal_id.clone(), target.to_owned());
+            }
+            let mandatory_enabled_binding = authorization.required_enabled_binding();
+            let authored_enabled_binding = component_action_enabled_consumers
+                .get(&consumer.node_slot())
+                .map(|state| {
+                    if state.kind() != ComponentInputConsumerKind::BooleanEnabled {
+                        return Err(component_action_binding_error(
+                            "component action may share a node only with a Boolean enabled consumer"
+                                .to_owned(),
+                        ));
+                    }
+                    let reference = state.state_reference().ok_or_else(|| {
+                        component_action_binding_error(
+                            "component action enabled consumer has no state-reference value"
+                                .to_owned(),
+                        )
+                    })?;
+                    if !reference.source().supports(StateValueKind::Boolean) {
+                        return Err(component_action_binding_error(
+                            "component action enabled input does not provide a Boolean projection"
+                                .to_owned(),
+                        ));
+                    }
+                    Ok(reference.source())
+                })
+                .transpose()?;
+            if mandatory_enabled_binding.is_some()
+                && authored_enabled_binding.is_some()
+                && mandatory_enabled_binding != authored_enabled_binding
+            {
+                return Err(component_action_binding_error(format!(
+                    "component action input `{}` requires its existing target-specific availability guard",
+                    consumer.input()
+                )));
+            }
+            let enabled_binding = mandatory_enabled_binding.or(authored_enabled_binding);
+            let indexed = IndexedElement {
+                declaration: ElementDeclaration {
+                    id: ElementInstanceId {
+                        document_generation,
+                        html_id: internal_id.clone(),
+                    },
+                    kind: BuiltInElementKind::ActionButton,
+                    binding: None,
+                    binding_kind: None,
+                    action: Some(action),
+                    action_target: None,
+                    pipewire_target,
+                    clock: None,
+                    disabled: element.has_attr(local_name!("disabled")),
+                    enabled_binding,
+                    value_format: None,
+                    repeat: None,
+                    range: None,
+                    peak_monitor: None,
+                },
+                node: identities.identity_for_slot(document, consumer.node_slot())?,
+                depth: node_depth(document, consumer.node_slot()),
+                order: order.saturating_add(elements.len()),
+            };
+            if let Some(binding) = enabled_binding {
+                boolean_bindings
+                    .entry(binding)
+                    .or_default()
+                    .push(internal_id.clone());
+            }
+            actions.push(internal_id.clone());
             elements.insert(internal_id, indexed);
         }
 
@@ -4776,6 +4912,52 @@ fn invalid_declaration(context: &str, message: impl fmt::Display) -> RuntimeErro
     RuntimeError::InvalidPackage(format!("{context}: {message}"))
 }
 
+fn component_action_binding_error(message: String) -> RuntimeError {
+    RuntimeError::Package(crate::PackageLoadError::new(
+        crate::PackageErrorKind::ComponentActionReferenceConsumerBindingInvalid,
+        message,
+    ))
+}
+
+fn component_action_targets(
+    action: ShellAction,
+    target: &ComponentActionTarget,
+) -> Result<(Option<&str>, Option<PipeWireControlTarget>), RuntimeError> {
+    match (action, target) {
+        (
+            ShellAction::ClockEnable | ShellAction::ClockDisable | ShellAction::ClockToggle,
+            ComponentActionTarget::Clock(id),
+        ) if !id.is_empty() => Ok((Some(id), None)),
+        (
+            ShellAction::PipeWireAudioMute
+            | ShellAction::PipeWireAudioUnmute
+            | ShellAction::PipeWireAudioToggleMute,
+            ComponentActionTarget::PipeWireDefaultSink,
+        ) => Ok((None, Some(PipeWireControlTarget::DefaultSink))),
+        (
+            ShellAction::PipeWireAudioMute
+            | ShellAction::PipeWireAudioUnmute
+            | ShellAction::PipeWireAudioToggleMute,
+            ComponentActionTarget::PipeWireDefaultSource,
+        ) => Ok((None, Some(PipeWireControlTarget::DefaultSource))),
+        (
+            ShellAction::OverlayToggle
+            | ShellAction::OverlayClose
+            | ShellAction::OverlayActivate
+            | ShellAction::PowerProfileSetPowerSaver
+            | ShellAction::PowerProfileSetBalanced
+            | ShellAction::PowerProfileSetPerformance
+            | ShellAction::PipeWireDefaultsClearPreferredSink
+            | ShellAction::PipeWireDefaultsClearPreferredSource,
+            ComponentActionTarget::None,
+        ) => Ok((None, None)),
+        _ => Err(component_action_binding_error(format!(
+            "component action `{}` has an unsupported or incompatible bound target",
+            action.as_str()
+        ))),
+    }
+}
+
 fn validate_state_text_children(
     document: &HtmlDocument,
     slot: usize,
@@ -4830,9 +5012,90 @@ mod tests {
             ExperimentalDocumentIdentity { serial: 9 },
             kind,
             "fixture.html",
-            &BTreeSet::new(),
+            &[],
             &[],
         )
+    }
+
+    #[test]
+    fn component_action_target_matrix_is_finite_and_exact() {
+        let targets = [
+            ComponentActionTarget::None,
+            ComponentActionTarget::Clock(Arc::from("root-clock")),
+            ComponentActionTarget::PipeWireDefaultSink,
+            ComponentActionTarget::PipeWireDefaultSource,
+        ];
+        for action in ShellAction::ALL {
+            for target in &targets {
+                let expected = match action {
+                    ShellAction::ClockEnable
+                    | ShellAction::ClockDisable
+                    | ShellAction::ClockToggle => {
+                        matches!(target, ComponentActionTarget::Clock(_))
+                    }
+                    ShellAction::PipeWireAudioMute
+                    | ShellAction::PipeWireAudioUnmute
+                    | ShellAction::PipeWireAudioToggleMute => matches!(
+                        target,
+                        ComponentActionTarget::PipeWireDefaultSink
+                            | ComponentActionTarget::PipeWireDefaultSource
+                    ),
+                    ShellAction::OverlayToggle
+                    | ShellAction::OverlayClose
+                    | ShellAction::OverlayActivate
+                    | ShellAction::PowerProfileSetPowerSaver
+                    | ShellAction::PowerProfileSetBalanced
+                    | ShellAction::PowerProfileSetPerformance
+                    | ShellAction::PipeWireDefaultsClearPreferredSink
+                    | ShellAction::PipeWireDefaultsClearPreferredSource => {
+                        matches!(target, ComponentActionTarget::None)
+                    }
+                    _ => false,
+                };
+                assert_eq!(
+                    component_action_targets(action, target).is_ok(),
+                    expected,
+                    "{} with {}",
+                    action.as_str(),
+                    target.category(),
+                );
+            }
+        }
+        for action in [
+            ShellAction::ClockEnable,
+            ShellAction::ClockDisable,
+            ShellAction::ClockToggle,
+        ] {
+            assert!(
+                component_action_targets(action, &ComponentActionTarget::Clock(Arc::from("")))
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn component_action_targets_retain_the_exact_resolved_clock_or_default_role() {
+        let clock = ComponentActionTarget::Clock(Arc::from("panel-clock"));
+        assert_eq!(
+            component_action_targets(ShellAction::ClockToggle, &clock).unwrap(),
+            (Some("panel-clock"), None)
+        );
+        assert_eq!(
+            component_action_targets(
+                ShellAction::PipeWireAudioToggleMute,
+                &ComponentActionTarget::PipeWireDefaultSink,
+            )
+            .unwrap(),
+            (None, Some(PipeWireControlTarget::DefaultSink))
+        );
+        assert_eq!(
+            component_action_targets(
+                ShellAction::PipeWireAudioToggleMute,
+                &ComponentActionTarget::PipeWireDefaultSource,
+            )
+            .unwrap(),
+            (None, Some(PipeWireControlTarget::DefaultSource))
+        );
     }
 
     #[test]

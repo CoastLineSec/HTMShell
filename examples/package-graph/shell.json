@@ -44,6 +44,12 @@
           "source": "clock.time",
           "valueType": "string"
         }
+      ],
+      "actionReferences": [
+        {
+          "name": "details-toggle",
+          "source": "overlay.toggle"
+        }
       ]
     },
     {
@@ -69,6 +75,16 @@
           "name": "current-time",
           "source": "clock.time",
           "valueType": "string"
+        }
+      ],
+      "actionReferences": [
+        {
+          "name": "details-update",
+          "source": "overlay.activate"
+        },
+        {
+          "name": "details-close",
+          "source": "overlay.close"
         }
       ]
     }

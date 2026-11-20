@@ -6,8 +6,8 @@ use super::{
 };
 use super::{stable_hash_bytes, stable_hash_parts};
 use crate::adapter::{
-    border_radii, collect_fonts, collect_retained_paint_order, image_diagnostic, round, safe_rect,
-    text_diagnostic,
+    border_radii, collect_fonts, collect_retained_paint_order, image_diagnostic,
+    inline_text_layout_bounds, round, safe_rect,
 };
 use crate::identity::{IdentityRegistry, author_slots};
 use crate::model::{CornerRadii, LogicalRect, ViewportSpec};
@@ -587,7 +587,12 @@ pub(crate) fn build_retained_scene_with_resources(
         };
         let text = match &node.data {
             NodeData::Text(value) if !value.content.is_empty() => {
-                let measured = text_diagnostic(paint_node).map(|text| text.measured_bounds);
+                // Blitz paints the text from its inline layout root, which may
+                // be above its DOM parent or be an anonymous layout box.
+                let measured = node.inline_root_ancestor().and_then(|root| {
+                    let layout = root.element_data()?.inline_layout_data.as_deref()?;
+                    Some(inline_text_layout_bounds(root, layout))
+                });
                 Some((value.content.clone(), measured))
             }
             _ => None,

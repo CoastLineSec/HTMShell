@@ -38,6 +38,7 @@ use std::time::Instant;
 
 #[cfg(feature = "gpu-renderer")]
 const COMPONENT_STATE_BINDING_ID_PREFIX: &str = "\0component-state:";
+const COMPONENT_ACTION_BINDING_ID_PREFIX: &str = "\0component-action:";
 #[cfg(feature = "gpu-renderer")]
 const NATIVE_REPRODUCER_LOG_ENV: &str = "HTMSHELL_M9_P5A_NATIVE_REPRO_LOG";
 #[cfg(feature = "gpu-renderer")]
@@ -645,6 +646,7 @@ pub struct LiveDocument {
     component_instances: Vec<crate::ComponentInstanceRecord>,
     component_descendants: Vec<crate::ComponentDescendantProvenance>,
     component_input_consumers: Vec<crate::ComponentInputConsumerRecord>,
+    component_action_consumers: Vec<crate::ComponentActionConsumerRecord>,
     state_reference_context: Option<crate::state_identity::StateReferenceContext>,
     state_provider_versions: BTreeMap<crate::StateProviderIdentity, crate::StateValueVersion>,
     provider_batch_pending_resolve: Option<bool>,
@@ -657,6 +659,7 @@ pub struct LiveDocument {
     source: PathBuf,
     viewport: ViewportSpec,
     document_identity: ExperimentalDocumentIdentity,
+    primary_action_node: ExperimentalNodeIdentity,
     builtins: BuiltInElementIndex,
     repeats: BTreeMap<String, LiveRepeat>,
     parse_count: u32,
@@ -1122,6 +1125,7 @@ impl LiveDocument {
             component_instances,
             component_descendants,
             component_input_consumers,
+            component_action_consumers,
             component_slot_projections,
             projected_component_nodes,
             component_fallback_nodes,
@@ -1137,6 +1141,7 @@ impl LiveDocument {
                     instantiated.instances,
                     instantiated.descendants,
                     instantiated.input_consumers,
+                    instantiated.action_consumers,
                     instantiated.slot_projections,
                     instantiated.projected_nodes,
                     instantiated.fallback_nodes,
@@ -1147,6 +1152,7 @@ impl LiveDocument {
             }
             _ => (
                 HtmlDocument::from_html(&html, config),
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
@@ -1165,8 +1171,13 @@ impl LiveDocument {
         validate_document_limits(&document)?;
         let html_parse_ms = elapsed_ms(parse_started);
 
+        let mut primary_action_slot = None;
         for selector in kind.required_selectors() {
-            required_selector(&document, selector)?;
+            let slot =
+                required_live_selector(&document, kind, selector, &component_action_consumers)?;
+            if *selector == kind.primary_action_selector() {
+                primary_action_slot = Some(slot);
+            }
         }
 
         let mut diagnostics = Vec::new();
@@ -1174,22 +1185,22 @@ impl LiveDocument {
         resolve_resources(&mut document, &audit, 0.0, &mut diagnostics);
         let initial_resolve_ms = elapsed_ms(resolve_started);
         let identities = IdentityRegistry::from_document(&document);
+        let primary_action_node = identities.identity_for_slot(
+            &document,
+            primary_action_slot.expect("the live kind requires its primary action selector"),
+        )?;
         let registry_started = Instant::now();
         ensure_registry_valid()?;
         let registry_initialization_ms = elapsed_ms(registry_started);
         let discovery_started = Instant::now();
-        let local_input_consumer_slots = component_input_consumers
-            .iter()
-            .map(crate::ComponentInputConsumerRecord::node_slot)
-            .collect();
         let builtins = BuiltInElementIndex::discover(
             &document,
             &identities,
             document_identity,
             kind.builtin_surface_kind(),
             &source.display().to_string(),
-            &local_input_consumer_slots,
             &component_input_consumers,
+            &component_action_consumers,
         )?;
         let declaration_discovery_ms = elapsed_ms(discovery_started);
         let builtin_summary = builtins.summary();
@@ -1237,6 +1248,7 @@ impl LiveDocument {
             component_instances,
             component_descendants,
             component_input_consumers,
+            component_action_consumers,
             state_reference_context: None,
             state_provider_versions: BTreeMap::new(),
             provider_batch_pending_resolve: None,
@@ -1249,6 +1261,7 @@ impl LiveDocument {
             source,
             viewport,
             document_identity,
+            primary_action_node,
             builtins,
             repeats,
             parse_count: 1,
@@ -1306,6 +1319,25 @@ impl LiveDocument {
             (StateBindingKey::PowerProfileAvailability, None),
             (StateBindingKey::PowerProfilePerformanceAvailable, None),
         ])?;
+        // A component action starts with unknown availability until its existing
+        // provider snapshot supplies the resolved Boolean guard. This is live
+        // activation only; it creates no new source or provider subscription.
+        let component_action_guards = live
+            .builtins
+            .declarations()
+            .into_iter()
+            .filter(|declaration| {
+                declaration
+                    .id
+                    .html_id
+                    .starts_with(COMPONENT_ACTION_BINDING_ID_PREFIX)
+            })
+            .filter_map(|declaration| declaration.enabled_binding)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|binding| (binding, None))
+            .collect::<Vec<_>>();
+        live.apply_bound_booleans(&component_action_guards)?;
         Ok(live)
     }
 
@@ -1676,7 +1708,12 @@ impl LiveDocument {
         plan: &FramePlan,
     ) -> Result<(LogicalRect, Vec<LogicalRect>, LogicalRect), RuntimeError> {
         let card = self.bounds_for(self.kind.region_selector())?;
-        let action = self.bounds_for(self.kind.primary_action_selector())?;
+        let action_slot = self
+            .identities
+            .resolve(&self.document, self.primary_action_node)?;
+        let action = node_bounds(self.document.get_node(action_slot).ok_or_else(|| {
+            RuntimeError::InvalidMutationTarget("primary live action disappeared".into())
+        })?);
         validate_rect(&card)?;
         validate_rect(&action)?;
         let damage_estimate = match &plan.damage {
@@ -1719,7 +1756,9 @@ impl LiveDocument {
 
     pub fn snapshot(&self) -> Result<LiveRuntimeSnapshot, RuntimeError> {
         let card_slot = required_selector(&self.document, self.kind.region_selector())?;
-        let action_slot = required_selector(&self.document, self.kind.primary_action_selector())?;
+        let action_slot = self
+            .identities
+            .resolve(&self.document, self.primary_action_node)?;
         let card = self
             .document
             .get_node(card_slot)
@@ -1775,6 +1814,10 @@ impl LiveDocument {
 
     pub fn component_input_consumers(&self) -> &[crate::ComponentInputConsumerRecord] {
         &self.component_input_consumers
+    }
+
+    pub fn component_action_consumers(&self) -> &[crate::ComponentActionConsumerRecord] {
+        &self.component_action_consumers
     }
 
     /// Attach host scope metadata once. This does not select or rebind a source.
@@ -3534,8 +3577,9 @@ impl LiveDocument {
                     )? {
                         #[cfg(feature = "gpu-renderer")]
                         {
-                            component_state_changed |=
-                                html_id.starts_with(COMPONENT_STATE_BINDING_ID_PREFIX);
+                            component_state_changed |= html_id
+                                .starts_with(COMPONENT_STATE_BINDING_ID_PREFIX)
+                                || html_id.starts_with(COMPONENT_ACTION_BINDING_ID_PREFIX);
                         }
                         update.changed_elements = update.changed_elements.saturating_add(1);
                         update.changed_boolean_elements =
@@ -3557,8 +3601,9 @@ impl LiveDocument {
                 update.changed_boolean_elements = update.changed_boolean_elements.saturating_add(1);
                 #[cfg(feature = "gpu-renderer")]
                 {
-                    component_state_changed |=
-                        html_id.starts_with(COMPONENT_STATE_BINDING_ID_PREFIX);
+                    component_state_changed |= html_id
+                        .starts_with(COMPONENT_STATE_BINDING_ID_PREFIX)
+                        || html_id.starts_with(COMPONENT_ACTION_BINDING_ID_PREFIX);
                 }
             }
         }
@@ -5541,6 +5586,36 @@ fn required_selector(document: &HtmlDocument, selector: &str) -> Result<usize, R
         })
 }
 
+fn required_live_selector(
+    document: &HtmlDocument,
+    kind: LiveDocumentKind,
+    selector: &str,
+    component_actions: &[crate::ComponentActionConsumerRecord],
+) -> Result<usize, RuntimeError> {
+    if let Some(slot) = document
+        .query_selector(selector)
+        .map_err(|error| RuntimeError::InvalidMutationTarget(format!("{error:?}")))?
+    {
+        return Ok(slot);
+    }
+    let replacement_action = match (kind, selector) {
+        (LiveDocumentKind::Panel, "#overlay-toggle") => Some(ShellAction::OverlayToggle),
+        (LiveDocumentKind::TransientOverlay, "#overlay-close") => Some(ShellAction::OverlayClose),
+        (LiveDocumentKind::TransientOverlay, "#overlay-action") => {
+            Some(ShellAction::OverlayActivate)
+        }
+        _ => None,
+    };
+    if let Some(action) = replacement_action
+        && let Some(consumer) = component_actions
+            .iter()
+            .find(|consumer| consumer.action_reference().action() == action)
+    {
+        return Ok(consumer.node_slot());
+    }
+    required_selector(document, selector)
+}
+
 fn subtree_slots(document: &HtmlDocument, root: usize) -> Result<Vec<usize>, RuntimeError> {
     let mut slots = Vec::new();
     let mut stack = vec![root];
@@ -5735,6 +5810,531 @@ mod tests {
         assert!(live.pointer_primary(true).unwrap());
         assert!(live.pointer_primary(false).unwrap());
         live.take_action().expect("action emitted")
+    }
+
+    struct ComponentActionFixture {
+        root: PathBuf,
+    }
+
+    impl ComponentActionFixture {
+        fn new(
+            action: ShellAction,
+            target: Option<&str>,
+            enabled_source: Option<StateBindingKey>,
+            author_disabled: bool,
+        ) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let root = std::env::temp_dir().join(format!(
+                "htmshell-component-action-live-{}-{nonce}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+            ));
+            std::fs::create_dir_all(&root).unwrap();
+            let mut input_declarations = vec![serde_json::json!({
+                "name": "fire", "type": "action-reference", "required": true,
+            })];
+            let mut states = Vec::new();
+            if let Some(source) = enabled_source {
+                input_declarations.push(serde_json::json!({
+                    "name": "ready", "type": "state-reference", "valueType": "boolean", "required": true,
+                }));
+                states.push(serde_json::json!({
+                    "name": "ready-source", "source": source.as_str(), "valueType": "boolean",
+                }));
+            }
+            let mut authorization = serde_json::json!({
+                "name": "perform", "source": action.as_str(),
+            });
+            if let Some(target) = target {
+                authorization["target"] = serde_json::json!(target);
+            }
+            let manifest = serde_json::json!({
+                "version": 2,
+                "package": { "id": "org.example.actionlive", "kind": "shell", "version": "1.0.0" },
+                "dependencies": [],
+                "components": [{
+                    "name": "action-control", "source": "components.html", "inputs": input_declarations,
+                    "slots": [], "styles": [], "resources": [],
+                }],
+                "surfaces": [
+                    { "id": "panel", "kind": "panel", "document": "panel.html", "outputs": "all",
+                      "edge": "top", "thickness": 96, "reserveSpace": true,
+                      "stateReferences": states, "actionReferences": [authorization] },
+                    { "id": "overlay", "kind": "overlay", "document": "overlay.html", "outputs": "all", "initiallyOpen": false },
+                ],
+            });
+            std::fs::write(root.join("shell.json"), manifest.to_string()).unwrap();
+            let enabled_attribute = if enabled_source.is_some() {
+                " data-htm-enabled-bind=\"input.ready\""
+            } else {
+                ""
+            };
+            let disabled_attribute = if author_disabled { " disabled" } else { "" };
+            std::fs::write(root.join("components.html"), format!(
+                "<template data-htm-component=\"action-control\"><button class=\"component-action\" type=\"button\" data-htm-element=\"action-button\" data-htm-action=\"input:fire\"{enabled_attribute}{disabled_attribute}><span>Invoke</span></button></template>"
+            )).unwrap();
+            let enabled_assignment = if enabled_source.is_some() {
+                " input-ready=\"state:ready-source\""
+            } else {
+                ""
+            };
+            let clock = if matches!(
+                action,
+                ShellAction::ClockEnable | ShellAction::ClockDisable | ShellAction::ClockToggle
+            ) {
+                "<time id=\"fixture-clock\" data-htm-element=\"clock-text\" data-htm-format=\"%H:%M:%S\"></time>"
+            } else {
+                ""
+            };
+            std::fs::write(root.join("panel.html"), format!(
+                "<!doctype html><html><head><style>html,body{{margin:0}}.component-action{{display:block;width:120px;height:40px}}</style></head><body><main id=\"panel-root\">{clock}<htm-use component=\"action-control\" input-fire=\"action:perform\"{enabled_assignment}></htm-use><button id=\"overlay-toggle\">Root fixture</button></main></body></html>"
+            )).unwrap();
+            std::fs::write(root.join("overlay.html"),
+                "<!doctype html><html><body><main id=\"overlay-card\"><p id=\"overlay-status\">Closed</p><button id=\"overlay-close\">Close</button><button id=\"overlay-action\">Act</button></main></body></html>"
+            ).unwrap();
+            Self { root }
+        }
+
+        fn load(&self) -> LiveDocument {
+            let snapshot = crate::PackageSnapshotLoader::new()
+                .load_manifest(self.root.join("shell.json"))
+                .unwrap();
+            let surface = snapshot
+                .root_manifest()
+                .unwrap()
+                .surfaces
+                .iter()
+                .find(|surface| surface.id() == "panel")
+                .unwrap();
+            LiveDocument::load_surface_snapshot(
+                Arc::clone(&snapshot),
+                surface,
+                LiveDocumentKind::Panel,
+                480,
+                96,
+            )
+            .unwrap()
+        }
+    }
+
+    impl Drop for ComponentActionFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn component_action_bounds(live: &LiveDocument) -> LogicalRect {
+        let consumer = live.component_action_consumers().first().unwrap();
+        node_bounds(live.document.get_node(consumer.node_slot()).unwrap())
+    }
+
+    fn click_component_action(live: &mut LiveDocument) -> LiveAction {
+        let bounds = component_action_bounds(live);
+        live.pointer_move(
+            f64::from(bounds.x + bounds.width / 2.0),
+            f64::from(bounds.y + bounds.height / 2.0),
+        )
+        .unwrap();
+        assert!(live.pointer_primary(true).unwrap());
+        assert!(live.pointer_primary(false).unwrap());
+        live.take_action().expect("component action emitted")
+    }
+
+    #[test]
+    fn component_action_uses_internal_identity_and_one_shot_existing_dispatch() {
+        let fixture = ComponentActionFixture::new(ShellAction::OverlayToggle, None, None, false);
+        let mut live = fixture.load();
+        assert_eq!(live.component_action_consumers().len(), 1);
+        let consumer = &live.component_action_consumers()[0];
+        assert!(
+            live.document
+                .get_node(consumer.node_slot())
+                .unwrap()
+                .element_data()
+                .unwrap()
+                .attr(local_name!("id"))
+                .is_none()
+        );
+        assert_eq!(live.builtins.action_candidates().count(), 1);
+        assert!(
+            live.builtins
+                .action_candidates()
+                .next()
+                .unwrap()
+                .starts_with(COMPONENT_ACTION_BINDING_ID_PREFIX)
+        );
+        assert_eq!(click_component_action(&mut live), LiveAction::ToggleOverlay);
+        assert!(!live.pointer_primary(false).unwrap());
+        assert!(live.take_action().is_none());
+        assert_eq!(live.click_count, 1);
+    }
+
+    #[test]
+    fn component_overlay_toggle_replaces_legacy_primary_id_with_retained_node_identity() {
+        let fixture = ComponentActionFixture::new(ShellAction::OverlayToggle, None, None, false);
+        std::fs::write(fixture.root.join("panel.html"),
+            "<!doctype html><html><head><style>html,body{margin:0}.component-action{display:block;width:120px;height:40px}</style></head><body><main id=\"panel-root\"><htm-use component=\"action-control\" input-fire=\"action:perform\"></htm-use></main></body></html>"
+        ).unwrap();
+        let mut live = fixture.load();
+        assert!(
+            live.document
+                .query_selector("#overlay-toggle")
+                .unwrap()
+                .is_none()
+        );
+        let consumer = &live.component_action_consumers()[0];
+        assert_eq!(live.primary_action_node.slot, consumer.node_slot());
+        let snapshot = live.snapshot().unwrap();
+        assert_eq!(snapshot.action_identity, live.primary_action_node);
+        let frame = live.render().unwrap();
+        assert_eq!(frame.interactive_region, snapshot.action_bounds);
+        assert_eq!(click_component_action(&mut live), LiveAction::ToggleOverlay);
+    }
+
+    #[test]
+    fn unrelated_component_action_does_not_replace_a_required_legacy_control() {
+        let fixture =
+            ComponentActionFixture::new(ShellAction::PowerProfileSetBalanced, None, None, false);
+        std::fs::write(fixture.root.join("panel.html"),
+            "<!doctype html><html><body><main id=\"panel-root\"><htm-use component=\"action-control\" input-fire=\"action:perform\"></htm-use></main></body></html>"
+        ).unwrap();
+        let snapshot = crate::PackageSnapshotLoader::new()
+            .load_manifest(fixture.root.join("shell.json"))
+            .unwrap();
+        let surface = snapshot
+            .root_manifest()
+            .unwrap()
+            .surfaces
+            .iter()
+            .find(|surface| surface.id() == "panel")
+            .unwrap();
+        let result = LiveDocument::load_surface_snapshot(
+            Arc::clone(&snapshot),
+            surface,
+            LiveDocumentKind::Panel,
+            480,
+            96,
+        );
+        assert!(
+            matches!(result, Err(RuntimeError::InvalidMutationTarget(ref message)) if message.contains("#overlay-toggle"))
+        );
+    }
+
+    #[test]
+    fn package_graph_component_actions_instantiate_render_and_snapshot_without_legacy_ids() {
+        let snapshot = crate::PackageSnapshotLoader::new()
+            .load_manifest(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../examples/package-graph/shell.json"),
+            )
+            .unwrap();
+        for (id, kind, width, height) in [
+            ("panel", LiveDocumentKind::Panel, 3440, 52),
+            ("overlay", LiveDocumentKind::TransientOverlay, 640, 900),
+        ] {
+            let surface = snapshot
+                .root_manifest()
+                .unwrap()
+                .surfaces
+                .iter()
+                .find(|surface| surface.id() == id)
+                .unwrap();
+            let mut live = LiveDocument::load_surface_snapshot(
+                Arc::clone(&snapshot),
+                surface,
+                kind,
+                width,
+                height,
+            )
+            .unwrap();
+            assert!(!live.component_action_consumers().is_empty());
+            let before = live.snapshot().unwrap();
+            let frame = live.render().unwrap();
+            assert_eq!(frame.interactive_region, before.action_bounds);
+            let bounds = before.action_bounds;
+            live.pointer_move(
+                f64::from(bounds.x + bounds.width / 2.0),
+                f64::from(bounds.y + bounds.height / 2.0),
+            )
+            .unwrap();
+            assert!(live.pointer_primary(true).unwrap());
+            assert!(live.pointer_primary(false).unwrap());
+            assert_eq!(
+                live.take_action(),
+                Some(if kind == LiveDocumentKind::Panel {
+                    LiveAction::ToggleOverlay
+                } else {
+                    LiveAction::ActivateOverlay
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn package_graph_update_action_changes_the_rendered_activation_count() {
+        let snapshot = crate::PackageSnapshotLoader::new()
+            .load_manifest(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../examples/package-graph/shell.json"),
+            )
+            .unwrap();
+        let overlay = snapshot
+            .root_manifest()
+            .unwrap()
+            .surfaces
+            .iter()
+            .find(|surface| surface.id() == "overlay")
+            .unwrap();
+        let mut live = LiveDocument::load_surface_snapshot(
+            Arc::clone(&snapshot),
+            overlay,
+            LiveDocumentKind::TransientOverlay,
+            3440,
+            1328,
+        )
+        .unwrap();
+        let request = LiveRenderRequest::new(3440, 1328, LIVE_SCALE_DENOMINATOR).unwrap();
+        live.apply_bound_text(&[
+            (StateBindingKey::OverlayStatus, "Overlay: open".into()),
+            (StateBindingKey::ClockTime, "00:40".into()),
+        ])
+        .unwrap();
+        let initial_count = [(
+            StateBindingKey::OverlayActivationCount,
+            "Activations: 0".into(),
+        )];
+        assert_eq!(
+            live.apply_bound_text(&initial_count)
+                .unwrap()
+                .changed_elements,
+            1
+        );
+        assert_eq!(
+            live.element_text("overlay-update-count").unwrap(),
+            "Activations: 0"
+        );
+        let action = live.snapshot().unwrap().action_bounds;
+        let render_pending = |live: &mut LiveDocument, stage: &str| {
+            #[cfg(feature = "gpu-renderer")]
+            {
+                let frame = live.prepare_gpu_pending_for(request, 92, 1).unwrap()?;
+                assert!(
+                    !matches!(frame.plan().damage, DamageRegion::Empty),
+                    "empty damage during {stage}: {:?}",
+                    frame.plan().delta.changes
+                );
+                Some(live.render_gpu_frame_on_cpu(frame).unwrap())
+            }
+            #[cfg(not(feature = "gpu-renderer"))]
+            {
+                let _ = stage;
+                live.render_pending_for(request, 92, 1).unwrap()
+            }
+        };
+        let mut before = render_pending(&mut live, "initial").unwrap();
+        let x = f64::from(action.x + action.width / 2.0);
+        let y = f64::from(action.y + action.height / 2.0);
+        live.pointer_move(x, y).unwrap();
+        if let Some(frame) = render_pending(&mut live, "pointer move") {
+            before = frame;
+        }
+        assert!(live.pointer_primary(true).unwrap());
+        if let Some(frame) = render_pending(&mut live, "pointer press") {
+            before = frame;
+        }
+        assert!(live.pointer_primary(false).unwrap());
+        assert_eq!(live.take_action(), Some(LiveAction::ActivateOverlay));
+        assert_eq!(live.take_action(), None);
+
+        let updated_count = [(
+            StateBindingKey::OverlayActivationCount,
+            "Activations: 1".into(),
+        )];
+        assert_eq!(
+            live.apply_bound_text(&updated_count)
+                .unwrap()
+                .changed_elements,
+            1
+        );
+        assert_eq!(
+            live.element_text("overlay-update-count").unwrap(),
+            "Activations: 1"
+        );
+        let after = render_pending(&mut live, "counter change").unwrap();
+        let bounds = live.bounds_for(".overlay-update-count").unwrap();
+        assert!(bounds.width > 0.0 && bounds.height > 0.0);
+        let x0 = bounds.x.floor().max(0.0) as usize;
+        let x1 = (bounds.x + bounds.width).ceil().min(3440.0) as usize;
+        let y0 = bounds.y.floor().max(0.0) as usize;
+        let y1 = (bounds.y + bounds.height).ceil().min(1328.0) as usize;
+        let mut changed_pixels = 0;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let offset = (y * 3440 + x) * 4;
+                let pixel = offset..offset + 4;
+                if before.premultiplied_rgba[pixel.clone()] != after.premultiplied_rgba[pixel] {
+                    changed_pixels += 1;
+                    let damage = &after.damage_estimate;
+                    assert!(
+                        (x as f32) >= damage.x.floor()
+                            && (x as f32) < (damage.x + damage.width).ceil()
+                            && (y as f32) >= damage.y.floor()
+                            && (y as f32) < (damage.y + damage.height).ceil(),
+                        "changed counter pixel ({x}, {y}) falls outside {damage:?}"
+                    );
+                }
+            }
+        }
+        assert!(changed_pixels > 0);
+        assert_eq!(
+            live.apply_bound_text(&updated_count)
+                .unwrap()
+                .changed_elements,
+            0
+        );
+        assert!(render_pending(&mut live, "duplicate count").is_none());
+    }
+
+    #[test]
+    fn component_action_capture_cancels_on_leave_and_release_elsewhere() {
+        let fixture = ComponentActionFixture::new(ShellAction::OverlayToggle, None, None, false);
+        let mut live = fixture.load();
+        let bounds = component_action_bounds(&live);
+        let x = f64::from(bounds.x + bounds.width / 2.0);
+        let y = f64::from(bounds.y + bounds.height / 2.0);
+        live.pointer_move(x, y).unwrap();
+        assert!(live.pointer_primary(true).unwrap());
+        assert!(live.pointer_leave());
+        live.pointer_move(x, y).unwrap();
+        assert!(!live.pointer_primary(false).unwrap());
+        assert!(live.take_action().is_none());
+        assert!(live.pointer_primary(true).unwrap());
+        live.pointer_move(470.0, 90.0).unwrap();
+        assert!(live.pointer_primary(false).unwrap());
+        assert!(live.take_action().is_none());
+        assert_eq!(live.click_count, 0);
+    }
+
+    #[test]
+    fn component_action_boolean_availability_merges_into_one_indexed_control() {
+        let fixture = ComponentActionFixture::new(
+            ShellAction::OverlayToggle,
+            None,
+            Some(StateBindingKey::PowerProfileAvailability),
+            false,
+        );
+        let mut live = fixture.load();
+        assert_eq!(live.built_in_declarations().len(), 1);
+        assert_eq!(
+            live.binding_target_count(StateBindingKey::PowerProfileAvailability),
+            1
+        );
+        let bounds = component_action_bounds(&live);
+        live.pointer_move(f64::from(bounds.x + 5.0), f64::from(bounds.y + 5.0))
+            .unwrap();
+        assert!(!live.pointer_primary(true).unwrap());
+        live.apply_bound_booleans(&[(StateBindingKey::PowerProfileAvailability, Some(true))])
+            .unwrap();
+        assert_eq!(click_component_action(&mut live), LiveAction::ToggleOverlay);
+        live.apply_bound_booleans(&[(StateBindingKey::PowerProfileAvailability, None)])
+            .unwrap();
+        assert!(!live.pointer_primary(true).unwrap());
+        assert!(live.take_action().is_none());
+    }
+
+    #[test]
+    fn component_action_author_disabled_remains_disabled_after_available_snapshot() {
+        let fixture = ComponentActionFixture::new(
+            ShellAction::OverlayToggle,
+            None,
+            Some(StateBindingKey::PowerProfileAvailability),
+            true,
+        );
+        let mut live = fixture.load();
+        live.apply_bound_booleans(&[(StateBindingKey::PowerProfileAvailability, Some(true))])
+            .unwrap();
+        let bounds = component_action_bounds(&live);
+        live.pointer_move(f64::from(bounds.x + 5.0), f64::from(bounds.y + 5.0))
+            .unwrap();
+        assert!(!live.pointer_primary(true).unwrap());
+        assert!(live.take_action().is_none());
+    }
+
+    #[test]
+    fn component_clock_action_retains_exact_root_target_and_rejects_stale_document() {
+        let fixture = ComponentActionFixture::new(
+            ShellAction::ClockToggle,
+            Some("fixture-clock"),
+            None,
+            false,
+        );
+        let mut live = fixture.load();
+        let LiveAction::ClockToggle(target) = click_component_action(&mut live) else {
+            panic!("component clock action did not preserve its finite action");
+        };
+        assert_eq!(target.html_id, "fixture-clock");
+        assert_eq!(target.document_generation, live.document_identity());
+        assert!(live.clock_enabled(&target).unwrap());
+        assert!(live.set_clock_enabled(&target, false).unwrap());
+        assert!(!live.clock_enabled(&target).unwrap());
+        let other = fixture.load();
+        assert!(other.clock_enabled(&target).is_err());
+    }
+
+    #[test]
+    fn component_pipewire_action_derives_existing_guard_and_write_demand() {
+        let fixture = ComponentActionFixture::new(
+            ShellAction::PipeWireAudioToggleMute,
+            Some("pipewire.default_sink"),
+            None,
+            false,
+        );
+        let mut live = fixture.load();
+        let demand = live.pipewire_demand();
+        assert!(
+            demand.service
+                && demand.nodes
+                && demand.defaults
+                && demand.audio_state
+                && demand.audio_writes
+        );
+        assert_eq!(
+            live.binding_target_count(StateBindingKey::PipeWireDefaultSinkCanSetMute),
+            1
+        );
+        let bounds = component_action_bounds(&live);
+        live.pointer_move(f64::from(bounds.x + 5.0), f64::from(bounds.y + 5.0))
+            .unwrap();
+        assert!(!live.pointer_primary(true).unwrap());
+        live.apply_bound_booleans(&[(StateBindingKey::PipeWireDefaultSinkCanSetMute, Some(true))])
+            .unwrap();
+        let LiveAction::PipeWireAudio(request) = click_component_action(&mut live) else {
+            panic!("component mute action did not enter existing audio dispatcher");
+        };
+        assert_eq!(request.target, PipeWireAudioTarget::DefaultSink);
+        assert_eq!(request.operation, PipeWireAudioOperation::ToggleMute);
+        assert_eq!(
+            request.control.document_generation,
+            live.document_identity()
+        );
+        let PipeWireControlLocator::Element(id) = &request.control.locator else {
+            panic!("component mute action should use the ordinary indexed control route");
+        };
+        assert!(id.starts_with(COMPONENT_ACTION_BINDING_ID_PREFIX));
+        assert!(
+            live.apply_pipewire_control_state(&request.control, PipeWireControlState::Pending)
+                .unwrap()
+        );
+        let mut other = fixture.load();
+        assert!(
+            other
+                .apply_pipewire_control_state(&request.control, PipeWireControlState::Failed)
+                .is_err()
+        );
     }
 
     #[test]

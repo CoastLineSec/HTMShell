@@ -1,3 +1,4 @@
+use crate::component_action::{ComponentActionReferenceValue, SurfaceActionReferenceAuthorization};
 use crate::component_resource::{ResourceOriginAssociation, SurfaceResourceOwner};
 use crate::package::{
     PackageAlias, PackageErrorKind, PackageId, PackageLoadError, PackageSchemaSource,
@@ -51,6 +52,77 @@ pub const MAX_COMPONENT_INPUT_ATTRIBUTES: usize = 64;
 pub const MAX_RESOURCE_REFERENCE_VALUES_PER_PREPARED_ROOT: usize = 16_384;
 pub const MAX_STATE_REFERENCE_VALUES_PER_PREPARED_ROOT: usize = 16_384;
 pub const MAX_STATE_REFERENCE_CONSUMER_BINDINGS_PER_PREPARED_ROOT: usize = 50_000;
+pub const MAX_ACTION_REFERENCE_VALUES_PER_PREPARED_ROOT: usize = 16_384;
+pub const MAX_ACTION_EVENT_BINDINGS_PER_PREPARED_ROOT: usize = 50_000;
+
+fn increment_action_count(count: &mut usize, binding: bool) -> Result<(), PackageLoadError> {
+    let (limit, kind, label) = if binding {
+        (
+            MAX_ACTION_EVENT_BINDINGS_PER_PREPARED_ROOT,
+            PackageErrorKind::ComponentActionReferenceConsumerBindingLimit,
+            "event bindings",
+        )
+    } else {
+        (
+            MAX_ACTION_REFERENCE_VALUES_PER_PREPARED_ROOT,
+            PackageErrorKind::ComponentActionReferenceValueLimit,
+            "values",
+        )
+    };
+    let next = count.checked_add(1).ok_or_else(|| {
+        PackageLoadError::new(kind, format!("action-reference {label} count overflowed"))
+    })?;
+    if next > limit {
+        return Err(PackageLoadError::new(
+            kind,
+            format!("prepared root exceeds {limit} action-reference {label}"),
+        ));
+    }
+    *count = next;
+    Ok(())
+}
+
+#[cfg(test)]
+mod action_reference_limit_tests {
+    use super::*;
+
+    #[test]
+    fn action_value_and_binding_counters_accept_exact_limits_and_reject_one_over() {
+        for (binding, limit, kind) in [
+            (
+                false,
+                MAX_ACTION_REFERENCE_VALUES_PER_PREPARED_ROOT,
+                PackageErrorKind::ComponentActionReferenceValueLimit,
+            ),
+            (
+                true,
+                MAX_ACTION_EVENT_BINDINGS_PER_PREPARED_ROOT,
+                PackageErrorKind::ComponentActionReferenceConsumerBindingLimit,
+            ),
+        ] {
+            let mut count = limit - 1;
+            increment_action_count(&mut count, binding).unwrap();
+            assert_eq!(count, limit);
+            assert_eq!(
+                increment_action_count(&mut count, binding)
+                    .unwrap_err()
+                    .kind(),
+                kind
+            );
+            assert_eq!(
+                count, limit,
+                "failed increments must not modify the counter"
+            );
+            let mut overflow = usize::MAX;
+            assert_eq!(
+                increment_action_count(&mut overflow, binding)
+                    .unwrap_err()
+                    .kind(),
+                kind
+            );
+        }
+    }
+}
 
 fn increment_state_consumer_binding_count(count: &mut usize) -> Result<(), PackageLoadError> {
     *count = count.checked_add(1).ok_or_else(|| {
@@ -180,6 +252,8 @@ pub enum ComponentInputType {
     ResourceReference,
     #[serde(rename = "state-reference")]
     StateReference,
+    #[serde(rename = "action-reference")]
+    ActionReference,
 }
 
 impl ComponentInputType {
@@ -193,10 +267,7 @@ impl ComponentInputType {
             "length" => Ok(Self::Length),
             "resource-reference" => Ok(Self::ResourceReference),
             "state-reference" => Ok(Self::StateReference),
-            "action-reference" => Err(PackageLoadError::new(
-                PackageErrorKind::ComponentActionReferenceInputNotSupported,
-                "action-reference component inputs are not supported",
-            )),
+            "action-reference" => Ok(Self::ActionReference),
             _ => Err(PackageLoadError::new(
                 PackageErrorKind::UnsupportedComponentInputType,
                 format!("unsupported component input type `{value}`"),
@@ -214,6 +285,7 @@ impl ComponentInputType {
             Self::Length => "length",
             Self::ResourceReference => "resource-reference",
             Self::StateReference => "state-reference",
+            Self::ActionReference => "action-reference",
         }
     }
 }
@@ -624,6 +696,7 @@ pub enum ComponentInputValue {
     Length(ComponentLength),
     ResourceReference(Arc<ComponentResourceReferenceValue>),
     StateReference(Arc<ComponentStateReferenceValue>),
+    ActionReference(Arc<ComponentActionReferenceValue>),
 }
 
 impl ComponentInputValue {
@@ -637,6 +710,7 @@ impl ComponentInputValue {
             Self::Length(_) => ComponentInputType::Length,
             Self::ResourceReference(_) => ComponentInputType::ResourceReference,
             Self::StateReference(_) => ComponentInputType::StateReference,
+            Self::ActionReference(_) => ComponentInputType::ActionReference,
         }
     }
 
@@ -656,6 +730,7 @@ impl ComponentInputValue {
             Self::Length(value) => std::borrow::Cow::Owned(value.canonical()),
             Self::ResourceReference(value) => std::borrow::Cow::Borrowed(value.deterministic_id()),
             Self::StateReference(value) => std::borrow::Cow::Borrowed(value.deterministic_id()),
+            Self::ActionReference(value) => std::borrow::Cow::Borrowed(value.deterministic_id()),
         }
     }
 }
@@ -853,6 +928,12 @@ enum ComponentInputBindingValue {
     ForwardedState {
         input: ComponentInputName,
     },
+    DirectAction {
+        authorization: Arc<SurfaceActionReferenceAuthorization>,
+    },
+    ForwardedAction {
+        input: ComponentInputName,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -916,6 +997,22 @@ impl ComponentInputBindings {
                     encoder.field("forward-state");
                     encoder.field(input.as_str());
                 }
+                ComponentInputBindingValue::DirectAction { authorization } => {
+                    encoder.field("direct-action");
+                    encoder.field(&authorization.owner().deterministic_string());
+                    encoder.field(authorization.name().as_str());
+                    encoder.field(authorization.action().as_str());
+                    match authorization.target() {
+                        crate::ComponentActionTarget::Clock(target) => {
+                            encoder.shared_string(target)
+                        }
+                        target => encoder.field(target.as_str().unwrap_or("")),
+                    }
+                }
+                ComponentInputBindingValue::ForwardedAction { input } => {
+                    encoder.field("forward-action");
+                    encoder.field(input.as_str());
+                }
             }
         }
         let literal_values: Option<Vec<_>> = values
@@ -928,6 +1025,7 @@ impl ComponentInputBindings {
                     value.as_ref(),
                     ComponentInputValue::ResourceReference(_)
                         | ComponentInputValue::StateReference(_)
+                        | ComponentInputValue::ActionReference(_)
                 ) {
                     return None;
                 }
@@ -984,6 +1082,12 @@ pub(crate) fn parse_component_input_default(
             return Err(PackageLoadError::new(
                 PackageErrorKind::ComponentStateReferenceDefaultForbidden,
                 "state-reference component inputs cannot declare defaults",
+            ));
+        }
+        (ComponentInputType::ActionReference, _) => {
+            return Err(PackageLoadError::new(
+                PackageErrorKind::ComponentActionReferenceDefaultForbidden,
+                "action-reference inputs cannot have defaults",
             ));
         }
         _ => {
@@ -1065,6 +1169,10 @@ fn parse_component_input_literal(
         ComponentInputType::StateReference => Err(PackageLoadError::new(
             PackageErrorKind::ComponentStateReferenceAssignmentMalformed,
             "state-reference inputs require a typed `state:` or `input:` assignment",
+        )),
+        ComponentInputType::ActionReference => Err(PackageLoadError::new(
+            PackageErrorKind::ComponentActionReferenceAssignmentMalformed,
+            "action-reference inputs require a typed action assignment",
         )),
     }
 }
@@ -1596,6 +1704,14 @@ pub(crate) struct ComponentInvocationChild {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ComponentTemplateNode {
+    ActionConsumer {
+        name: QualName,
+        attributes: Vec<Attribute>,
+        children: Arc<[ComponentTemplateNode]>,
+        input: ComponentInputName,
+        enabled_input: Option<ComponentInputName>,
+        source_ordinal: u32,
+    },
     Element {
         name: QualName,
         attributes: Vec<Attribute>,
@@ -1760,6 +1876,14 @@ pub(crate) struct UnresolvedInvocationChild {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum UnresolvedTemplateNode {
+    ActionConsumer {
+        name: QualName,
+        attributes: Vec<Attribute>,
+        children: Vec<UnresolvedTemplateNode>,
+        input: ComponentInputName,
+        enabled_input: Option<ComponentInputName>,
+        source_ordinal: u32,
+    },
     Element {
         name: QualName,
         attributes: Vec<Attribute>,
@@ -1862,6 +1986,7 @@ impl PreparedDocument {
             instances: Vec::with_capacity(self.stats.component_instances),
             descendants: Vec::new(),
             input_consumers: Vec::new(),
+            action_consumers: Vec::new(),
             slot_projections: Vec::new(),
             projected_nodes: Vec::new(),
             fallback_nodes: Vec::new(),
@@ -1869,6 +1994,8 @@ impl PreparedDocument {
             resource_reference_values: 0,
             state_reference_values: 0,
             state_consumer_bindings: 0,
+            action_reference_values: 0,
+            action_event_bindings: 0,
             projection_node_ordinals: BTreeMap::new(),
         };
         let children = instantiate_nodes(
@@ -1898,6 +2025,7 @@ impl PreparedDocument {
             instances: state.instances,
             descendants: state.descendants,
             input_consumers: state.input_consumers,
+            action_consumers: state.action_consumers,
             slot_projections: state.slot_projections,
             projected_nodes: state.projected_nodes,
             fallback_nodes: state.fallback_nodes,
@@ -1932,6 +2060,8 @@ pub struct PreparedDocumentStats {
     pub resource_reference_values: usize,
     pub state_reference_values: usize,
     pub state_consumer_bindings: usize,
+    pub action_reference_values: usize,
+    pub action_event_bindings: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -2198,6 +2328,37 @@ pub struct ComponentInputConsumerRecord {
     state_binding_id: Option<Arc<str>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComponentActionConsumerRecord {
+    instance_id: ComponentInstanceId,
+    node_slot: usize,
+    template_source_ordinal: u32,
+    input: ComponentInputName,
+    action_reference: Arc<ComponentActionReferenceValue>,
+    binding_id: Arc<str>,
+}
+
+impl ComponentActionConsumerRecord {
+    pub fn instance_id(&self) -> &ComponentInstanceId {
+        &self.instance_id
+    }
+    pub fn node_slot(&self) -> usize {
+        self.node_slot
+    }
+    pub fn template_source_ordinal(&self) -> u32 {
+        self.template_source_ordinal
+    }
+    pub fn input(&self) -> &ComponentInputName {
+        &self.input
+    }
+    pub fn action_reference(&self) -> &Arc<ComponentActionReferenceValue> {
+        &self.action_reference
+    }
+    pub fn binding_id(&self) -> &str {
+        &self.binding_id
+    }
+}
+
 impl ComponentInputConsumerRecord {
     pub fn instance_id(&self) -> &ComponentInstanceId {
         &self.instance_id
@@ -2237,6 +2398,7 @@ pub(crate) struct InstantiatedDocument {
     pub instances: Vec<ComponentInstanceRecord>,
     pub descendants: Vec<ComponentDescendantProvenance>,
     pub input_consumers: Vec<ComponentInputConsumerRecord>,
+    pub action_consumers: Vec<ComponentActionConsumerRecord>,
     pub slot_projections: Vec<ComponentSlotProjectionRecord>,
     pub projected_nodes: Vec<ProjectedNodeProvenance>,
     pub fallback_nodes: Vec<ComponentFallbackNodeProvenance>,
@@ -2256,6 +2418,7 @@ struct InstantiationState<'a> {
     instances: Vec<ComponentInstanceRecord>,
     descendants: Vec<ComponentDescendantProvenance>,
     input_consumers: Vec<ComponentInputConsumerRecord>,
+    action_consumers: Vec<ComponentActionConsumerRecord>,
     slot_projections: Vec<ComponentSlotProjectionRecord>,
     projected_nodes: Vec<ProjectedNodeProvenance>,
     fallback_nodes: Vec<ComponentFallbackNodeProvenance>,
@@ -2263,6 +2426,8 @@ struct InstantiationState<'a> {
     resource_reference_values: usize,
     state_reference_values: usize,
     state_consumer_bindings: usize,
+    action_reference_values: usize,
+    action_event_bindings: usize,
     projection_node_ordinals: BTreeMap<ComponentSlotProjectionId, u32>,
 }
 
@@ -2477,6 +2642,64 @@ fn resolve_instance_input_bindings(
                         ),
                     ))
                 }
+                ComponentInputBindingValue::DirectAction { authorization } => {
+                    let id = Arc::from(format!(
+                        "action-input-direct:{}:{}:{}:{}:{}@{}",
+                        state.document_serial,
+                        instance.deterministic_string(),
+                        binding.declaration.name(),
+                        authorization.deterministic_id(state.generation),
+                        invocation_source_ordinal,
+                        state.generation.get()
+                    ));
+                    ComponentInputValue::ActionReference(Arc::new(
+                        ComponentActionReferenceValue::new(
+                            id,
+                            Arc::clone(authorization),
+                            Arc::from([]),
+                        ),
+                    ))
+                }
+                ComponentInputBindingValue::ForwardedAction { input } => {
+                    let caller = caller_inputs
+                        .and_then(|inputs| inputs.get(input))
+                        .and_then(|value| match value {
+                            ComponentInputValue::ActionReference(value) => Some(value),
+                            _ => None,
+                        })
+                        .ok_or_else(|| {
+                            PackageLoadError::new(
+                                PackageErrorKind::ComponentActionReferenceForwardingSourceUnknown,
+                                format!(
+                                    "forwarded action input `{input}` has no concrete caller value"
+                                ),
+                            )
+                        })?;
+                    let id: Arc<str> = Arc::from(format!(
+                        "action-input-forward:{}:{}:{}:{}:{}@{}",
+                        caller.deterministic_id(),
+                        state.document_serial,
+                        instance.deterministic_string(),
+                        binding.declaration.name(),
+                        invocation_source_ordinal,
+                        state.generation.get()
+                    ));
+                    let mut forwarding = caller.forwarding_provenance().to_vec();
+                    if forwarding.len() >= MAX_COMPONENT_NESTING_DEPTH {
+                        return Err(PackageLoadError::new(
+                            PackageErrorKind::ComponentActionReferenceForwardingDepth,
+                            "action-reference forwarding exceeds the component nesting limit",
+                        ));
+                    }
+                    forwarding.push(Arc::clone(&id));
+                    ComponentInputValue::ActionReference(Arc::new(
+                        ComponentActionReferenceValue::new(
+                            id,
+                            Arc::clone(caller.authorization()),
+                            forwarding.into(),
+                        ),
+                    ))
+                }
             })
         };
         if matches!(value.as_ref(), ComponentInputValue::ResourceReference(_)) {
@@ -2514,6 +2737,9 @@ fn resolve_instance_input_bindings(
                     ),
                 ));
             }
+        }
+        if matches!(value.as_ref(), ComponentInputValue::ActionReference(_)) {
+            increment_action_count(&mut state.action_reference_values, false)?;
         }
         resolved.push(ResolvedComponentInput {
             declaration: binding.declaration.clone(),
@@ -2808,6 +3034,7 @@ pub(crate) struct RootSurfaceAssignmentContext<'a> {
     resource_owner: Option<&'a SurfaceResourceOwner>,
     resources: &'a [ComponentResourceDeclaration],
     state_references: &'a [Arc<SurfaceStateReferenceAuthorization>],
+    action_references: &'a [Arc<SurfaceActionReferenceAuthorization>],
 }
 
 impl<'a> RootSurfaceAssignmentContext<'a> {
@@ -2815,11 +3042,13 @@ impl<'a> RootSurfaceAssignmentContext<'a> {
         resource_owner: &'a SurfaceResourceOwner,
         resources: &'a [ComponentResourceDeclaration],
         state_references: &'a [Arc<SurfaceStateReferenceAuthorization>],
+        action_references: &'a [Arc<SurfaceActionReferenceAuthorization>],
     ) -> Self {
         Self {
             resource_owner: Some(resource_owner),
             resources,
             state_references,
+            action_references,
         }
     }
 
@@ -2828,6 +3057,7 @@ impl<'a> RootSurfaceAssignmentContext<'a> {
             resource_owner: None,
             resources: &[],
             state_references: &[],
+            action_references: &[],
         }
     }
 }
@@ -2842,6 +3072,12 @@ pub(crate) fn prepare_root_document(
 ) -> Result<PreparedDocument, PackageLoadError> {
     let document = parse_component_html(html, logical_path)?;
     validate_document_depth(&document, owner.id(), logical_path)?;
+    crate::component_action::validate_surface_action_targets(
+        &document,
+        surface.action_references,
+        owner.id(),
+        logical_path,
+    )?;
     let mut state = RootNormalizationState {
         ordinal: 0,
         inside_template: false,
@@ -2853,6 +3089,7 @@ pub(crate) fn prepare_root_document(
         surface_owner: surface.resource_owner,
         surface_resources: surface.resources,
         surface_state_references: surface.state_references,
+        surface_action_references: surface.action_references,
     };
     let nodes = document
         .get_node(0)
@@ -2902,6 +3139,7 @@ struct RootNormalizationContext<'a> {
     surface_owner: Option<&'a SurfaceResourceOwner>,
     surface_resources: &'a [ComponentResourceDeclaration],
     surface_state_references: &'a [Arc<SurfaceStateReferenceAuthorization>],
+    surface_action_references: &'a [Arc<SurfaceActionReferenceAuthorization>],
 }
 
 #[derive(Clone, Copy)]
@@ -3103,6 +3341,7 @@ fn normalize_component_node(
                     owner,
                     logical_source,
                     mode == ComponentContentMode::InvocationDirect,
+                    &[],
                 )?;
                 if element_attr(element, "srcset").is_some() {
                     return Err(component_error(
@@ -3196,6 +3435,22 @@ fn normalize_component_node(
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            if let Some((input, enabled_input)) = validate_component_action_consumer(
+                element,
+                inputs,
+                owner,
+                logical_source,
+                mode == ComponentContentMode::InvocationDirect,
+            )? {
+                return Ok(UnresolvedTemplateNode::ActionConsumer {
+                    name: element.name.clone(),
+                    attributes: attributes_without_slot(element),
+                    children,
+                    input,
+                    enabled_input,
+                    source_ordinal,
+                });
+            }
             if let Some((consumer_kind, input, value_format)) = validate_component_input_consumer(
                 element,
                 &children,
@@ -3226,6 +3481,7 @@ fn normalize_component_node(
                 owner,
                 logical_source,
                 mode == ComponentContentMode::InvocationDirect,
+                &[],
             )?;
             Ok(UnresolvedTemplateNode::Element {
                 name: element.name.clone(),
@@ -3251,6 +3507,7 @@ fn normalize_root_node(
         surface_owner,
         surface_resources,
         surface_state_references,
+        surface_action_references,
     } = context;
     let source_ordinal = next_ordinal(&mut state.ordinal, owner.id(), logical_path)?;
     let node = document
@@ -3350,6 +3607,7 @@ fn normalize_root_node(
                     surface_resources,
                     &[],
                     surface_state_references,
+                    surface_action_references,
                 )?;
                 let children = node
                     .children
@@ -3399,6 +3657,16 @@ fn normalize_root_node(
                     owner.id(),
                     logical_path,
                     "`input.*` is available only inside a component instance",
+                ));
+            }
+            if element_attr(element, "data-htm-action")
+                .is_some_and(|value| value.starts_with("input:"))
+            {
+                return Err(component_error(
+                    PackageErrorKind::ComponentActionReferenceConsumerWrongType,
+                    owner.id(),
+                    logical_path,
+                    "root-owned markup cannot consume a component action input",
                 ));
             }
             let previous = state.inside_template;
@@ -3643,6 +3911,88 @@ fn parse_surface_state_reference(
     })
 }
 
+fn validate_component_action_consumer(
+    element: &blitz_dom::ElementData,
+    inputs: &[ComponentInputDeclaration],
+    owner: &PackageId,
+    logical_source: &str,
+    allow_slot_routing: bool,
+) -> Result<Option<(ComponentInputName, Option<ComponentInputName>)>, PackageLoadError> {
+    if element_attr(element, BUILTIN_ATTRIBUTE) != Some("action-button") {
+        return Ok(None);
+    }
+    let error = |kind, message: String| component_error(kind, owner, logical_source, message);
+    if element.name.ns != ns!(html) || element.name.local.as_ref() != "button" {
+        return Err(error(
+            PackageErrorKind::ComponentActionReferenceConsumerMalformed,
+            "component action-button requires an ordinary HTML button".into(),
+        ));
+    }
+    validate_static_component_element(
+        element,
+        owner,
+        logical_source,
+        allow_slot_routing,
+        &[BUILTIN_ATTRIBUTE, "data-htm-action", ENABLED_BIND_ATTRIBUTE],
+    )?;
+    let input = element_attr(element, "data-htm-action")
+        .and_then(|value| value.strip_prefix("input:"))
+        .and_then(|value| ComponentInputName::parse(value).ok())
+        .ok_or_else(|| {
+            error(
+                PackageErrorKind::ComponentActionReferenceConsumerMalformed,
+                "component action-button requires `data-htm-action=\"input:<name>\"`".into(),
+            )
+        })?;
+    let declaration = inputs
+        .iter()
+        .find(|value| value.name() == &input)
+        .ok_or_else(|| {
+            error(
+                PackageErrorKind::ComponentActionReferenceConsumerUnknown,
+                format!("component action input `{input}` is not declared"),
+            )
+        })?;
+    if declaration.input_type() != ComponentInputType::ActionReference {
+        return Err(error(
+            PackageErrorKind::ComponentActionReferenceConsumerWrongType,
+            format!("input `{input}` is not action-reference typed"),
+        ));
+    }
+    let enabled_input = element_attr(element, ENABLED_BIND_ATTRIBUTE)
+        .map(|binding| {
+            let name = binding
+                .strip_prefix("input.")
+                .and_then(|name| ComponentInputName::parse(name).ok())
+                .ok_or_else(|| {
+                    error(
+                        PackageErrorKind::ComponentStateReferenceConsumerMalformed,
+                        "component action enabled binding requires `input.<name>`".into(),
+                    )
+                })?;
+            let declaration = inputs
+                .iter()
+                .find(|value| value.name() == &name)
+                .ok_or_else(|| {
+                    error(
+                        PackageErrorKind::ComponentStateReferenceConsumerUnknown,
+                        format!("enabled state input `{name}` is not declared"),
+                    )
+                })?;
+            if declaration.input_type() != ComponentInputType::StateReference
+                || declaration.state_value_type() != Some(ComponentStateValueType::Boolean)
+            {
+                return Err(error(
+                    PackageErrorKind::ComponentStateReferenceConsumerWrongType,
+                    format!("enabled input `{name}` requires a Boolean state-reference"),
+                ));
+            }
+            Ok(name)
+        })
+        .transpose()?;
+    Ok(Some((input, enabled_input)))
+}
+
 fn validate_component_input_consumer(
     element: &blitz_dom::ElementData,
     children: &[UnresolvedTemplateNode],
@@ -3716,6 +4066,7 @@ fn validate_component_input_consumer(
                     | UnresolvedTemplateNode::InputResourceImage { .. }
                     | UnresolvedTemplateNode::Use { .. }
                     | UnresolvedTemplateNode::InputConsumer { .. }
+                    | UnresolvedTemplateNode::ActionConsumer { .. }
             )
         })
     {
@@ -3825,7 +4176,9 @@ fn validate_component_input_consumer(
                 && declaration.state_value_type() == Some(ComponentStateValueType::String)
                 || !matches!(
                     declaration.input_type(),
-                    ComponentInputType::ResourceReference | ComponentInputType::StateReference
+                    ComponentInputType::ResourceReference
+                        | ComponentInputType::StateReference
+                        | ComponentInputType::ActionReference
                 )
         }
         ComponentInputConsumerKind::StateToken => {
@@ -3879,6 +4232,7 @@ fn validate_static_component_element(
     owner: &PackageId,
     logical_source: &str,
     allow_slot_routing: bool,
+    allowed_runtime_attributes: &[&str],
 ) -> Result<(), PackageLoadError> {
     let tag = element.name.local.as_ref();
     if matches!(
@@ -3952,6 +4306,9 @@ fn validate_static_component_element(
             ));
         }
         if name.starts_with("data-htm-") {
+            if allowed_runtime_attributes.contains(&name) {
+                continue;
+            }
             let kind = if name == BUILTIN_ATTRIBUTE
                 || name.contains("bind")
                 || name.contains("action")
@@ -4156,7 +4513,8 @@ fn locate_unresolved_slot(
             } if name == expected => return Some((*source_ordinal, fallback.len())),
             UnresolvedTemplateNode::Slot { .. } => {}
             UnresolvedTemplateNode::Element { children, .. }
-            | UnresolvedTemplateNode::InputConsumer { children, .. } => {
+            | UnresolvedTemplateNode::InputConsumer { children, .. }
+            | UnresolvedTemplateNode::ActionConsumer { children, .. } => {
                 if let Some(found) = locate_unresolved_slot(children, expected) {
                     return Some(found);
                 }
@@ -4198,7 +4556,8 @@ fn unresolved_slot_version(
                 }
                 UnresolvedTemplateNode::Slot { .. } => {}
                 UnresolvedTemplateNode::Element { children, .. }
-                | UnresolvedTemplateNode::InputConsumer { children, .. } => {
+                | UnresolvedTemplateNode::InputConsumer { children, .. }
+                | UnresolvedTemplateNode::ActionConsumer { children, .. } => {
                     if find(children, expected, output) {
                         return true;
                     }
@@ -4430,6 +4789,26 @@ fn serialize_unresolved_nodes(
                 encoder.consumer(name, attributes, *consumer_kind, input, *value_format);
                 serialize_unresolved_nodes(children, encoder);
             }
+            UnresolvedTemplateNode::ActionConsumer {
+                name,
+                attributes,
+                children,
+                input,
+                enabled_input,
+                ..
+            } => {
+                encoder.field("action-consumer");
+                encoder.qualified_name(name);
+                encoder.attributes(attributes);
+                encoder.field(input.as_str());
+                encoder.field(
+                    enabled_input
+                        .as_ref()
+                        .map(ComponentInputName::as_str)
+                        .unwrap_or(""),
+                );
+                serialize_unresolved_nodes(children, encoder);
+            }
         }
     }
 }
@@ -4606,6 +4985,26 @@ fn serialize_component_nodes(
                 encoder.consumer(name, attributes, *consumer_kind, input, *value_format);
                 serialize_component_nodes(children, encoder);
             }
+            ComponentTemplateNode::ActionConsumer {
+                name,
+                attributes,
+                children,
+                input,
+                enabled_input,
+                ..
+            } => {
+                encoder.field("action-consumer");
+                encoder.qualified_name(name);
+                encoder.attributes(attributes);
+                encoder.field(input.as_str());
+                encoder.field(
+                    enabled_input
+                        .as_ref()
+                        .map(ComponentInputName::as_str)
+                        .unwrap_or(""),
+                );
+                serialize_component_nodes(children, encoder);
+            }
         }
     }
 }
@@ -4722,6 +5121,7 @@ fn resolve_nodes(
                         .map(Arc::as_ref)
                         .unwrap_or(&[]),
                     &[],
+                    &[],
                 )?;
                 let children = children
                     .into_iter()
@@ -4767,6 +5167,21 @@ fn resolve_nodes(
                 fallback: resolve_nodes(fallback, owner, context)?.into(),
                 source_ordinal,
             }),
+            UnresolvedTemplateNode::ActionConsumer {
+                name,
+                attributes,
+                children,
+                input,
+                enabled_input,
+                source_ordinal,
+            } => Ok(ComponentTemplateNode::ActionConsumer {
+                name,
+                attributes,
+                children: resolve_nodes(children, owner, context)?.into(),
+                input,
+                enabled_input,
+                source_ordinal,
+            }),
             UnresolvedTemplateNode::InputConsumer {
                 name,
                 attributes,
@@ -4800,13 +5215,16 @@ fn resolve_component_input_bindings(
     caller_resources: &[ComponentResourceDeclaration],
     caller_inputs: &[ComponentInputDeclaration],
     caller_state_references: &[Arc<SurfaceStateReferenceAuthorization>],
+    caller_action_references: &[Arc<SurfaceActionReferenceAuthorization>],
 ) -> Result<ComponentInputBindings, PackageLoadError> {
     let all_defaults = supplied.is_empty()
         && declarations.iter().all(|declaration| {
             declaration.default().is_some()
                 && !matches!(
                     declaration.input_type(),
-                    ComponentInputType::ResourceReference | ComponentInputType::StateReference
+                    ComponentInputType::ResourceReference
+                        | ComponentInputType::StateReference
+                        | ComponentInputType::ActionReference
                 )
         });
     if all_defaults
@@ -5099,6 +5517,83 @@ fn resolve_component_input_bindings(
                 };
                 (value, ComponentInputProvenance::Supplied)
             }
+            Some(literal) if declaration.input_type() == ComponentInputType::ActionReference => {
+                let value = if let Some(alias) = literal.strip_prefix("action:") {
+                    if caller_definition.is_some() || caller_surface.is_none() {
+                        return Err(component_error(
+                            PackageErrorKind::ComponentActionReferenceAliasWrongSurface,
+                            owner,
+                            logical_source,
+                            "only a surface root may establish an action-reference assignment",
+                        ));
+                    }
+                    let alias = ComponentInputName::parse(alias).map_err(|_| {
+                        component_error(
+                            PackageErrorKind::ComponentActionReferenceAssignmentMalformed,
+                            owner,
+                            logical_source,
+                            "action assignment requires one exact surface alias",
+                        )
+                    })?;
+                    let authorization = caller_action_references.iter()
+                        .find(|authorization| authorization.name() == &alias).cloned()
+                        .ok_or_else(|| component_error(
+                            PackageErrorKind::ComponentActionReferenceAliasUnknown,
+                            owner, logical_source,
+                            format!("component `{component}` input `{}` references unknown surface action alias `{alias}`", declaration.name()),
+                        ))?;
+                    ComponentInputBindingValue::DirectAction { authorization }
+                } else if literal.starts_with("input:") {
+                    let input = parse_component_input_reference(literal, owner, logical_source)
+                        .map_err(|_| {
+                            component_error(
+                                PackageErrorKind::ComponentActionReferenceAssignmentMalformed,
+                                owner,
+                                logical_source,
+                                "action forwarding requires `input:<name>`",
+                            )
+                        })?;
+                    if caller_definition.is_none() {
+                        return Err(component_error(
+                            PackageErrorKind::ComponentActionReferenceForwardingSourceWrongType,
+                            owner,
+                            logical_source,
+                            "surface roots cannot forward a component input",
+                        ));
+                    }
+                    let source = caller_inputs
+                        .iter()
+                        .find(|value| value.name() == &input)
+                        .ok_or_else(|| {
+                            component_error(
+                                PackageErrorKind::ComponentActionReferenceForwardingSourceUnknown,
+                                owner,
+                                logical_source,
+                                format!("forwarded input `{input}` is not declared"),
+                            )
+                        })?;
+                    if source.input_type() != ComponentInputType::ActionReference {
+                        return Err(component_error(
+                            PackageErrorKind::ComponentActionReferenceForwardingSourceWrongType,
+                            owner,
+                            logical_source,
+                            format!("input `{input}` is not action-reference typed"),
+                        ));
+                    }
+                    ComponentInputBindingValue::ForwardedAction { input }
+                } else {
+                    return Err(component_error(
+                        PackageErrorKind::ComponentActionReferenceAssignmentMalformed,
+                        owner,
+                        logical_source,
+                        format!(
+                            "component `{component}` input `{}` requires `action:<alias>` or `input:<name>`",
+                            declaration.name()
+                        ),
+                    ));
+                };
+                (value, ComponentInputProvenance::Supplied)
+            }
             Some(literal) => (
                 ComponentInputBindingValue::Literal(Arc::new(
                     parse_component_input_literal(declaration.input_type(), literal).map_err(
@@ -5128,6 +5623,8 @@ fn resolve_component_input_bindings(
                             PackageErrorKind::ComponentResourceReferenceAssignmentMissing
                         } else if declaration.input_type() == ComponentInputType::StateReference {
                             PackageErrorKind::ComponentStateReferenceAssignmentMissing
+                        } else if declaration.input_type() == ComponentInputType::ActionReference {
+                            PackageErrorKind::ComponentActionReferenceAssignmentMissing
                         } else {
                             PackageErrorKind::ComponentInputMissingRequired
                         },
@@ -5311,6 +5808,7 @@ fn validate_prepared_expansion(
     enum ValidationInputValue {
         Resource(ValidationResourceValue),
         State(Arc<SurfaceStateReferenceAuthorization>),
+        Action(Arc<SurfaceActionReferenceAuthorization>),
     }
 
     type ValidationInputs = BTreeMap<ComponentInputName, ValidationInputValue>;
@@ -5331,6 +5829,8 @@ fn validate_prepared_expansion(
         resource_reference_values: usize,
         state_reference_values: usize,
         state_consumer_bindings: usize,
+        action_reference_values: usize,
+        action_event_bindings: usize,
         resource_reference_origins:
             BTreeMap<PreparedResourceReferenceBindingKey, ResourceOriginAssociation>,
     }
@@ -5469,8 +5969,29 @@ fn validate_prepared_expansion(
                     }
                     value
                 }
+                ComponentInputBindingValue::DirectAction { authorization } => {
+                    ValidationInputValue::Action(Arc::clone(authorization))
+                }
+                ComponentInputBindingValue::ForwardedAction { input } => {
+                    let value = caller_inputs.get(input).cloned().ok_or_else(|| {
+                        PackageLoadError::new(
+                            PackageErrorKind::ComponentActionReferenceForwardingSourceUnknown,
+                            format!("forwarded action input `{input}` has no value"),
+                        )
+                    })?;
+                    if !matches!(value, ValidationInputValue::Action(_)) {
+                        return Err(PackageLoadError::new(
+                            PackageErrorKind::ComponentActionReferenceForwardingSourceWrongType,
+                            format!("forwarded input `{input}` is not an action reference"),
+                        ));
+                    }
+                    value
+                }
             };
             match &value {
+                ValidationInputValue::Action(_) => {
+                    increment_action_count(&mut state.action_reference_values, false)?;
+                }
                 ValidationInputValue::Resource(_) => {
                     state.resource_reference_values = state
                         .resource_reference_values
@@ -5542,6 +6063,55 @@ fn validate_prepared_expansion(
         for node in nodes {
             add_expanded(state, 1)?;
             match node {
+                ComponentTemplateNode::ActionConsumer {
+                    children,
+                    input,
+                    enabled_input,
+                    ..
+                } => {
+                    let Some(ValidationInputValue::Action(authorization)) =
+                        current_inputs.get(input)
+                    else {
+                        return Err(PackageLoadError::new(
+                            PackageErrorKind::ComponentActionReferenceConsumerWrongType,
+                            format!("action consumer `{input}` has no action reference"),
+                        ));
+                    };
+                    increment_action_count(&mut state.action_event_bindings, true)?;
+                    if let Some(enabled) = enabled_input {
+                        let Some(ValidationInputValue::State(state_authorization)) =
+                            current_inputs.get(enabled)
+                        else {
+                            return Err(PackageLoadError::new(
+                                PackageErrorKind::ComponentStateReferenceConsumerWrongType,
+                                format!(
+                                    "enabled consumer `{enabled}` has no Boolean state reference"
+                                ),
+                            ));
+                        };
+                        if state_authorization.value_type() != ComponentStateValueType::Boolean
+                            || authorization
+                                .required_enabled_binding()
+                                .is_some_and(|required| required != state_authorization.source())
+                        {
+                            return Err(PackageLoadError::new(
+                                PackageErrorKind::ComponentActionReferenceConsumerBindingInvalid,
+                                format!(
+                                    "action input `{input}` enabled input `{enabled}` does not match its required Boolean source"
+                                ),
+                            ));
+                        }
+                        increment_state_consumer_binding_count(&mut state.state_consumer_bindings)?;
+                    }
+                    visit(
+                        children,
+                        state,
+                        depth,
+                        path,
+                        current_inputs,
+                        active_projections,
+                    )?;
+                }
                 ComponentTemplateNode::Element { children, .. } => {
                     visit(
                         children,
@@ -5717,6 +6287,8 @@ fn validate_prepared_expansion(
         resource_reference_values: 0,
         state_reference_values: 0,
         state_consumer_bindings: 0,
+        action_reference_values: 0,
+        action_event_bindings: 0,
         resource_reference_origins: BTreeMap::new(),
     };
     visit(
@@ -5736,6 +6308,8 @@ fn validate_prepared_expansion(
         resource_reference_values: state.resource_reference_values,
         state_reference_values: state.state_reference_values,
         state_consumer_bindings: state.state_consumer_bindings,
+        action_reference_values: state.action_reference_values,
+        action_event_bindings: state.action_event_bindings,
     };
     Ok((
         stats,
@@ -5777,6 +6351,106 @@ fn instantiate_nodes(
     let mut created = Vec::new();
     for node in nodes {
         match node {
+            ComponentTemplateNode::ActionConsumer {
+                name,
+                attributes,
+                children,
+                input,
+                enabled_input,
+                source_ordinal,
+            } => {
+                let instance = context.instance.ok_or_else(|| {
+                    PackageLoadError::new(
+                        PackageErrorKind::ComponentActionReferenceConsumerBindingInvalid,
+                        "action consumer has no owning component instance",
+                    )
+                })?;
+                let inputs = context.inputs.ok_or_else(|| {
+                    PackageLoadError::new(
+                        PackageErrorKind::ComponentActionReferenceConsumerBindingInvalid,
+                        "action consumer has no component input map",
+                    )
+                })?;
+                let reference = inputs
+                    .get(input)
+                    .and_then(|value| match value {
+                        ComponentInputValue::ActionReference(value) => Some(Arc::clone(value)),
+                        _ => None,
+                    })
+                    .ok_or_else(|| {
+                        PackageLoadError::new(
+                            PackageErrorKind::ComponentActionReferenceConsumerWrongType,
+                            format!(
+                                "component action input `{input}` has no resolved action value"
+                            ),
+                        )
+                    })?;
+                let slot = document
+                    .mutate()
+                    .create_element(name.clone(), attributes.clone());
+                record_descendant(context.instance, *source_ordinal, slot, placement, state);
+                let child_slots = instantiate_nodes(
+                    document,
+                    children,
+                    context,
+                    active_projections,
+                    placement,
+                    invocation_path,
+                    state,
+                )?;
+                document.mutate().append_children(slot, &child_slots);
+                increment_action_count(&mut state.action_event_bindings, true)?;
+                let binding_id = Arc::from(format!(
+                    "action-consumer:{}:{}:{}:{}:primary-activation:{}",
+                    state.document_serial,
+                    instance.deterministic_string(),
+                    slot,
+                    reference.deterministic_id(),
+                    source_ordinal
+                ));
+                state.action_consumers.push(ComponentActionConsumerRecord {
+                    instance_id: instance.clone(),
+                    node_slot: slot,
+                    template_source_ordinal: *source_ordinal,
+                    input: input.clone(),
+                    action_reference: reference,
+                    binding_id,
+                });
+                if let Some(enabled) = enabled_input {
+                    let reference = inputs
+                        .get(enabled)
+                        .and_then(|value| match value {
+                            ComponentInputValue::StateReference(value) => Some(Arc::clone(value)),
+                            _ => None,
+                        })
+                        .ok_or_else(|| {
+                            PackageLoadError::new(
+                                PackageErrorKind::ComponentStateReferenceConsumerWrongType,
+                                format!(
+                                    "action enabled input `{enabled}` has no Boolean state value"
+                                ),
+                            )
+                        })?;
+                    increment_state_consumer_binding_count(&mut state.state_consumer_bindings)?;
+                    state.input_consumers.push(ComponentInputConsumerRecord {
+                        instance_id: instance.clone(),
+                        node_slot: slot,
+                        template_source_ordinal: *source_ordinal,
+                        kind: ComponentInputConsumerKind::BooleanEnabled,
+                        input: enabled.clone(),
+                        state_binding_id: Some(Arc::from(format!(
+                            "state-consumer:{}:{}:{}:{}:boolean-enabled:{}",
+                            state.document_serial,
+                            instance.deterministic_string(),
+                            slot,
+                            reference.deterministic_id(),
+                            source_ordinal
+                        ))),
+                        state_reference: Some(reference),
+                    });
+                }
+                created.push(slot);
+            }
             ComponentTemplateNode::Text {
                 value,
                 source_ordinal,

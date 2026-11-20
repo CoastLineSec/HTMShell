@@ -2,7 +2,7 @@
 
 HTMShell schema version 2 packages can export inert, reusable HTML fragments. A component definition is parsed and validated once while an immutable package snapshot candidate is built. An explicit `htm-use` then creates a fresh instance by cloning normalized template nodes. No source text is substituted or reparsed per instance.
 
-Components may declare bounded literal, required resource-reference, or required state-reference inputs, up to 32 default or named content slots, up to 16 package-owned stylesheets, and up to 32 static raster or simple SVG resources. Surfaces may declare up to 32 strict local resources and 64 strict local state aliases for typed assignment. Components still have no local IDs, local state, implicit actions or service discovery, repeat integration, SVG subresources, CSS URL assets, or fonts.
+Components may declare bounded literal inputs and required resource-reference, state-reference, or action-reference inputs, up to 32 default or named content slots, up to 16 package-owned stylesheets, and up to 32 static raster or simple SVG resources. Surfaces may declare up to 32 strict local resources, 64 strict local state aliases, and 64 strict local action aliases for typed assignment. Components still have no local IDs, local state or action definitions, implicit actions or service discovery, repeat integration, SVG subresources, CSS URL assets, or fonts.
 
 ## Export a definition
 
@@ -54,7 +54,7 @@ Both `shell` and `library` packages may declare an optional ordered `components`
 }
 ```
 
-Each entry has `name`, `source`, an optional ordered `inputs` array of literal, required resource-reference, or required state-reference declarations, an optional ordered `slots` array, an optional ordered `styles` array, and an optional ordered `resources` array. The manifest owns the public export, input, slot, stylesheet association, and resource association tables. A template found in a file is not exported implicitly.
+Each entry has `name`, `source`, an optional ordered `inputs` array of literal or required reference declarations, an optional ordered `slots` array, an optional ordered `styles` array, and an optional ordered `resources` array. The manifest owns the public export, input, slot, stylesheet association, and resource association tables. A template found in a file is not exported implicitly.
 
 Only the root shell package owns surfaces and topology. A library component always renders inside the root-owned document that explicitly instantiates it.
 
@@ -84,8 +84,8 @@ A definition may contain ordinary text and layout elements, ordinary classes, in
 
 The component profile rejects:
 
-- `action-button`, `clock-text`, `repeat`, `range-control`, `peak-monitor`, and contextual repeat forms;
-- direct service state names, action references, service references, and runtime `data-htm-*` behavior outside the exact state-reference consumers;
+- `clock-text`, `repeat`, `range-control`, `peak-monitor`, and contextual repeat forms;
+- direct service state names, direct action names, service references, and runtime `data-htm-*` behavior outside the exact state-reference consumers and passed `action-button` actions;
 - undeclared or duplicate `slot` elements, invalid slot names or routing, nested slot fallback, and slot elements outside component definitions;
 - `id`, `for`, fragment references, and supported ARIA local-reference attributes;
 - scripts, style elements, stylesheet links, `@import`, `url()`, and URL-valued CSS;
@@ -109,7 +109,7 @@ It can use a direct library dependency through the declaring package's alias:
 
 A nested component resolves references in its definition owner's package scope. Bare references select an export in that package. Qualified references use one direct dependency alias from that package. Parent aliases, transitive aliases, package IDs, filesystem paths, `self`, and `root` do not leak into the scope.
 
-`htm-use` requires one `component` attribute. Its only other accepted attributes are declared `input-*` assignments. Literal inputs accept typed literals. Resource-reference inputs accept caller-local `resource:name` or static `input:name` forwarding. State-reference inputs accept surface-local `state:name` assignment at a root or static `input:name` forwarding inside a component. It accepts no `id`, `class`, `style`, or unprefixed input. Renderable direct children are accepted only when they route to a declared slot. Unknown references, attributes, inputs, slots, or unroutable content reject the complete candidate. Schema version 1 and manifestless headless roots cannot use `htm-use`.
+`htm-use` requires one `component` attribute. Its only other accepted attributes are declared `input-*` assignments. Literal inputs accept typed literals. Resource-reference inputs accept caller-local `resource:name` or static `input:name` forwarding. State-reference inputs accept surface-local `state:name` assignment at a root or static `input:name` forwarding inside a component. Action-reference inputs accept surface-local `action:name` assignment at a root or static `input:name` forwarding inside a component. It accepts no `id`, `class`, `style`, or unprefixed input. Renderable direct children are accepted only when they route to a declared slot. Unknown references, attributes, inputs, slots, or unroutable content reject the complete candidate. Schema version 1 and manifestless headless roots cannot use `htm-use`.
 
 ## Literal inputs
 
@@ -162,7 +162,7 @@ Each instance owns an immutable input map in declaration order. Required inputs 
 
 Immutable declarations, default payloads, and literal-only map backing may be
 shared across instances and outputs. Instance and consumer ownership remain
-local. Concrete resource- and state-reference values are specialized separately
+local. Concrete resource-, state-, and action-reference values are specialized separately
 for each document and are not shared as literal maps.
 
 Components consume a value only through their nearest host's `input.<name>` namespace. `state-text` can display the canonical value of all six types, `state-token` accepts `token` and `boolean`, and `state-value` accepts `number` with raw formatting. These local consumers create no global state key, subscription, action lookup, or native-service demand:
@@ -176,7 +176,7 @@ Components consume a value only through their nearest host's `input.<name>` name
 </template>
 ```
 
-Nested components receive only their own declared values. Literal parent inputs are not inherited or forwarded. Placeholder scanning, interpolation, expressions, and action-reference inputs do not exist.
+Nested components receive only their own declared values. Literal parent inputs are not inherited or forwarded. Placeholder scanning, interpolation, and expressions do not exist.
 
 ## Resource-reference inputs
 
@@ -275,6 +275,68 @@ Component-owned and fallback nodes consume a received value through the existing
 Candidate preparation resolves authorization, assignment, forwarding, and consumer plans without activating subscriptions. Live bindings activate after publication and reuse the existing provider snapshots, demand accounting, equal-value suppression, batching, and output-local frame scheduling. Temporary provider unavailability preserves the binding and uses the source's existing typed unavailable projection. Closed retained overlays may retain demand and update retained DOM state but present no frames while closed.
 
 See the [state-reference input reference](../types/HTMShell.Component/StateReferenceInput.md) for the eligible source table, exact consumer compatibility, identities, lifecycle, and limits.
+
+## Action-reference inputs
+
+A reusable component may require one parameterless, surface-authorized action:
+
+```json
+{
+  "name": "activate",
+  "type": "action-reference",
+  "required": true
+}
+```
+
+There is no optional, default, null, parameter, or `valueType` form. A schema
+version 2 surface authorizes up to 64 aliases in `actionReferences`:
+
+```json
+"actionReferences": [
+  { "name": "show-details", "source": "overlay.toggle" }
+]
+```
+
+Each entry has exactly `name`, `source`, and `target` only when required by the
+finite action. The first profile supports 14 existing overlay, Clock, power
+profile, and non-contextual PipeWire actions. Clock actions require an exact
+same-document root `clock-text` ID. PipeWire mute actions require an exact default
+sink or source role. Contextual actions and arbitrary targets are excluded.
+
+A surface assigns `input-activate="action:show-details"`. Components cannot name
+an alias, service action, or target directly. They can only forward a received
+action to an action-reference input with `input-activate="input:activate"`.
+
+A component-owned or fallback button consumes that input:
+
+```html
+<button type="button"
+        data-htm-element="action-button"
+        data-htm-action="input:activate">Details</button>
+```
+
+No component-local ID or `data-htm-target` is allowed. A primary pointer press and
+release on the same live enabled button dispatch once through the existing finite
+dispatcher. Keyboard and raw pointer-phase bindings are not added. Passed Boolean
+state can control `data-htm-enabled-bind="input.ready"`; PipeWire's required guards
+are derived from the resolved action and cannot be bypassed.
+
+The source action remains host- or provider-owned. Each event binding belongs to
+the final component instance. Projection retains caller scope; fallback retains
+callee scope. Candidate validation creates immutable plans only. Unused aliases,
+assignments, and forwarding create no new demand or invocation. Live activation,
+generation checks, service confirmation, cancellation, closed-overlay suppression,
+and output-local teardown reuse the existing host lifecycle.
+
+See [action-reference inputs](../types/HTMShell.Component/ActionReferenceInput.md)
+for the exact action/target table, availability, ownership, identities, and limits.
+
+The [package graph example](../../examples/package-graph/shell.json) keeps its
+existing Details, Update, and Close controls, but implements them as reusable
+component buttons. Details receives a surface-authorized overlay action through
+two forwarding components. Update and Close use direct assignments to the same
+leaf definition. Each successful Update click increments the Activations counter
+above the buttons.
 
 ## Content slots
 
@@ -448,6 +510,9 @@ All package manifests, component sources, component references, component cycles
 | State-reference aliases per surface | 64 |
 | Concrete state-reference values per prepared root | 16,384 |
 | State consumer bindings per prepared root | 50,000 |
+| Action-reference aliases per surface | 64 |
+| Concrete action-reference values per prepared root | 16,384 |
+| Action event bindings per prepared root | 50,000 |
 | Slots per component | 32 |
 | Slot name | 64 bytes |
 | Stylesheets per component | 16 |
@@ -476,4 +541,4 @@ Component references form a separately validated dependency graph. Direct, indir
 
 See the [package graph example](../../examples/package-graph/shell.json), the [local package guide](packages.md), the [`HTMShell.Component`](../types/HTMShell.Component/README.md) reference, the [component input reference](../types/HTMShell.Component/Input.md), the [resource-reference input reference](../types/HTMShell.Component/ResourceReferenceInput.md), the [state-reference input reference](../types/HTMShell.Component/StateReferenceInput.md), the [slot reference](../types/HTMShell.Component/Slot.md), the [component style reference](../types/HTMShell.Component/Style.md), and the [component resource reference](../types/HTMShell.Component/Resource.md).
 
-Local ID scoping, host styling, slotted-content selectors, package-global library styles, dynamic state rebinding, action-reference inputs, repeat or contextual state integration, advanced or subresource-bearing component SVG, CSS URL assets, fonts, optional reference inputs, and hot reload remain unavailable.
+Local ID scoping, host styling, slotted-content selectors, package-global library styles, dynamic state rebinding, parameterized or component-local actions, repeat or contextual state integration, advanced or subresource-bearing component SVG, CSS URL assets, fonts, optional reference inputs, and hot reload remain unavailable.

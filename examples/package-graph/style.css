@@ -56,6 +56,10 @@ body {
   border-radius: 6px;
 }
 
+.overlay-update-count {
+  font-weight: 600;
+}
+
 button {
   margin: 6px;
   padding: 8px 12px;

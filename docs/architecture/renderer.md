@@ -122,6 +122,10 @@ transformed spatial, or uncertain changes use a complete GPU render. A partial
 transaction becomes current only after all selected tiles have rendered and
 copied successfully.
 
+Inline text damage uses the bounds of the layout root that paints the glyphs.
+Nested inline elements can own text without owning its layout. The bounds use
+the layout root's border and padding inset once, matching the paint origin.
+
 Swapchain image contents are never assumed to persist and buffer age is not
 used. Every acquired image is populated completely from the current backing by
 a GPU conversion pass. That pass handles RGBA or BGRA channel order, sRGB or

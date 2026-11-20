@@ -73,6 +73,36 @@
       ]
     },
     {
+      "name": "action-forwarder",
+      "source": "components/badge-label.html",
+      "inputs": [
+        {
+          "name": "activate",
+          "type": "action-reference",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "action-control",
+      "source": "components/badge-label.html",
+      "inputs": [
+        {
+          "name": "label",
+          "type": "string",
+          "required": true
+        },
+        {
+          "name": "activate",
+          "type": "action-reference",
+          "required": true
+        }
+      ],
+      "styles": [
+        "components/action-control.css"
+      ]
+    },
+    {
       "name": "resource-image",
       "source": "components/badge-label.html",
       "inputs": [

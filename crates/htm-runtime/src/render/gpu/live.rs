@@ -2755,6 +2755,208 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a physical Vulkan or GLES adapter; run serially"]
+    fn package_graph_inline_counter_partial_backing_matches_fresh_full_render() {
+        let manifest =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/package-graph/shell.json");
+        let snapshot = PackageSnapshotLoader::new()
+            .load_manifest(manifest)
+            .unwrap();
+        let overlay = snapshot
+            .root_manifest()
+            .unwrap()
+            .surfaces
+            .iter()
+            .find(|surface| surface.id() == "overlay")
+            .unwrap();
+        let (width, height) = (3440, 1328);
+        let mut live = LiveDocument::load_surface_snapshot(
+            Arc::clone(&snapshot),
+            overlay,
+            LiveDocumentKind::TransientOverlay,
+            width,
+            height,
+        )
+        .unwrap();
+        let request = crate::LiveRenderRequest::new(width, height, 120).unwrap();
+        let mut backend = VelloOffscreenRenderer::new(false).unwrap();
+        assert_ne!(
+            backend.info().device_type,
+            "Cpu",
+            "physical adapter required"
+        );
+        let layout = proof_layout(&backend.device);
+        let mut backing = persistent_backing_for_size(&backend, &layout, width, height);
+
+        live.apply_bound_text(&[
+            (StateBindingKey::ClockTime, "10:01".to_owned()),
+            (StateBindingKey::OverlayStatus, "Overlay: open".to_owned()),
+            (
+                StateBindingKey::OverlayActivationCount,
+                "Activations: 0".to_owned(),
+            ),
+        ])
+        .unwrap();
+        let initial = live
+            .prepare_gpu_pending_for(request, 93, 1)
+            .unwrap()
+            .unwrap();
+        let initial_plan = initial.plan();
+        let initial_prepared = GpuPreparedScene::from_cpu(
+            initial_plan.document,
+            initial.prepared().prepared.clone(),
+            initial_plan.scene.live_resources(),
+            collect_effect_plans(&initial_plan.scene),
+        );
+        let initial_decision = select_damage_work(initial_plan, false, true);
+        update_persistent_backing(
+            &mut backend,
+            &mut backing,
+            &initial_prepared,
+            initial_plan,
+            &initial_decision,
+        )
+        .unwrap();
+        backing.initialized = true;
+        backing.revision = Some(initial_plan.scene_revision);
+        backing.force_full_repaint = false;
+        let initial_pixels = read_texture(
+            &backend.device,
+            &backend.queue,
+            &backing.current.texture,
+            width,
+            height,
+        );
+        live.accept_gpu_frame(initial);
+
+        // Updating this root-owned inline consumer must exercise retained damage,
+        // not the component Clock binding's conservative full-repaint path.
+        let mutation = live
+            .apply_bound_text(&[(
+                StateBindingKey::OverlayActivationCount,
+                "Activations: 1".to_owned(),
+            )])
+            .unwrap();
+        assert_eq!(mutation.changed_elements, 1);
+        assert_eq!(
+            live.element_text("overlay-update-count").unwrap(),
+            "Activations: 1"
+        );
+        let updated = live
+            .prepare_gpu_pending_for(request, 93, 1)
+            .unwrap()
+            .unwrap();
+        let updated_plan = updated.plan();
+        let updated_prepared = GpuPreparedScene::from_cpu(
+            updated_plan.document,
+            updated.prepared().prepared.clone(),
+            updated_plan.scene.live_resources(),
+            collect_effect_plans(&updated_plan.scene),
+        );
+        let partial_decision = select_damage_work(updated_plan, true, false);
+        assert!(
+            matches!(partial_decision, DamageRenderDecision::Partial { .. }),
+            "inline counter mutation must retain partial GPU work: {partial_decision:?}"
+        );
+        let update = update_persistent_backing(
+            &mut backend,
+            &mut backing,
+            &updated_prepared,
+            updated_plan,
+            &partial_decision,
+        )
+        .unwrap();
+        assert!(update.selected_tiles > 0);
+        assert!(update.rasterized_pixels < update.surface_pixels);
+        let actual = read_texture(
+            &backend.device,
+            &backend.queue,
+            &backing.current.texture,
+            width,
+            height,
+        );
+
+        // The full reference deliberately ignores the computed damage. Using
+        // the same partial decision for both images would hide missing glyphs.
+        let mut fresh = persistent_backing_for_size(&backend, &layout, width, height);
+        let full_decision = select_damage_work(updated_plan, false, true);
+        assert!(matches!(
+            full_decision,
+            DamageRenderDecision::FullGpu { .. }
+        ));
+        update_persistent_backing(
+            &mut backend,
+            &mut fresh,
+            &updated_prepared,
+            updated_plan,
+            &full_decision,
+        )
+        .unwrap();
+        let expected = read_texture(
+            &backend.device,
+            &backend.queue,
+            &fresh.current.texture,
+            width,
+            height,
+        );
+        let (initial_pixels, initial_remainder) = initial_pixels.as_chunks::<4>();
+        let (actual, actual_remainder) = actual.as_chunks::<4>();
+        let (expected, expected_remainder) = expected.as_chunks::<4>();
+        assert!(initial_remainder.is_empty());
+        assert!(actual_remainder.is_empty());
+        assert!(expected_remainder.is_empty());
+        let pixel_count = width as usize * height as usize;
+        assert_eq!(initial_pixels.len(), pixel_count);
+        assert_eq!(actual.len(), pixel_count);
+        assert_eq!(expected.len(), pixel_count);
+        // RGB under zero alpha cannot contribute to presentation. Padding
+        // behind rounded clips can retain different invisible channel values.
+        let differs_visibly =
+            |left: &[u8; 4], right: &[u8; 4]| (left[3] != 0 || right[3] != 0) && left != right;
+        let full_changed_pixels = initial_pixels
+            .iter()
+            .zip(expected)
+            .filter(|(before, after)| differs_visibly(before, after))
+            .count();
+        assert!(
+            full_changed_pixels > 0,
+            "full rendering must visibly change the counter"
+        );
+        let partial_changed_pixels = initial_pixels
+            .iter()
+            .zip(actual)
+            .filter(|(before, after)| differs_visibly(before, after))
+            .count();
+        assert!(
+            partial_changed_pixels > 0,
+            "partial rendering left the old counter pixels unchanged"
+        );
+        let mismatched_pixels: Vec<_> = actual
+            .iter()
+            .zip(expected)
+            .enumerate()
+            .filter(|(_, (partial, full))| differs_visibly(partial, full))
+            .take(8)
+            .map(|(pixel, (partial, full))| {
+                let (x, y) = (pixel % width as usize, pixel / width as usize);
+                (x, y, partial, full, initial_pixels[pixel])
+            })
+            .collect();
+        assert!(
+            mismatched_pixels.is_empty(),
+            "partial/full mismatches (x, y, partial, full, initial): {mismatched_pixels:?}; damage={:?}; adapter={:?}",
+            updated_plan.damage,
+            backend.info(),
+        );
+        live.accept_gpu_frame(updated);
+        assert!(
+            live.prepare_gpu_pending_for(request, 93, 1)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
     #[ignore = "requires a compatible Vulkan or GLES adapter"]
     fn native_color_filter_partial_backing_matches_fresh_full_render() {
         let mut backend =

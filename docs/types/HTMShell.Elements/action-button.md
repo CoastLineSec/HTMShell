@@ -21,7 +21,7 @@
 | Item | Requirement |
 | --- | --- |
 | Allowed tag | `button` |
-| `id` | Required, nonempty, and unique in the document |
+| `id` | Required, nonempty, and unique for root declarations; forbidden on component-owned declarations |
 | `data-htm-element` | Must be `action-button` |
 | `data-htm-action` | Required approved action |
 | `data-htm-target` | Required for clock and external PipeWire audio actions, forbidden where the action defines no target |
@@ -30,9 +30,30 @@
 
 The action must be permitted from the document's surface kind. Other HTMShell behavior attributes are rejected.
 
+## Component consumption
+
+A component-owned or fallback button can invoke only a required
+[action-reference input](../HTMShell.Component/ActionReferenceInput.md):
+
+```html
+<button type="button"
+        data-htm-element="action-button"
+        data-htm-action="input:activate">Details</button>
+```
+
+It has no public ID or `data-htm-target`. The surface has already authorized and
+resolved the action and exact target. Components cannot use direct action names
+or discover surface aliases. Static forwarding does not change that authority.
+A passed Boolean state reference may use `data-htm-enabled-bind="input.ready"`.
+PipeWire's required availability guard is derived internally, and an explicit
+enabled reference must resolve to that same required finite source.
+
 ## Interaction
 
 A left-button press captures the deepest eligible action button under the logical pointer position. A release dispatches exactly once only when it resolves to the same live button.
+
+This is primary pointer activation only. Keyboard activation, secondary click,
+scroll, drag, hover-triggered actions, and arbitrary callbacks are not supported.
 
 Images, labels, and token elements nested inside the button resolve to their owning button. Releasing elsewhere does not dispatch.
 

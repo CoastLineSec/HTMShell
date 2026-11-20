@@ -36,11 +36,9 @@
         input-time="state:current-time"></htm-use>
       <span class="literal-state-sibling">Literal sibling</span>
       <span id="output-label" data-htm-element="state-text" data-htm-bind="output.label">Output</span>
-      <button
-        id="overlay-toggle"
-        type="button"
-        data-htm-element="action-button"
-        data-htm-action="overlay.toggle">Details</button>
+      <htm-use
+        component="controls.action-forwarder"
+        input-activate="action:details-toggle"></htm-use>
     </main>
   </body>
 </html>

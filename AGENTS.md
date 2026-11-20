@@ -24,8 +24,9 @@ unavailable historical instruction file.
   discard, amend, stage, commit, or push unless the user authorizes that action.
 - Keep private research, plans, logs, and fixtures under ignored `.internal/`.
   Never stage them. Public documentation must not depend on private files.
-- For an authorized correction series, keep one finding per commit and record
-  the focused regression and its result. Do not claim an unrun check passed.
+- Commit each completed feature or cohesive correction once, including its
+  tests and documentation. Do not split it into micro-commits. Record the
+  focused regression and its result; do not claim an unrun check passed.
 - Keep the controlled Blitz pin and local dependency patches unless a
   dependency change is explicitly within scope. The local `vello_encoding`
   patch is not a second renderer executable.

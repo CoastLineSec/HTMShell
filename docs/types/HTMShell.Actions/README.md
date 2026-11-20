@@ -12,3 +12,10 @@ The `HTMShell.Actions` module lists typed actions accepted by [`action-button`](
 - [`PipeWirePeaks`](PipeWirePeaks.md): Enable, disable, or toggle one explicit peak monitor.
 
 Actions are validated against their source surface during document initialization and again at dispatch.
+
+A surface can pass one of the 14 non-contextual parameterless actions through a
+strict local `actionReferences` alias and required
+[action-reference input](../HTMShell.Component/ActionReferenceInput.md). The
+component receives only that resolved action and exact target, never this action
+table, a registry, or authority to construct another name. The existing root,
+repeat, range-control, and peak-monitor action profiles remain separate.

@@ -11,7 +11,7 @@ use crate::render::{CpuRenderSession, FrameReason, FrameReasonSet, RenderSurface
 use crate::resource::{LocalOnlyResourceProvider, ResourceAudit};
 use crate::style_owner::activate_style_ownership;
 use crate::{BLITZ_REVISION, DIAGNOSTIC_SCHEMA_VERSION};
-use blitz_dom::node::ImageData;
+use blitz_dom::node::{ImageData, TextLayout};
 use blitz_dom::{Document, DocumentConfig, Node, StyleThreading};
 use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_traits::events::{
@@ -719,22 +719,25 @@ pub(crate) fn text_diagnostic(node: &Node) -> Option<TextDiagnostic> {
     if content.trim().is_empty() {
         return None;
     }
-    let scale = layout.layout.scale();
-    let origin = node.absolute_position(
-        node.final_layout.content_box_x(),
-        node.final_layout.content_box_y(),
-    );
     Some(TextDiagnostic {
         content: content.trim().to_owned(),
-        measured_bounds: safe_rect(
-            origin.x,
-            origin.y,
-            layout.layout.full_width() / scale,
-            layout.layout.height() / scale,
-        ),
+        measured_bounds: inline_text_layout_bounds(node, layout),
         line_count: layout.layout.len(),
         right_to_left: layout.layout.is_rtl(),
     })
+}
+
+pub(crate) fn inline_text_layout_bounds(node: &Node, layout: &TextLayout) -> LogicalRect {
+    let scale = layout.layout.scale();
+    // absolute_position already includes the node's layout location.
+    let inset = node.final_layout.border + node.final_layout.padding;
+    let origin = node.absolute_position(inset.left, inset.top);
+    safe_rect(
+        origin.x,
+        origin.y,
+        layout.layout.full_width() / scale,
+        layout.layout.height() / scale,
+    )
 }
 
 pub(crate) fn image_diagnostic(node: &Node) -> Option<ImageDiagnostic> {

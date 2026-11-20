@@ -25,6 +25,7 @@ HTMShell is an experimental native shell runtime authored with local HTML, CSS, 
   - [Component inputs](types/HTMShell.Component/Input.md)
   - [Resource-reference inputs](types/HTMShell.Component/ResourceReferenceInput.md)
   - [State-reference inputs](types/HTMShell.Component/StateReferenceInput.md)
+  - [Action-reference inputs](types/HTMShell.Component/ActionReferenceInput.md)
   - [Component styles](types/HTMShell.Component/Style.md)
   - [Component resources](types/HTMShell.Component/Resource.md)
 - [`HTMShell.Elements`](types/HTMShell.Elements/README.md)

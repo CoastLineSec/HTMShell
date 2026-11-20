@@ -34,3 +34,20 @@
     data-htm-element="state-text"
     data-htm-bind="input.time"></span>
 </template>
+
+<template data-htm-component="action-forwarder">
+  <htm-use
+    component="action-control"
+    input-label="Details"
+    input-activate="input:activate"></htm-use>
+</template>
+
+<template data-htm-component="action-control">
+  <button
+    type="button"
+    class="package-action-control"
+    data-htm-element="action-button"
+    data-htm-action="input:activate">
+    <span data-htm-element="state-text" data-htm-bind="input.label"></span>
+  </button>
+</template>

@@ -241,6 +241,6 @@ Declarations, surface aliases, direct assignments, forwarding compatibility, con
 
 Counters use checked arithmetic. Exact supported boundaries pass and one over rejects without truncation.
 
-State-reference inputs are read-only. Action references, mutable setters, component-local state, optional or default references, generic expressions, conditionals, repeat or contextual state forwarding, dynamic source selection, runtime rebinding, resource-valued state, and runtime image state are not supported.
+State-reference inputs are read-only. [Action-reference inputs](ActionReferenceInput.md) are a separate capability: observing a Boolean enabled value does not grant invocation authority. Mutable setters, component-local state, optional or default references, generic expressions, conditionals, repeat or contextual state forwarding, dynamic source selection, runtime rebinding, resource-valued state, and runtime image state are not supported.
 
 See [component inputs](Input.md), [components](README.md), [local packages](../../guide/packages.md), [live state](../../guide/state-and-actions.md), and [`ShellManifest`](../HTMShell/ShellManifest.md).

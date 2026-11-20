@@ -637,7 +637,7 @@ fn static_profile_rejects_dynamic_identity_style_and_resource_features() {
         ),
         (
             "<button data-htm-element=\"action-button\">x</button>",
-            PackageErrorKind::ComponentStateActionNotSupported,
+            PackageErrorKind::ComponentActionReferenceConsumerMalformed,
         ),
         (
             "<time data-htm-element=\"clock-text\">x</time>",
@@ -1556,7 +1556,7 @@ fn package_graph_example_exercises_inputs_and_named_slot_projection() {
         },
     )
     .unwrap();
-    assert_eq!(run.package_snapshot.components().definitions().len(), 12);
+    assert_eq!(run.package_snapshot.components().definitions().len(), 15);
     assert_eq!(run.component_instances.len(), 15);
     assert_eq!(run.component_input_consumers.len(), 24);
     assert_eq!(run.component_slot_projections.len(), 11);

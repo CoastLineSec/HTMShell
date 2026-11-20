@@ -28,7 +28,7 @@ A schema version 2 component export may declare at most 64 ordered inputs:
 }
 ```
 
-Literal declarations contain exactly `name`, `type`, and either `required: true` or `default`. `required: false` is valid only with a default. A required literal input cannot have a default. Resource-reference declarations use `resourceTypes`. State-reference declarations use one exact `valueType`. Both reference families are required-only. Unknown declaration fields, duplicate names, unsupported types, and invalid defaults reject the complete package candidate.
+Literal declarations contain exactly `name`, `type`, and either `required: true` or `default`. `required: false` is valid only with a default. A required literal input cannot have a default. Resource-reference declarations use `resourceTypes`. State-reference declarations use one exact `valueType`. Action-reference declarations have no additional type or signature field. All reference families are required-only. Unknown declaration fields, duplicate names, unsupported types, and invalid defaults reject the complete package candidate.
 
 ## Name
 
@@ -81,7 +81,19 @@ The eighth type is `state-reference`. It carries one read-only live finite state
 }
 ```
 
-State-reference inputs have no optional, null, or default form. See [`HTMShell.Component.StateReferenceInput`](StateReferenceInput.md) for surface authorization, assignment, forwarding, consumers, availability, demand, and limits. Action-reference inputs are not supported. A literal string that resembles `resource:name`, `state:name`, or `input:name` remains a string when the target declaration has a literal type.
+State-reference inputs have no optional, null, or default form. See [`HTMShell.Component.StateReferenceInput`](StateReferenceInput.md) for surface authorization, assignment, forwarding, consumers, availability, demand, and limits.
+
+The ninth type is `action-reference`. It carries one parameterless finite action authorized by the surface:
+
+```json
+{
+  "name": "activate",
+  "type": "action-reference",
+  "required": true
+}
+```
+
+It has no optional, null, default, `valueType`, or parameter form. See [action-reference inputs](ActionReferenceInput.md) for the 14 eligible actions, exact target rules, static forwarding, and `action-button` consumption. A literal string that resembles `resource:name`, `state:name`, `action:name`, or `input:name` remains a string when the target declaration has a literal type.
 
 ## Invocation
 
@@ -96,15 +108,15 @@ Pass values with `input-<name>`:
 </htm-use>
 ```
 
-`component` remains required. Every other attribute must be an `input-*` attribute matching one declared input. A resource-reference target accepts direct caller-owned `resource:name` assignment or static `input:name` forwarding. A state-reference target accepts a surface-local `state:name` assignment at the root or static `input:name` forwarding in a component. Unprefixed inputs, undeclared inputs, duplicate attributes, presence-only booleans, `id`, `class`, `style`, `slot`, and arbitrary host attributes are invalid. One use supplies at most 64 input attributes and 16 KiB of literal attribute bytes.
+`component` remains required. Every other attribute must be an `input-*` attribute matching one declared input. A resource-reference target accepts direct caller-owned `resource:name` assignment or static `input:name` forwarding. A state-reference target accepts a surface-local `state:name` assignment at the root or static `input:name` forwarding in a component. An action-reference target accepts a surface-local `action:name` assignment at the root or static `input:name` forwarding in a component. Unprefixed inputs, undeclared inputs, duplicate attributes, presence-only booleans, `id`, `class`, `style`, `slot`, and arbitrary host attributes are invalid. One use supplies at most 64 input attributes and 16 KiB of literal attribute bytes.
 
 Renderable invocation children are accepted only when they route to a declared default or named slot. Inputs and projection remain separate contracts. See [slots](Slot.md).
 
 ## Required values and defaults
 
-Required values must be present at every use. Literal defaults are parsed and normalized while the package candidate is built. Resource-reference and state-reference defaults are forbidden. An invalid default, missing required value, unknown input, invalid supplied literal, unresolved resource or state alias, incompatible resource kind or state projection, or invalid forwarding relation rejects the complete candidate before a surface or renderer observes it.
+Required values must be present at every use. Literal defaults are parsed and normalized while the package candidate is built. All reference defaults are forbidden. An invalid default, missing required value, unknown input, invalid supplied literal, unresolved resource, state or action alias, incompatible resource kind or state projection, invalid action target or consumer, or invalid forwarding relation rejects the complete candidate before a surface or renderer observes it.
 
-Resolved instance maps preserve declaration order and are immutable. A defaulted literal and an explicitly supplied equivalent literal produce the same semantic input version. Invocation attribute order and raw equivalent spellings do not affect that version. Resource-reference and state-reference assignments and forwarding hops have distinct generation-safe value identities while sharing the underlying source. Input values do not define component instance, descendant DOM, or scene identity.
+Resolved instance maps preserve declaration order and are immutable. A defaulted literal and an explicitly supplied equivalent literal produce the same semantic input version. Invocation attribute order and raw equivalent spellings do not affect that version. Reference assignments and forwarding hops have distinct generation-safe value identities while sharing the underlying authorized source or action. Input values do not define component instance, descendant DOM, or scene identity.
 
 ## Local visibility
 
@@ -114,7 +126,7 @@ The nearest component host exposes its map through:
 input.<name>
 ```
 
-This namespace is instance-local and does not exist in root documents. A nested component receives only explicitly assigned values. It does not inherit or discover parent or sibling inputs. A component may statically forward a resource-reference value when the parent accepted-kind set is a subset of the child set. It may statically forward a state-reference value when both declarations use the exact same `valueType`.
+This namespace is instance-local and does not exist in root documents. A nested component receives only explicitly assigned values. It does not inherit or discover parent or sibling inputs. A component may statically forward a resource-reference value when the parent accepted-kind set is a subset of the child set. It may statically forward a state-reference value when both declarations use the exact same `valueType`, or an action-reference value when both declarations are action references.
 
 Three existing display declarations can consume compatible local values:
 
@@ -155,6 +167,16 @@ Resource-reference values have one separate consumer:
 
 Only component-owned or component-fallback HTML `<img src>` accepts that form. The binding is resolved before publication and does not enter the ordinary URL loader. Other elements, ordinary attributes, SVG image references, `srcset`, and CSS cannot consume it.
 
+Action-reference values have one separate event consumer:
+
+```html
+<button type="button"
+        data-htm-element="action-button"
+        data-htm-action="input:activate">Details</button>
+```
+
+It has no component-local `id` or `data-htm-target`. Primary pointer activation invokes one already-resolved action through the existing finite dispatcher. A component cannot name a root action or surface alias directly. See [action-reference inputs](ActionReferenceInput.md).
+
 Text nodes, ordinary attributes, and CSS are not scanned for placeholders. String substitution, interpolation, expressions, implicit input forwarding, component-local IDs, repeat or contextual state integration, and hot reload are not supported. Component stylesheets are static and do not interpolate input values.
 
 ## Limits
@@ -171,10 +193,13 @@ Text nodes, ordinary attributes, and CSS are not scanned for placeholders. Strin
 | Surface state-reference aliases | 64 |
 | Concrete state-reference values per prepared root | 16,384 |
 | State consumer bindings per prepared root | 50,000 |
+| Surface action-reference aliases | 64 |
+| Concrete action-reference values per prepared root | 16,384 |
+| Action event bindings per prepared root | 50,000 |
 
 Immutable declarations, defaults, and literal-only input maps share storage
 across repeated instances. Sharing does not change component instance identity,
-caller provenance, or ownership. Concrete state and resource references remain
+caller provenance, or ownership. Concrete state, action, and resource references remain
 instance- and document-local.
 
 Semantic versions retain exact length-framed values, not a collision-prone

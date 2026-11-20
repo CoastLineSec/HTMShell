@@ -8,6 +8,11 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::component_action::{
+    COMPONENT_ACTION_REFERENCE_ACTIONS, ComponentActionTarget, SurfaceActionReferenceAuthorization,
+    SurfaceActionReferenceOwner,
+};
+
 use crate::component::{
     ComponentCatalog, ComponentExport, ComponentInputDeclaration, ComponentInputName,
     ComponentInputType, ComponentName, ComponentResourceKindSet, ComponentSlotDeclaration,
@@ -54,6 +59,7 @@ const SCHEMA_V1: u32 = 1;
 const SCHEMA_V2: u32 = 2;
 const MAX_SURFACE_TEMPLATES: usize = 16;
 pub const MAX_SURFACE_STATE_REFERENCES: usize = 64;
+pub const MAX_SURFACE_ACTION_REFERENCES: usize = 64;
 const MAX_V1_ID_BYTES: usize = 64;
 const MAX_DOCUMENT_PATH_BYTES: usize = 512;
 const MAX_PANEL_THICKNESS: u32 = 512;
@@ -180,6 +186,34 @@ pub enum PackageErrorKind {
     ComponentStateReferenceConsumerBindingLimit,
     ComponentStateReferenceConsumerBindingInvalid,
     ComponentStateReferenceLiveActivationFailure,
+    InvalidComponentActionReferenceInputDeclaration,
+    ComponentActionReferenceRequiredFlagInvalid,
+    ComponentActionReferenceDefaultForbidden,
+    ComponentActionReferenceSignatureUnsupported,
+    InvalidSurfaceActionReferenceDeclaration,
+    DuplicateSurfaceActionReferenceAlias,
+    SurfaceActionReferenceAliasLimit,
+    SurfaceActionSourceUnknown,
+    SurfaceActionSourceIneligible,
+    SurfaceActionSourceWrongSurface,
+    SurfaceActionTargetInvalid,
+    ComponentActionReferenceAssignmentMissing,
+    ComponentActionReferenceAssignmentMalformed,
+    ComponentActionReferenceAliasUnknown,
+    ComponentActionReferenceAliasWrongSurface,
+    ComponentActionReferenceForwardingSourceUnknown,
+    ComponentActionReferenceForwardingSourceWrongType,
+    ComponentActionReferenceForwardingDepth,
+    ComponentActionReferenceConsumerMalformed,
+    ComponentActionReferenceConsumerUnknown,
+    ComponentActionReferenceConsumerWrongType,
+    ComponentActionReferenceValueInvalid,
+    ComponentActionReferenceValueLimit,
+    ComponentActionReferenceEventBindingLimit,
+    ComponentActionReferenceEventBindingInvalid,
+    ComponentActionReferenceConsumerBindingLimit,
+    ComponentActionReferenceConsumerBindingInvalid,
+    ComponentActionReferenceLiveActivationFailure,
     InvalidComponentResourceReferenceInputDeclaration,
     ComponentResourceReferenceKindsMissing,
     ComponentResourceReferenceKindDuplicate,
@@ -564,6 +598,8 @@ pub struct SurfaceTemplate {
     resources: Arc<[ComponentResourceDeclaration]>,
     state_reference_owner: SurfaceStateReferenceOwner,
     state_references: Arc<[Arc<SurfaceStateReferenceAuthorization>]>,
+    action_reference_owner: SurfaceActionReferenceOwner,
+    action_references: Arc<[Arc<SurfaceActionReferenceAuthorization>]>,
     document: PathBuf,
     canonical_document: PathBuf,
     html: Arc<str>,
@@ -592,6 +628,14 @@ impl SurfaceTemplate {
 
     pub fn state_references(&self) -> &[Arc<SurfaceStateReferenceAuthorization>] {
         &self.state_references
+    }
+
+    pub fn action_reference_owner(&self) -> &SurfaceActionReferenceOwner {
+        &self.action_reference_owner
+    }
+
+    pub fn action_references(&self) -> &[Arc<SurfaceActionReferenceAuthorization>] {
+        &self.action_references
     }
 
     pub fn document(&self) -> &Path {
@@ -1008,6 +1052,7 @@ impl PackageSnapshotLoader {
             measurements: candidate.measurements,
         });
         validate_snapshot_style_scopes(&snapshot)?;
+        validate_snapshot_action_bindings(&snapshot)?;
         self.next_generation = next;
         self.current = Some(Arc::clone(&snapshot));
         Ok(snapshot)
@@ -1069,6 +1114,68 @@ fn validate_snapshot_style_scopes(snapshot: &PackageSnapshot) -> Result<(), Pack
                 PackageErrorKind::ComponentSelectorScopeValidationFailure,
                 error.to_string(),
             )
+            .at(prepared.logical_path())
+        })?;
+    }
+    Ok(())
+}
+
+/// Compile the final typed action graph before publication. This is structural
+/// validation only: no LiveDocument, provider, subscription, or presentation is
+/// created. Reusing the ordinary index keeps existing target and control limits
+/// identical for root and component-owned consumers.
+fn validate_snapshot_action_bindings(snapshot: &PackageSnapshot) -> Result<(), PackageLoadError> {
+    let Some(manifest) = snapshot.root_manifest() else {
+        return Ok(());
+    };
+    for (index, surface) in manifest.surfaces.iter().enumerate() {
+        let Some(prepared) = surface.prepared_document() else {
+            continue;
+        };
+        if surface.action_references().is_empty() && prepared.stats().action_event_bindings == 0 {
+            continue;
+        }
+        let serial = u64::try_from(index)
+            .ok()
+            .and_then(|index| index.checked_add(1))
+            .ok_or_else(|| {
+                PackageLoadError::new(
+                    PackageErrorKind::ComponentActionReferenceConsumerBindingInvalid,
+                    "action preflight document serial overflowed",
+                )
+            })?;
+        let instantiated = snapshot.instantiate_document(
+            prepared,
+            serial,
+            blitz_dom::DocumentConfig {
+                base_url: Some("htm-package://candidate/root.html".to_owned()),
+                style_threading: blitz_dom::StyleThreading::Sequential,
+                ..Default::default()
+            },
+        )?;
+        let identities = crate::identity::IdentityRegistry::from_document(&instantiated.document);
+        let surface_kind = match surface.kind() {
+            SurfaceKind::Panel => crate::builtin::BuiltInSurfaceKind::Panel,
+            SurfaceKind::Overlay => crate::builtin::BuiltInSurfaceKind::Overlay,
+        };
+        crate::builtin::BuiltInElementIndex::discover(
+            &instantiated.document,
+            &identities,
+            crate::ExperimentalDocumentIdentity { serial },
+            surface_kind,
+            prepared.logical_path(),
+            &instantiated.input_consumers,
+            &instantiated.action_consumers,
+        )
+        .map_err(|error| {
+            PackageLoadError::new(
+                PackageErrorKind::ComponentActionReferenceConsumerBindingInvalid,
+                format!(
+                    "surface `{}` action binding preflight failed: {error}",
+                    surface.id()
+                ),
+            )
+            .in_package(snapshot.root_package().id().to_string())
             .at(prepared.logical_path())
         })?;
     }
@@ -1161,6 +1268,7 @@ struct PackageGraphDiagnostic<'a> {
     component_svg_sources: Vec<ComponentSvgSourceDiagnostic>,
     surface_resource_associations: Vec<SurfaceResourceAssociationDiagnostic>,
     surface_state_reference_authorizations: Vec<SurfaceStateReferenceAuthorizationDiagnostic>,
+    surface_action_reference_authorizations: Vec<SurfaceActionReferenceAuthorizationDiagnostic>,
     component_resource_totals: ComponentResourceTotalsDiagnostic,
     prepared_root_documents: Vec<PreparedDocumentDiagnostic<'a>>,
 }
@@ -1283,6 +1391,17 @@ struct SurfaceStateReferenceAuthorizationDiagnostic {
 }
 
 #[derive(Debug, Serialize)]
+struct SurfaceActionReferenceAuthorizationDiagnostic {
+    identity: String,
+    owner: String,
+    name: String,
+    source: &'static str,
+    target: Option<String>,
+    target_category: &'static str,
+    ordinal: u16,
+}
+
+#[derive(Debug, Serialize)]
 struct ComponentResourceTotalsDiagnostic {
     sources: usize,
     reads: usize,
@@ -1349,9 +1468,12 @@ struct PreparedDocumentDiagnostic<'a> {
     resource_reference_values: usize,
     state_reference_values: usize,
     state_consumer_bindings: usize,
+    action_reference_values: usize,
+    action_event_bindings: usize,
     instance_paths: &'a [String],
     inputs: Vec<ComponentInstanceInputDiagnostic>,
     consumers: Vec<ComponentInputConsumerDiagnostic>,
+    action_consumers: Vec<ComponentActionConsumerDiagnostic>,
     projections: Vec<ComponentSlotProjectionDiagnostic>,
     projected_nodes: Vec<ProjectedNodeDiagnostic>,
     fallback_nodes: Vec<FallbackNodeDiagnostic>,
@@ -1435,6 +1557,9 @@ struct ComponentInputValueDiagnostic {
     state_source: Option<&'static str>,
     state_scope: Option<&'static str>,
     state_authorization: Option<String>,
+    action_source: Option<&'static str>,
+    action_target: Option<String>,
+    action_authorization: Option<String>,
     forwarding: Vec<String>,
 }
 
@@ -1448,6 +1573,19 @@ struct ComponentInputConsumerDiagnostic {
     state_source_route_identity: Option<String>,
     state_source: Option<&'static str>,
     state_projection: Option<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+struct ComponentActionConsumerDiagnostic {
+    instance_path: String,
+    input: String,
+    source_ordinal: u32,
+    binding_identity: String,
+    value_identity: String,
+    authorization_identity: String,
+    source: &'static str,
+    target: Option<String>,
+    event: &'static str,
 }
 
 impl<'a> PackageGraphDiagnostic<'a> {
@@ -1489,9 +1627,12 @@ impl<'a> PackageGraphDiagnostic<'a> {
                         resource_reference_values: stats.resource_reference_values,
                         state_reference_values: stats.state_reference_values,
                         state_consumer_bindings: stats.state_consumer_bindings,
+                        action_reference_values: stats.action_reference_values,
+                        action_event_bindings: stats.action_event_bindings,
                         instance_paths: prepared.logical_instance_paths(),
                         inputs: diagnostics.inputs,
                         consumers: diagnostics.consumers,
+                        action_consumers: diagnostics.action_consumers,
                         projections: diagnostics.projections,
                         projected_nodes: diagnostics.projected_nodes,
                         fallback_nodes: diagnostics.fallback_nodes,
@@ -1525,9 +1666,12 @@ impl<'a> PackageGraphDiagnostic<'a> {
                     resource_reference_values: stats.resource_reference_values,
                     state_reference_values: stats.state_reference_values,
                     state_consumer_bindings: stats.state_consumer_bindings,
+                    action_reference_values: stats.action_reference_values,
+                    action_event_bindings: stats.action_event_bindings,
                     instance_paths: prepared.logical_instance_paths(),
                     inputs: diagnostics.inputs,
                     consumers: diagnostics.consumers,
+                    action_consumers: diagnostics.action_consumers,
                     projections: diagnostics.projections,
                     projected_nodes: diagnostics.projected_nodes,
                     fallback_nodes: diagnostics.fallback_nodes,
@@ -1758,6 +1902,23 @@ impl<'a> PackageGraphDiagnostic<'a> {
                     },
                 )
                 .collect(),
+            surface_action_reference_authorizations: snapshot
+                .root_manifest()
+                .into_iter()
+                .flat_map(|manifest| manifest.surfaces.iter())
+                .flat_map(SurfaceTemplate::action_references)
+                .map(
+                    |authorization| SurfaceActionReferenceAuthorizationDiagnostic {
+                        identity: authorization.deterministic_id(snapshot.generation()),
+                        owner: authorization.owner().deterministic_string(),
+                        name: authorization.name().to_string(),
+                        source: authorization.action().as_str(),
+                        target: authorization.target().as_str().map(ToOwned::to_owned),
+                        target_category: authorization.target().category(),
+                        ordinal: authorization.ordinal(),
+                    },
+                )
+                .collect(),
             component_resource_totals: {
                 let totals = snapshot.component_resources().totals();
                 ComponentResourceTotalsDiagnostic {
@@ -1892,6 +2053,15 @@ impl ComponentInputDiagnosticBudget {
                             self.string_len(hop.len())?;
                         }
                     }
+                    crate::ComponentInputValue::ActionReference(value) => {
+                        self.string_len(value.authorization().deterministic_id(generation).len())?;
+                        if let Some(target) = value.target().as_str() {
+                            self.string_len(target.len())?;
+                        }
+                        for hop in value.forwarding_provenance() {
+                            self.string_len(hop.len())?;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1913,6 +2083,29 @@ impl ComponentInputDiagnosticBudget {
                     .state_reference()
                     .map(|reference| reference.source_route_identity()),
             )?;
+        }
+        for consumer in &document.action_consumers {
+            self.add(1024)?;
+            self.string_len(
+                instance_paths
+                    .get(consumer.instance_id())
+                    .copied()
+                    .unwrap_or("unknown-component-instance")
+                    .len(),
+            )?;
+            self.string_len(consumer.input().as_str().len())?;
+            self.string_len(consumer.binding_id().len())?;
+            self.string_len(consumer.action_reference().deterministic_id().len())?;
+            self.string_len(
+                consumer
+                    .action_reference()
+                    .authorization()
+                    .deterministic_id(generation)
+                    .len(),
+            )?;
+            if let Some(target) = consumer.action_reference().target().as_str() {
+                self.string_len(target.len())?;
+            }
         }
         for usage in &document.resource_usages {
             self.add(512)?;
@@ -1989,6 +2182,7 @@ fn input_declaration_diagnostics(
 struct PreparedComponentDiagnostics {
     inputs: Vec<ComponentInstanceInputDiagnostic>,
     consumers: Vec<ComponentInputConsumerDiagnostic>,
+    action_consumers: Vec<ComponentActionConsumerDiagnostic>,
     projections: Vec<ComponentSlotProjectionDiagnostic>,
     projected_nodes: Vec<ProjectedNodeDiagnostic>,
     fallback_nodes: Vec<FallbackNodeDiagnostic>,
@@ -2016,6 +2210,7 @@ fn prepared_component_diagnostics(
         return Ok(PreparedComponentDiagnostics {
             inputs: Vec::new(),
             consumers: Vec::new(),
+            action_consumers: Vec::new(),
             projections: Vec::new(),
             projected_nodes: Vec::new(),
             fallback_nodes: Vec::new(),
@@ -2101,6 +2296,10 @@ fn prepared_component_diagnostics(
                         crate::ComponentInputValue::StateReference(reference) => Some(reference),
                         _ => None,
                     };
+                    let action_reference = match input.value() {
+                        crate::ComponentInputValue::ActionReference(reference) => Some(reference),
+                        _ => None,
+                    };
                     ComponentInputValueDiagnostic {
                         name: input.declaration().name().to_string(),
                         input_type: input.declaration().input_type().as_str(),
@@ -2130,6 +2329,16 @@ fn prepared_component_diagnostics(
                                 .authorization()
                                 .deterministic_id(snapshot.generation())
                         }),
+                        action_source: action_reference
+                            .map(|reference| reference.action().as_str()),
+                        action_target: action_reference.and_then(|reference| {
+                            reference.target().as_str().map(ToOwned::to_owned)
+                        }),
+                        action_authorization: action_reference.map(|reference| {
+                            reference
+                                .authorization()
+                                .deterministic_id(snapshot.generation())
+                        }),
                         forwarding: resource
                             .map(|resource| {
                                 resource
@@ -2140,6 +2349,15 @@ fn prepared_component_diagnostics(
                             })
                             .or_else(|| {
                                 state_reference.map(|reference| {
+                                    reference
+                                        .forwarding_provenance()
+                                        .iter()
+                                        .map(ToString::to_string)
+                                        .collect()
+                                })
+                            })
+                            .or_else(|| {
+                                action_reference.map(|reference| {
                                     reference
                                         .forwarding_provenance()
                                         .iter()
@@ -2174,6 +2392,29 @@ fn prepared_component_diagnostics(
             state_projection: consumer
                 .state_reference()
                 .map(|reference| reference.value_type().as_str()),
+        })
+        .collect();
+    let action_consumers = instantiated
+        .action_consumers
+        .iter()
+        .map(|consumer| {
+            let reference = consumer.action_reference();
+            ComponentActionConsumerDiagnostic {
+                instance_path: instance_paths
+                    .get(consumer.instance_id())
+                    .cloned()
+                    .unwrap_or_else(|| "unknown-component-instance".to_owned()),
+                input: consumer.input().to_string(),
+                source_ordinal: consumer.template_source_ordinal(),
+                binding_identity: consumer.binding_id().to_owned(),
+                value_identity: reference.deterministic_id().to_owned(),
+                authorization_identity: reference
+                    .authorization()
+                    .deterministic_id(snapshot.generation()),
+                source: reference.action().as_str(),
+                target: reference.target().as_str().map(ToOwned::to_owned),
+                event: "primary-pointer-activation",
+            }
         })
         .collect();
     let resource_usages = instantiated
@@ -2231,6 +2472,7 @@ fn prepared_component_diagnostics(
     Ok(PreparedComponentDiagnostics {
         inputs,
         consumers,
+        action_consumers,
         projections,
         projected_nodes,
         fallback_nodes,
@@ -2587,6 +2829,15 @@ struct RawSurfaceStateReference {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawSurfaceActionReference {
+    name: String,
+    source: String,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    target: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawComponentSlot {
     name: String,
     required: bool,
@@ -2612,6 +2863,8 @@ struct RawPanelTemplate {
     resources: Vec<RawComponentResource>,
     #[serde(default)]
     state_references: Vec<RawSurfaceStateReference>,
+    #[serde(default)]
+    action_references: Vec<RawSurfaceActionReference>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2625,6 +2878,8 @@ struct RawOverlayTemplate {
     resources: Vec<RawComponentResource>,
     #[serde(default)]
     state_references: Vec<RawSurfaceStateReference>,
+    #[serde(default)]
+    action_references: Vec<RawSurfaceActionReference>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3007,48 +3262,57 @@ impl<'a> GraphBuilder<'a> {
         let mut overlay_count = 0usize;
         let mut surfaces = Vec::with_capacity(raw_surfaces.len());
         for raw_surface in raw_surfaces {
-            let (id, document, outputs, preset, raw_resources, raw_state_references) =
-                match raw_surface {
-                    RawSurfaceTemplate::Panel(panel) => {
-                        panel_count += 1;
-                        if panel.thickness == 0 || panel.thickness > MAX_PANEL_THICKNESS {
-                            return Err(PackageLoadError::new(
-                                PackageErrorKind::RootTopologyFailure,
-                                format!(
-                                    "surface `{}` thickness {} is outside 1..={MAX_PANEL_THICKNESS}",
-                                    panel.id, panel.thickness
-                                ),
-                            ));
-                        }
-                        (
-                            panel.id,
-                            panel.document,
-                            output_scope(panel.outputs),
-                            SurfacePreset::Panel(PanelTemplate {
-                                edge: match panel.edge {
-                                    RawPanelEdge::Top => PanelEdge::Top,
-                                },
-                                thickness: panel.thickness,
-                                reserve_space: panel.reserve_space,
-                            }),
-                            panel.resources,
-                            panel.state_references,
-                        )
+            let (
+                id,
+                document,
+                outputs,
+                preset,
+                raw_resources,
+                raw_state_references,
+                raw_action_references,
+            ) = match raw_surface {
+                RawSurfaceTemplate::Panel(panel) => {
+                    panel_count += 1;
+                    if panel.thickness == 0 || panel.thickness > MAX_PANEL_THICKNESS {
+                        return Err(PackageLoadError::new(
+                            PackageErrorKind::RootTopologyFailure,
+                            format!(
+                                "surface `{}` thickness {} is outside 1..={MAX_PANEL_THICKNESS}",
+                                panel.id, panel.thickness
+                            ),
+                        ));
                     }
-                    RawSurfaceTemplate::Overlay(overlay) => {
-                        overlay_count += 1;
-                        (
-                            overlay.id,
-                            overlay.document,
-                            output_scope(overlay.outputs),
-                            SurfacePreset::Overlay(OverlayTemplate {
-                                initially_open: overlay.initially_open,
-                            }),
-                            overlay.resources,
-                            overlay.state_references,
-                        )
-                    }
-                };
+                    (
+                        panel.id,
+                        panel.document,
+                        output_scope(panel.outputs),
+                        SurfacePreset::Panel(PanelTemplate {
+                            edge: match panel.edge {
+                                RawPanelEdge::Top => PanelEdge::Top,
+                            },
+                            thickness: panel.thickness,
+                            reserve_space: panel.reserve_space,
+                        }),
+                        panel.resources,
+                        panel.state_references,
+                        panel.action_references,
+                    )
+                }
+                RawSurfaceTemplate::Overlay(overlay) => {
+                    overlay_count += 1;
+                    (
+                        overlay.id,
+                        overlay.document,
+                        output_scope(overlay.outputs),
+                        SurfacePreset::Overlay(OverlayTemplate {
+                            initially_open: overlay.initially_open,
+                        }),
+                        overlay.resources,
+                        overlay.state_references,
+                        overlay.action_references,
+                    )
+                }
+            };
             validate_v1_id("surface id", &id)?;
             if !ids.insert(id.clone()) {
                 return Err(PackageLoadError::new(
@@ -3071,6 +3335,13 @@ impl<'a> GraphBuilder<'a> {
                     )
                     .in_package(package_id.to_string()));
                 }
+                if !raw_action_references.is_empty() {
+                    return Err(PackageLoadError::new(
+                        PackageErrorKind::InvalidSurfaceActionReferenceDeclaration,
+                        "surface action references require a schema-v2 shell package",
+                    )
+                    .in_package(package_id.to_string()));
+                }
             }
             let resources = validate_surface_resources(raw_resources, package_id, &id)?;
             let state_reference_owner =
@@ -3080,6 +3351,19 @@ impl<'a> GraphBuilder<'a> {
                 package_id,
                 &id,
                 &state_reference_owner,
+            )?;
+            let action_reference_owner =
+                SurfaceActionReferenceOwner::new(package_id.clone(), id.clone());
+            let surface_kind = match preset {
+                SurfacePreset::Panel(_) => SurfaceKind::Panel,
+                SurfacePreset::Overlay(_) => SurfaceKind::Overlay,
+            };
+            let action_references = validate_surface_action_references(
+                raw_action_references,
+                package_id,
+                &id,
+                surface_kind,
+                &action_reference_owner,
             )?;
             let relative = validate_document_path(&id, &document)?;
             let requested = package_root.join(&relative);
@@ -3113,6 +3397,8 @@ impl<'a> GraphBuilder<'a> {
                 resources: resources.into(),
                 state_reference_owner,
                 state_references: state_references.into(),
+                action_reference_owner,
+                action_references: action_references.into(),
                 id,
                 document: relative,
                 canonical_document,
@@ -3817,6 +4103,7 @@ impl<'a> GraphBuilder<'a> {
                         surface.resource_owner(),
                         surface.resources(),
                         surface.state_references(),
+                        surface.action_references(),
                     ),
                 )?;
                 prepared.select_style_matching_mode(
@@ -4404,6 +4691,112 @@ fn validate_surface_state_references(
     Ok(references)
 }
 
+fn validate_surface_action_references(
+    raw: Vec<RawSurfaceActionReference>,
+    owner: &PackageId,
+    surface: &str,
+    surface_kind: SurfaceKind,
+    authorization_owner: &SurfaceActionReferenceOwner,
+) -> Result<Vec<Arc<SurfaceActionReferenceAuthorization>>, PackageLoadError> {
+    if raw.len() > MAX_SURFACE_ACTION_REFERENCES {
+        return Err(PackageLoadError::new(
+            PackageErrorKind::SurfaceActionReferenceAliasLimit,
+            format!("surface `{surface}` declares {} action references; limit is {MAX_SURFACE_ACTION_REFERENCES}", raw.len()),
+        ).in_package(owner.to_string()));
+    }
+    let mut names = BTreeSet::new();
+    let mut references = Vec::with_capacity(raw.len());
+    let permitted_surface = match surface_kind {
+        SurfaceKind::Panel => crate::builtin::BuiltInSurfaceKind::Panel,
+        SurfaceKind::Overlay => crate::builtin::BuiltInSurfaceKind::Overlay,
+    };
+    for (ordinal, entry) in raw.into_iter().enumerate() {
+        let fail = |kind, detail: String| {
+            PackageLoadError::new(
+                kind,
+                format!(
+                    "surface `{surface}` action-reference alias `{}`: {detail}",
+                    entry.name
+                ),
+            )
+            .in_package(owner.to_string())
+        };
+        let name = ComponentInputName::parse(&entry.name).map_err(|error| {
+            fail(
+                PackageErrorKind::InvalidSurfaceActionReferenceDeclaration,
+                error.to_string(),
+            )
+        })?;
+        if !names.insert(name.clone()) {
+            return Err(fail(
+                PackageErrorKind::DuplicateSurfaceActionReferenceAlias,
+                "duplicate alias".to_owned(),
+            ));
+        }
+        let action = entry.source.parse::<crate::ShellAction>().map_err(|()| {
+            fail(
+                PackageErrorKind::SurfaceActionSourceUnknown,
+                format!("unknown action `{}`", entry.source),
+            )
+        })?;
+        if !COMPONENT_ACTION_REFERENCE_ACTIONS.contains(&action) {
+            return Err(fail(
+                PackageErrorKind::SurfaceActionSourceIneligible,
+                format!(
+                    "action `{}` requires a contextual or numeric argument",
+                    action.as_str()
+                ),
+            ));
+        }
+        if !permitted_surface.permits(action) {
+            return Err(fail(
+                PackageErrorKind::SurfaceActionSourceWrongSurface,
+                format!(
+                    "action `{}` is not permitted from this surface kind",
+                    action.as_str()
+                ),
+            ));
+        }
+        let target = match action {
+            crate::ShellAction::ClockEnable | crate::ShellAction::ClockDisable | crate::ShellAction::ClockToggle => {
+                let id = entry.target.as_deref().filter(|id| !id.is_empty()).ok_or_else(|| fail(
+                    PackageErrorKind::SurfaceActionTargetInvalid, "clock action requires one nonempty root clock ID target".to_owned(),
+                ))?;
+                ComponentActionTarget::Clock(Arc::from(id))
+            }
+            crate::ShellAction::PipeWireAudioMute | crate::ShellAction::PipeWireAudioUnmute | crate::ShellAction::PipeWireAudioToggleMute => {
+                match entry.target.as_deref() {
+                    Some("pipewire.default_sink") => ComponentActionTarget::PipeWireDefaultSink,
+                    Some("pipewire.default_source") => ComponentActionTarget::PipeWireDefaultSource,
+                    _ => return Err(fail(PackageErrorKind::SurfaceActionTargetInvalid,
+                        "mute action requires `pipewire.default_sink` or `pipewire.default_source` target".to_owned())),
+                }
+            }
+            _ => {
+                if entry.target.is_some() {
+                    return Err(fail(PackageErrorKind::SurfaceActionTargetInvalid,
+                        format!("action `{}` forbids a target", action.as_str())));
+                }
+                ComponentActionTarget::None
+            }
+        };
+        let ordinal = u16::try_from(ordinal).map_err(|_| {
+            fail(
+                PackageErrorKind::InvalidSurfaceActionReferenceDeclaration,
+                "alias ordinal overflowed".to_owned(),
+            )
+        })?;
+        references.push(Arc::new(SurfaceActionReferenceAuthorization::new(
+            authorization_owner.clone(),
+            name,
+            action,
+            target,
+            ordinal,
+        )));
+    }
+    Ok(references)
+}
+
 fn is_ineligible_contextual_state_source(value: &str) -> bool {
     crate::RepeatSource::ALL
         .into_iter()
@@ -4590,6 +4983,28 @@ fn validate_component_inputs(
                 .in_package(owner.to_string())
                 .at(format!("component {component} input {name}"))
         })?;
+        if input_type == ComponentInputType::ActionReference {
+            if input.required != Some(true) {
+                return Err(PackageLoadError::new(
+                    PackageErrorKind::ComponentActionReferenceRequiredFlagInvalid,
+                    format!("action-reference component input `{name}` requires `required: true`"),
+                )
+                .in_package(owner.to_string()));
+            }
+            if input.default.is_some() {
+                return Err(PackageLoadError::new(
+                    PackageErrorKind::ComponentActionReferenceDefaultForbidden,
+                    format!("action-reference component input `{name}` cannot declare a default"),
+                )
+                .in_package(owner.to_string()));
+            }
+            if input.value_type.is_some() || input.resource_types.is_some() {
+                return Err(PackageLoadError::new(
+                    PackageErrorKind::InvalidComponentActionReferenceInputDeclaration,
+                    format!("action-reference component input `{name}` accepts only `name`, `type`, and `required: true`"),
+                ).in_package(owner.to_string()));
+            }
+        }
         let state_value_type = if input_type == ComponentInputType::StateReference {
             let raw_value_type = input.value_type.as_deref().ok_or_else(|| {
                 PackageLoadError::new(

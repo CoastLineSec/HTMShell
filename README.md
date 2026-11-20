@@ -53,12 +53,17 @@ Local schema version 2 packages provide validated reverse-DNS identities,
 optional SemVer metadata, and bounded offline library dependency graphs.
 Only the root shell package creates panel and overlay surfaces. Shell and
 library packages may export inert static HTML components with explicit,
-deterministic instantiation, literal, required static resource-reference, and
-required read-only state-reference inputs, bounded default or named content slots, package-owned scoped
+deterministic instantiation, literal inputs, required static resource-reference,
+read-only state-reference, and parameterless action-reference inputs, bounded
+default or named content slots, package-owned scoped
 stylesheets, and declared static raster or simple SVG resources. Strict
 surface-local catalogs can pass caller-owned images into component image nodes
 without exposing path authority. Strict surface-local state aliases can pass
 finite provider-owned scalar state into exact component consumers without
-exposing registry authority. SVG subresources, CSS URL assets, component
-fonts, optional or dynamic reference inputs, action references, and hot reload are not yet
+exposing registry authority. Strict surface-local action aliases pass one of 14
+existing finite actions and its exact target into component-owned buttons
+without granting registry, command, callback, or writable-state authority. See
+[action-reference inputs](docs/types/HTMShell.Component/ActionReferenceInput.md).
+SVG subresources, CSS URL assets, component fonts, optional or dynamic reference
+inputs, parameterized or component-local actions, and hot reload are not yet
 available.

@@ -5,6 +5,7 @@ mod builtin;
 mod clock;
 mod collection;
 mod component;
+mod component_action;
 mod component_resource;
 mod component_style;
 mod component_svg;
@@ -74,27 +75,32 @@ pub use collection::{
     RepeatSource, RepeatSourceSnapshot, StateValueFormat, ValueFormatError,
 };
 pub use component::{
-    ComponentCatalog, ComponentDefinition, ComponentDefinitionId, ComponentDefinitionKey,
-    ComponentDescendantProvenance, ComponentExport, ComponentFallbackNodeProvenance,
-    ComponentInputConsumerKind, ComponentInputConsumerRecord, ComponentInputDeclaration,
-    ComponentInputName, ComponentInputProvenance, ComponentInputType, ComponentInputValue,
-    ComponentInputVersion, ComponentInstanceId, ComponentInstanceRecord, ComponentName,
-    ComponentReference, ComponentResourceKindSet, ComponentResourceReferenceValue,
+    ComponentActionConsumerRecord, ComponentCatalog, ComponentDefinition, ComponentDefinitionId,
+    ComponentDefinitionKey, ComponentDescendantProvenance, ComponentExport,
+    ComponentFallbackNodeProvenance, ComponentInputConsumerKind, ComponentInputConsumerRecord,
+    ComponentInputDeclaration, ComponentInputName, ComponentInputProvenance, ComponentInputType,
+    ComponentInputValue, ComponentInputVersion, ComponentInstanceId, ComponentInstanceRecord,
+    ComponentName, ComponentReference, ComponentResourceKindSet, ComponentResourceReferenceValue,
     ComponentSlotDeclaration, ComponentSlotDefinition, ComponentSlotDefinitionId,
     ComponentSlotName, ComponentSlotProjectionId, ComponentSlotProjectionOutcome,
     ComponentSlotProjectionRecord, ComponentSlotProjectionVersion, ComponentStateReferenceValue,
-    ComponentStateValueType, ComponentValidationTotals, MAX_COMPONENT_EXPANDED_NODES,
-    MAX_COMPONENT_EXPORTS_PER_GRAPH, MAX_COMPONENT_EXPORTS_PER_PACKAGE,
-    MAX_COMPONENT_INPUT_ATTRIBUTES, MAX_COMPONENT_INPUT_LITERAL_BYTES,
-    MAX_COMPONENT_INPUT_NAME_BYTES, MAX_COMPONENT_INPUT_STRING_BYTES, MAX_COMPONENT_INPUTS,
-    MAX_COMPONENT_INSTANCES_PER_DOCUMENT, MAX_COMPONENT_NAME_BYTES, MAX_COMPONENT_NESTING_DEPTH,
-    MAX_COMPONENT_REFERENCES_PER_DOCUMENT, MAX_COMPONENT_SLOT_NAME_BYTES, MAX_COMPONENT_SLOTS,
-    MAX_COMPONENT_SOURCE_BYTES, MAX_COMPONENT_SOURCE_NODES,
-    MAX_RESOURCE_REFERENCE_VALUES_PER_PREPARED_ROOT,
+    ComponentStateValueType, ComponentValidationTotals,
+    MAX_ACTION_EVENT_BINDINGS_PER_PREPARED_ROOT, MAX_ACTION_REFERENCE_VALUES_PER_PREPARED_ROOT,
+    MAX_COMPONENT_EXPANDED_NODES, MAX_COMPONENT_EXPORTS_PER_GRAPH,
+    MAX_COMPONENT_EXPORTS_PER_PACKAGE, MAX_COMPONENT_INPUT_ATTRIBUTES,
+    MAX_COMPONENT_INPUT_LITERAL_BYTES, MAX_COMPONENT_INPUT_NAME_BYTES,
+    MAX_COMPONENT_INPUT_STRING_BYTES, MAX_COMPONENT_INPUTS, MAX_COMPONENT_INSTANCES_PER_DOCUMENT,
+    MAX_COMPONENT_NAME_BYTES, MAX_COMPONENT_NESTING_DEPTH, MAX_COMPONENT_REFERENCES_PER_DOCUMENT,
+    MAX_COMPONENT_SLOT_NAME_BYTES, MAX_COMPONENT_SLOTS, MAX_COMPONENT_SOURCE_BYTES,
+    MAX_COMPONENT_SOURCE_NODES, MAX_RESOURCE_REFERENCE_VALUES_PER_PREPARED_ROOT,
     MAX_STATE_REFERENCE_CONSUMER_BINDINGS_PER_PREPARED_ROOT,
     MAX_STATE_REFERENCE_VALUES_PER_PREPARED_ROOT, PreparedDocument, PreparedDocumentStats,
     ProjectedNodeProvenance, ResolvedComponentInput, ResolvedComponentInputs, SlotProjectionSource,
     SurfaceStateReferenceAuthorization, SurfaceStateReferenceOwner,
+};
+pub use component_action::{
+    COMPONENT_ACTION_REFERENCE_ACTIONS, ComponentActionReferenceValue, ComponentActionTarget,
+    SurfaceActionReferenceAuthorization, SurfaceActionReferenceOwner,
 };
 pub use component_resource::{
     ComponentRasterFormat, ComponentRasterSource, ComponentResourceAssociation,
@@ -149,13 +155,13 @@ pub use mutation::run_incremental_experiment;
 pub use package::{
     MAX_CANDIDATE_BYTES, MAX_DEPENDENCY_DEPTH, MAX_DIRECT_DEPENDENCIES, MAX_PACKAGE_ALIAS_BYTES,
     MAX_PACKAGE_ID_BYTES, MAX_PACKAGE_MANIFEST_BYTES, MAX_PACKAGE_PATH_BYTES,
-    MAX_PACKAGE_VERSION_BYTES, MAX_PACKAGES_PER_GRAPH, MAX_SURFACE_STATE_REFERENCES,
-    ManifestMeasurements, OutputScope, OverlayTemplate, PackageAlias, PackageDependency,
-    PackageEntryDocument, PackageErrorKind, PackageId, PackageKind, PackageLoadError,
-    PackageNodeIdentity, PackageSchemaSource, PackageSnapshot, PackageSnapshotCandidate,
-    PackageSnapshotGeneration, PackageSnapshotLoader, PackageVersion, PanelEdge, PanelTemplate,
-    ResolvedPackage, ResolvedPackageDependency, ShellManifest, SurfaceKind, SurfacePreset,
-    SurfaceTemplate, ValidatedManifest,
+    MAX_PACKAGE_VERSION_BYTES, MAX_PACKAGES_PER_GRAPH, MAX_SURFACE_ACTION_REFERENCES,
+    MAX_SURFACE_STATE_REFERENCES, ManifestMeasurements, OutputScope, OverlayTemplate, PackageAlias,
+    PackageDependency, PackageEntryDocument, PackageErrorKind, PackageId, PackageKind,
+    PackageLoadError, PackageNodeIdentity, PackageSchemaSource, PackageSnapshot,
+    PackageSnapshotCandidate, PackageSnapshotGeneration, PackageSnapshotLoader, PackageVersion,
+    PanelEdge, PanelTemplate, ResolvedPackage, ResolvedPackageDependency, ShellManifest,
+    SurfaceKind, SurfacePreset, SurfaceTemplate, ValidatedManifest,
 };
 #[cfg(feature = "gpu-renderer")]
 pub use render::{

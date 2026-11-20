@@ -218,6 +218,17 @@
       ]
     },
     {
+      "name": "action-forwarder",
+      "source": "components/status-card.html",
+      "inputs": [
+        {
+          "name": "activate",
+          "type": "action-reference",
+          "required": true
+        }
+      ]
+    },
+    {
       "name": "intrinsic-image",
       "source": "components/status-card.html",
       "resources": [

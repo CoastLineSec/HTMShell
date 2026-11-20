@@ -1,7 +1,9 @@
 use htm_runtime::{
-    CLOCK_FORMAT_CONVERSIONS, CLOCK_FORMAT_FLAGS, CLOCK_PUBLIC_ATTRIBUTES, ClockFormat,
-    ContextualRepeatSource, ItemBindingKey, LiveDocument, LiveDocumentKind, LiveRenderRequest,
-    MAX_CANDIDATE_BYTES, MAX_COMPONENT_EXPANDED_NODES, MAX_COMPONENT_EXPORTS_PER_GRAPH,
+    CLOCK_FORMAT_CONVERSIONS, CLOCK_FORMAT_FLAGS, CLOCK_PUBLIC_ATTRIBUTES,
+    COMPONENT_ACTION_REFERENCE_ACTIONS, ClockFormat, ContextualRepeatSource, ItemBindingKey,
+    LiveDocument, LiveDocumentKind, LiveRenderRequest, MAX_ACTION_EVENT_BINDINGS_PER_PREPARED_ROOT,
+    MAX_ACTION_REFERENCE_VALUES_PER_PREPARED_ROOT, MAX_CANDIDATE_BYTES,
+    MAX_COMPONENT_EXPANDED_NODES, MAX_COMPONENT_EXPORTS_PER_GRAPH,
     MAX_COMPONENT_EXPORTS_PER_PACKAGE, MAX_COMPONENT_INPUT_ATTRIBUTES,
     MAX_COMPONENT_INPUT_LITERAL_BYTES, MAX_COMPONENT_INPUT_NAME_BYTES,
     MAX_COMPONENT_INPUT_STRING_BYTES, MAX_COMPONENT_INPUTS, MAX_COMPONENT_INSTANCES_PER_DOCUMENT,
@@ -40,9 +42,9 @@ use htm_runtime::{
     MAX_PIPEWIRE_REPEAT_DECLARATIONS_PER_DOCUMENT, MAX_RANGE_CONTROLS_PER_DOCUMENT,
     MAX_RANGE_CONTROLS_PER_ITEM, MAX_RESOURCE_REFERENCE_VALUES_PER_PREPARED_ROOT,
     MAX_STATE_REFERENCE_CONSUMER_BINDINGS_PER_PREPARED_ROOT,
-    MAX_STATE_REFERENCE_VALUES_PER_PREPARED_ROOT, MAX_SURFACE_STATE_REFERENCES, PeakBindingKey,
-    RepeatSource, ShellAction, StateBindingKey, StateToken, StateValueFormat, StateValueKind,
-    built_in_registry_names,
+    MAX_STATE_REFERENCE_VALUES_PER_PREPARED_ROOT, MAX_SURFACE_ACTION_REFERENCES,
+    MAX_SURFACE_STATE_REFERENCES, PeakBindingKey, RepeatSource, ShellAction, StateBindingKey,
+    StateToken, StateValueFormat, StateValueKind, built_in_registry_names,
 };
 use htm_shell_host::{
     PerformanceDegradationReason, PipeWireAudioChannelPosition, PipeWireNodeDirection,
@@ -329,10 +331,13 @@ fn component_documentation_matches_the_composition_contract() {
     let state_input_reference =
         fs::read_to_string(root.join("docs/types/HTMShell.Component/StateReferenceInput.md"))
             .unwrap();
+    let action_input_reference =
+        fs::read_to_string(root.join("docs/types/HTMShell.Component/ActionReferenceInput.md"))
+            .unwrap();
     let manifest_reference =
         fs::read_to_string(root.join("docs/types/HTMShell/ShellManifest.md")).unwrap();
     let public = format!(
-        "{package_guide}\n{guide}\n{reference}\n{input_reference}\n{resource_input_reference}\n{state_input_reference}\n{slot_reference}\n{style_reference}\n{resource_reference}\n{manifest_reference}"
+        "{package_guide}\n{guide}\n{reference}\n{input_reference}\n{resource_input_reference}\n{state_input_reference}\n{action_input_reference}\n{slot_reference}\n{style_reference}\n{resource_reference}\n{manifest_reference}"
     );
 
     for statement in [
@@ -364,6 +369,9 @@ fn component_documentation_matches_the_composition_contract() {
         "`resourceTypes`",
         "`valueType`",
         "`stateReferences`",
+        "`actionReferences`",
+        "action:show-details",
+        "data-htm-action=\"input:activate\"",
         "`required: true`",
         "`input:icon`",
         "parent accepted-kind set must be a subset",
@@ -524,6 +532,32 @@ fn component_documentation_matches_the_composition_contract() {
         formatted_decimal(MAX_STATE_REFERENCE_CONSUMER_BINDINGS_PER_PREPARED_ROOT as u64)
     )));
     assert_eq!(StateBindingKey::ALL.len(), 87);
+    for (limit, label) in [
+        (
+            MAX_SURFACE_ACTION_REFERENCES,
+            "Action-reference aliases per surface",
+        ),
+        (
+            MAX_ACTION_REFERENCE_VALUES_PER_PREPARED_ROOT,
+            "Concrete action-reference values per prepared root",
+        ),
+        (
+            MAX_ACTION_EVENT_BINDINGS_PER_PREPARED_ROOT,
+            "Action event bindings per prepared root",
+        ),
+    ] {
+        assert!(
+            action_input_reference.contains(&format!(
+                "| {label} | {} |",
+                formatted_decimal(limit as u64)
+            )),
+            "action reference documentation does not match {label}"
+        );
+    }
+    assert_eq!(COMPONENT_ACTION_REFERENCE_ACTIONS.len(), 14);
+    for action in COMPONENT_ACTION_REFERENCE_ACTIONS {
+        assert!(action_input_reference.contains(&format!("`{}`", action.as_str())));
+    }
     for key in StateBindingKey::ALL {
         let accepted = [
             (StateValueKind::Text, "string"),
@@ -696,13 +730,13 @@ fn component_documentation_matches_the_composition_contract() {
             .is_file()
     );
     let snapshot = manifest.snapshot();
-    assert_eq!(snapshot.components().definitions().len(), 12);
+    assert_eq!(snapshot.components().definitions().len(), 15);
     assert_eq!(snapshot.components().totals().source_read_count, 2);
     assert_eq!(snapshot.components().totals().source_parse_count, 2);
-    assert_eq!(snapshot.component_styles().sources().len(), 4);
-    assert_eq!(snapshot.component_styles().totals().source_read_count, 4);
-    assert_eq!(snapshot.component_styles().totals().source_parse_count, 4);
-    assert_eq!(snapshot.component_styles().associations().len(), 11);
+    assert_eq!(snapshot.component_styles().sources().len(), 5);
+    assert_eq!(snapshot.component_styles().totals().source_read_count, 5);
+    assert_eq!(snapshot.component_styles().totals().source_parse_count, 5);
+    assert_eq!(snapshot.component_styles().associations().len(), 12);
     assert_eq!(snapshot.component_resources().sources().len(), 8);
     assert_eq!(snapshot.component_resources().totals().source_read_count, 8);
     assert_eq!(
@@ -737,6 +771,8 @@ fn component_documentation_matches_the_composition_contract() {
             "dev.coastlinesec.htmshell.shared:unstyled-note",
             "dev.coastlinesec.htmshell.shared:state-clock-label",
             "dev.coastlinesec.htmshell.shared:state-forwarder",
+            "dev.coastlinesec.htmshell.shared:action-control",
+            "dev.coastlinesec.htmshell.shared:action-forwarder",
             "dev.coastlinesec.htmshell.shared:resource-image",
             "dev.coastlinesec.htmshell.controls:status-card",
             "dev.coastlinesec.htmshell.controls:required-frame",
@@ -744,6 +780,7 @@ fn component_documentation_matches_the_composition_contract() {
             "dev.coastlinesec.htmshell.controls:resource-forwarder",
             "dev.coastlinesec.htmshell.controls:resource-showcase",
             "dev.coastlinesec.htmshell.controls:state-dashboard",
+            "dev.coastlinesec.htmshell.controls:action-forwarder",
             "dev.coastlinesec.htmshell.controls:intrinsic-image",
         ]
     );
