@@ -13,7 +13,7 @@ The `HTMShell.Elements` module contains 8 immutable built-in behavior declaratio
 - [`range-control`](range-control.md): Sets one approved PipeWire node or channel volume target.
 - [`peak-monitor`](PeakMonitor.md): Explicitly scopes mapped PipeWire scalar peak monitoring.
 
-Declarations use ordinary HTML. Registered descendants inside a repeat use `data-htm-local-id` instead of `id`. Unknown HTMShell behavior attributes are rejected.
+Declarations use ordinary HTML. Ordinary registered descendants inside a repeat use `data-htm-local-id` instead of `id`. [Component device rows](repeat.md#component-device-rows) use internal consumer identities. Unknown HTMShell behavior attributes are rejected.
 
 User-defined kinds, dynamic loading, recursive repetition, scripting, and a
 general event model are unavailable. `item.channels`, `item.links`,

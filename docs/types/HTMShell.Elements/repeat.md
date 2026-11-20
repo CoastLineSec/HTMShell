@@ -27,12 +27,61 @@
 | `data-htm-source` | A documented top-level or contextual source |
 | Template content | Exactly one root element |
 | Registered descendants | Source-specific read-only bindings; `pipewire.nodes` and `item.channels` also permit narrow audio controls |
-| `data-htm-local-id` | Required and template-unique on registered descendants |
+| `data-htm-local-id` | Required and template-unique on ordinary registered repeat descendants; component consumers use internal identities |
 
 Normal `id` attributes and clocks are rejected in the template subtree. Item
 bindings must match the selected source.
 
 `upower.devices` and `power_profile.holds` are read-only. `pipewire.nodes` also accepts item-local `pipewire.audio.mute`, `pipewire.audio.unmute`, and `pipewire.audio.toggle_mute` action buttons plus `range-control` for `pipewire.audio.set_volume`. Other actions and controls are rejected.
+
+## Component device rows
+
+A schema version 2 root document can use a reusable component as the sole
+root of an `upower.devices` repeat:
+
+```html
+<template id="devices" data-htm-element="repeat" data-htm-source="upower.devices">
+  <htm-use component="device-row"
+           input-label="item:model"
+           input-charge="item:percentage"
+           input-status="item:state"></htm-use>
+</template>
+```
+
+Each assignment names one exact read-only projection of the current item. The
+matching component input must be a required `state-reference`:
+
+| Assignment | Required `valueType` | Component consumer |
+| --- | --- | --- |
+| `item:model` | `string` | `state-text` |
+| `item:percentage` | `number` | `state-value`, `raw` or `percent` |
+| `item:state` | `token` | `state-token` |
+
+The component consumes the assigned input through `data-htm-bind="input.<name>"`.
+The repeat declaration supplies item scope; no surface alias is needed.
+Components cannot look up `item.*` directly or select another item or source.
+A literal string input still treats `item:model` as ordinary text.
+
+The component must expand to one component-owned tree with an HTML element
+root. It may use static literal inputs and its own scoped stylesheet. A wrapper
+around the invocation, routed children, component slots, nested component uses,
+declared resources, and resource, scalar state, or action reference inputs are
+outside this row profile. Item assignments are unavailable in ordinary uses,
+other repeat sources, and contextual repeats. An invalid field, projection type,
+or row shape rejects the package candidate. Ordinary repeat markup remains
+supported as before.
+
+An empty collection produces no rows. Field changes and reordering preserve
+each surviving row's identity. Removing an item retires its row. Re-adding the
+item or replacing the source generation produces a fresh instance. Rows on
+different outputs are separate instances of the shared component definition.
+The internal device key is not exposed as markup or an input. The row uses the
+existing repeat's provider subscription and does not subscribe separately.
+This profile uses the existing UPower limit of 128 devices, the repeat clone
+and binding limits below, and the component instance limit of 4,096 per document.
+
+The [UPower device rows example](../../../examples/upower-device-rows/shell.json)
+contains the full component declaration, scoped stylesheet, and overlay.
 
 ## Sources
 

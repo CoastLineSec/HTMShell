@@ -1,0 +1,324 @@
+use htm_runtime::{
+    ComponentInputValue, ComponentRepeatItemField, ItemBindingKey, LiveDocument, LiveDocumentKind,
+    NumericValue, PackageErrorKind, PackageSnapshot, PackageSnapshotLoader, RepeatItemSnapshot,
+    RepeatSource, RepeatSourceSnapshot, StateToken, StateValueFormat,
+};
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(1);
+
+const DEFINITION: &str = r#"<article class="device-row">
+    <span data-htm-element="state-text" data-htm-bind="input.label"></span>
+    <data data-htm-element="state-value" data-htm-bind="input.charge" data-htm-format="percent"></data>
+    <span data-htm-element="state-token" data-htm-bind="input.condition"></span>
+    <span data-htm-element="state-text" data-htm-bind="input.literal"></span>
+</article>"#;
+
+const INVOCATION: &str = r#"<htm-use component="device-row" input-label="item:model" input-charge="item:percentage" input-condition="item:state" input-literal="item:model"></htm-use>"#;
+
+fn repeat(source: &str, content: &str) -> String {
+    format!(
+        "<template id=\"devices\" data-htm-element=\"repeat\" data-htm-source=\"{source}\">\n{content}\n</template>"
+    )
+}
+
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let serial = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "htmshell-repeat-rows-{}-{nonce}-{serial}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let fixture = Self { root };
+        fixture.write(
+            "shell.json",
+            serde_json::to_vec(&json!({
+                "version": 2,
+                "package": {"id": "org.example.repeat-rows", "kind": "shell", "version": "1.0.0"},
+                "dependencies": [],
+                "components": [{"name": "device-row", "source": "components.html", "inputs": [
+                    {"name": "label", "type": "state-reference", "valueType": "string", "required": true},
+                    {"name": "charge", "type": "state-reference", "valueType": "number", "required": true},
+                    {"name": "condition", "type": "state-reference", "valueType": "token", "required": true},
+                    {"name": "literal", "type": "string", "required": true}
+                ]}],
+                "surfaces": [
+                    {"id": "panel", "kind": "panel", "document": "panel.html", "outputs": "all", "edge": "top", "thickness": 96, "reserveSpace": true},
+                    {"id": "overlay", "kind": "overlay", "document": "overlay.html", "outputs": "all", "initiallyOpen": false}
+                ]
+            }))
+            .unwrap(),
+        );
+        fixture.write(
+            "overlay.html",
+            r#"<!doctype html><main id="overlay-card"><p id="overlay-status">Closed</p><button id="overlay-close">Close</button><button id="overlay-action">Act</button></main>"#,
+        );
+        fixture.definition(DEFINITION);
+        fixture.body(&repeat("upower.devices", INVOCATION));
+        fixture
+    }
+
+    fn write(&self, name: &str, contents: impl AsRef<[u8]>) {
+        std::fs::write(self.root.join(name), contents).unwrap();
+    }
+
+    fn definition(&self, body: &str) {
+        self.write(
+            "components.html",
+            format!("<template data-htm-component=\"device-row\">\n{body}\n</template>"),
+        );
+    }
+
+    fn body(&self, body: &str) {
+        let page = format!(
+            "<!doctype html><main id=\"panel-root\">{body}<button id=\"overlay-toggle\">Details</button></main>"
+        );
+        self.write("panel.html", &page);
+        self.write("index.html", &page);
+    }
+
+    fn manifest(&self) -> PathBuf {
+        self.root.join("shell.json")
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn live_panel(snapshot: &Arc<PackageSnapshot>) -> LiveDocument {
+    let panel = snapshot
+        .root_manifest()
+        .unwrap()
+        .surfaces
+        .iter()
+        .find(|surface| surface.id() == "panel")
+        .unwrap();
+    LiveDocument::load_surface_snapshot(
+        Arc::clone(snapshot),
+        panel,
+        LiveDocumentKind::Panel,
+        640,
+        96,
+    )
+    .unwrap()
+}
+
+#[test]
+fn device_repeat_prepares_typed_item_projections_without_scalar_authorization() {
+    let fixture = Fixture::new();
+    let snapshot = PackageSnapshotLoader::new()
+        .load_manifest(fixture.manifest())
+        .unwrap();
+    let headless = PackageSnapshotLoader::new()
+        .load_headless(&fixture.root)
+        .unwrap();
+    assert_eq!(
+        headless
+            .headless_entry()
+            .unwrap()
+            .prepared_document()
+            .unwrap()
+            .stats()
+            .state_consumer_bindings,
+        3
+    );
+
+    let mut panel = live_panel(&snapshot);
+    assert!(panel.component_instances().is_empty());
+    assert!(panel.component_input_consumers().is_empty());
+    assert_eq!(panel.built_in_summary().repeat_declarations, 1);
+
+    let key = "7:/org/freedesktop/UPower/devices/diagnostic_private_key";
+    let update = panel
+        .apply_repeat_source(&RepeatSourceSnapshot {
+            source: RepeatSource::UPowerDevices,
+            source_generation: 7,
+            items: vec![RepeatItemSnapshot {
+                key: key.to_owned(),
+                text: BTreeMap::from([(ItemBindingKey::Model, "Example battery".to_owned())]),
+                tokens: BTreeMap::from([(
+                    ItemBindingKey::State,
+                    StateToken::Discharging.as_str().to_owned(),
+                )]),
+                values: BTreeMap::from([(ItemBindingKey::Percentage, NumericValue::Decimal(42.0))]),
+                properties: BTreeMap::new(),
+                channels: None,
+                links: None,
+                link_groups: None,
+            }],
+        })
+        .unwrap();
+    assert_eq!(update.insertions, 1);
+    let row = panel
+        .component_instances()
+        .iter()
+        .find(|instance| !instance.is_item_prototype())
+        .expect("a live item has its own component instance");
+    assert_eq!(panel.component_instances().len(), 1);
+    assert_eq!(row.top_level_slots().len(), 1);
+    let expected = [
+        ComponentInputValue::ItemStateReference(ComponentRepeatItemField::Model),
+        ComponentInputValue::ItemStateReference(ComponentRepeatItemField::Percentage),
+        ComponentInputValue::ItemStateReference(ComponentRepeatItemField::State),
+        ComponentInputValue::String("item:model".to_owned()),
+    ];
+    assert_eq!(row.inputs().values().len(), expected.len());
+    for (input, expected) in row.inputs().values().iter().zip(expected) {
+        assert_eq!(input.value(), &expected);
+    }
+    assert_eq!(panel.component_input_consumers().len(), 4);
+    for (consumer, expected) in panel.component_input_consumers().iter().zip([
+        Some((ItemBindingKey::Model, StateValueFormat::Raw)),
+        Some((ItemBindingKey::Percentage, StateValueFormat::Percent)),
+        Some((ItemBindingKey::State, StateValueFormat::Raw)),
+        None,
+    ]) {
+        assert_eq!(consumer.instance_id(), row.id());
+        assert_eq!(consumer.item_state_binding(), expected);
+        assert!(!consumer.is_live_state_reference());
+        assert!(consumer.state_binding_id().is_none());
+    }
+    assert!(
+        !row.id()
+            .deterministic_string()
+            .contains("diagnostic_private_key")
+    );
+    assert!(!format!("{row:?}").contains("diagnostic_private_key"));
+    assert!(
+        !headless
+            .deterministic_json()
+            .unwrap()
+            .contains("diagnostic_private_key")
+    );
+}
+
+#[test]
+fn repeat_component_candidates_reject_unauthorized_sources_shapes_and_assignments_atomically() {
+    let fixture = Fixture::new();
+    let mut loader = PackageSnapshotLoader::new();
+    let current = loader.load_manifest(fixture.manifest()).unwrap();
+    let unsupported = PackageErrorKind::ComponentRepeatNotSupported;
+    let malformed = PackageErrorKind::ComponentStateReferenceAssignmentMalformed;
+    let valid = repeat("upower.devices", INVOCATION);
+    let cases = [
+        (repeat("pipewire.nodes", INVOCATION), unsupported),
+        (repeat("upower.unknown", INVOCATION), unsupported),
+        (format!("<template>{valid}</template>"), unsupported),
+        (
+            format!("<section data-htm-element=\"peak-monitor\">{valid}</section>"),
+            unsupported,
+        ),
+        (format!("<template>{INVOCATION}</template>"), unsupported),
+        (
+            repeat(
+                "upower.devices",
+                &format!("<article>{INVOCATION}</article>"),
+            ),
+            unsupported,
+        ),
+        (
+            repeat(
+                "upower.devices",
+                &format!("{INVOCATION}<article></article>"),
+            ),
+            unsupported,
+        ),
+        (
+            repeat(
+                "upower.devices",
+                &INVOCATION.replace("</htm-use>", "<p>child</p></htm-use>"),
+            ),
+            unsupported,
+        ),
+        (INVOCATION.to_owned(), malformed),
+        (valid.replace("item:model", "item:native_path"), malformed),
+        (valid.replace("item:model", "state:clock"), malformed),
+        (valid.replace("item:model", "input:parent"), malformed),
+        (valid.replace("item:model", "item:Model"), malformed),
+        (
+            valid.replace(
+                "input-label=\"item:model\"",
+                "input-label=\"item:percentage\"",
+            ),
+            PackageErrorKind::ComponentStateReferenceAssignmentTypeMismatch,
+        ),
+        (
+            valid.replace(" input-charge=\"item:percentage\"", ""),
+            PackageErrorKind::ComponentStateReferenceAssignmentMissing,
+        ),
+        (valid.replace(" id=\"devices\"", ""), unsupported),
+    ];
+    for (body, expected) in cases {
+        fixture.body(&body);
+        assert_eq!(
+            loader.load_manifest(fixture.manifest()).unwrap_err().kind(),
+            expected,
+            "{body}"
+        );
+        assert!(Arc::ptr_eq(loader.current().unwrap(), &current));
+    }
+
+    fixture.body(&valid);
+    fixture.definition(&format!("{DEFINITION}<aside></aside>"));
+    assert_eq!(
+        loader.load_manifest(fixture.manifest()).unwrap_err().kind(),
+        unsupported
+    );
+    assert!(Arc::ptr_eq(loader.current().unwrap(), &current));
+    fixture.definition(&DEFINITION.replace("input.label", "item.model"));
+    assert_eq!(
+        loader.load_manifest(fixture.manifest()).unwrap_err().kind(),
+        PackageErrorKind::ComponentStateActionNotSupported
+    );
+    assert!(Arc::ptr_eq(loader.current().unwrap(), &current));
+
+    fixture.definition(DEFINITION);
+    let next = loader.load_manifest(fixture.manifest()).unwrap();
+    assert_eq!(next.generation().get(), current.generation().get() + 1);
+
+    // Isolate headless preflight from the unchanged live surface documents.
+    let headless = loader.load_headless(&fixture.root).unwrap();
+    fixture.write(
+        "index.html",
+        format!("<section data-htm-element=\"peak-monitor\">{valid}</section>"),
+    );
+    assert_eq!(
+        loader.load_headless(&fixture.root).unwrap_err().kind(),
+        unsupported
+    );
+    assert!(Arc::ptr_eq(loader.current().unwrap(), &headless));
+}
+
+#[test]
+fn oversized_static_row_is_rejected_in_headed_and_headless_candidates() {
+    let fixture = Fixture::new();
+    let mut loader = PackageSnapshotLoader::new();
+    let baseline = loader.load_manifest(fixture.manifest()).unwrap();
+    let children = "<i></i>".repeat(htm_runtime::MAX_CLONED_NODES_PER_REPEAT);
+    fixture.definition(&format!("<article>{children}</article>"));
+    let headed = loader.load_manifest(fixture.manifest()).unwrap_err();
+    assert_eq!(headed.kind(), PackageErrorKind::ComponentRepeatNotSupported);
+    assert!(Arc::ptr_eq(loader.current().unwrap(), &baseline));
+    let headless = loader.load_headless(&fixture.root).unwrap_err();
+    assert_eq!(
+        headless.kind(),
+        PackageErrorKind::ComponentRepeatNotSupported
+    );
+    assert!(Arc::ptr_eq(loader.current().unwrap(), &baseline));
+}

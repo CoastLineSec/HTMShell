@@ -17,7 +17,8 @@
 | Item | Requirement |
 | --- | --- |
 | Allowed tags | `span`, `p`, `output` |
-| `id` | Required, nonempty, and unique in the document |
+| `id` | Required, nonempty, and document-unique on ordinary root bindings |
+| `data-htm-local-id` | Required on ordinary repeat descendants; component consumers use internal identities |
 | `data-htm-element` | Must be `state-text` |
 | `data-htm-bind` | Required approved text binding |
 

@@ -1725,15 +1725,7 @@ impl BuiltInElementIndex {
         let mut boolean_bindings: BTreeMap<StateBindingKey, Vec<String>> = BTreeMap::new();
         let mut actions = Vec::new();
         let mut unresolved_action_targets = BTreeMap::new();
-        let local_input_consumers = component_input_consumers
-            .iter()
-            .map(ComponentInputConsumerRecord::node_slot)
-            .chain(
-                component_action_consumers
-                    .iter()
-                    .map(ComponentActionConsumerRecord::node_slot),
-            )
-            .collect::<BTreeSet<_>>();
+        let input_consumers = index_component_input_consumers(component_input_consumers);
         let mut component_action_slots = BTreeSet::new();
         for consumer in component_action_consumers {
             if !component_action_slots.insert(consumer.node_slot()) {
@@ -1768,7 +1760,7 @@ impl BuiltInElementIndex {
         }
 
         for (order, slot) in slots.into_iter().enumerate() {
-            if local_input_consumers.contains(&slot) {
+            if input_consumers.contains_key(&slot) || component_action_slots.contains(&slot) {
                 continue;
             }
             let Some(node) = document.get_node(slot) else {
@@ -2202,10 +2194,13 @@ impl BuiltInElementIndex {
                         document,
                         identities,
                         slot,
-                        document_generation,
-                        &html_id,
+                        ElementInstanceId {
+                            document_generation,
+                            html_id: html_id.clone(),
+                        },
                         required,
                         &context,
+                        &input_consumers,
                     )?;
                     (None, None, None, None, None, None, Some(repeat), None, None)
                 }
@@ -3687,14 +3682,116 @@ fn analyze_peak_channel_repeat(
     })
 }
 
+type ComponentInputConsumerSlots<'a> = BTreeMap<usize, &'a ComponentInputConsumerRecord>;
+
+fn index_component_input_consumers(
+    consumers: &[ComponentInputConsumerRecord],
+) -> ComponentInputConsumerSlots<'_> {
+    consumers
+        .iter()
+        .map(|consumer| (consumer.node_slot(), consumer))
+        .collect()
+}
+
+/// Validate compiled row capacity and marker scope independently of whether
+/// the entry has a live surface kind or an item field consumer.
+pub(crate) fn validate_component_repeat_rows(
+    document: &HtmlDocument,
+    identities: &IdentityRegistry,
+    instances: &[crate::ComponentInstanceRecord],
+    consumers: &[ComponentInputConsumerRecord],
+    document_generation: ExperimentalDocumentIdentity,
+    context: &str,
+) -> Result<(), RuntimeError> {
+    let input_consumers = index_component_input_consumers(consumers);
+    let mut id_counts = BTreeMap::new();
+    let mut repeat_count = 0;
+    for slot in author_slots(document) {
+        let Some(element) = document.get_node(slot).and_then(|node| node.element_data()) else {
+            continue;
+        };
+        if let Some(id) = element.attr(local_name!("id")) {
+            *id_counts.entry(id).or_insert(0usize) += 1;
+        }
+        if element.attr(LocalName::from(ELEMENT_ATTRIBUTE)) == Some("repeat")
+            && repeat_ancestor(document, slot).is_none()
+            && peak_monitor_ancestor(document, slot).is_none()
+        {
+            repeat_count += 1;
+        }
+    }
+    if repeat_count > MAX_REPEAT_DECLARATIONS_PER_DOCUMENT {
+        return Err(RuntimeError::LimitExceeded(format!(
+            "{context}: too many top-level repeat declarations"
+        )));
+    }
+    for prototype in instances
+        .iter()
+        .filter(|instance| instance.is_item_prototype())
+    {
+        let [root] = prototype.top_level_slots() else {
+            return Err(invalid_declaration(
+                context,
+                "component repeat row must have one root",
+            ));
+        };
+        let marker = document
+            .get_node(*root)
+            .and_then(|node| node.parent)
+            .ok_or_else(|| invalid_declaration(context, "component repeat marker is missing"))?;
+        let element = document
+            .get_node(marker)
+            .and_then(|node| node.element_data())
+            .ok_or_else(|| {
+                invalid_declaration(context, "component repeat marker is not an element")
+            })?;
+        let id = element
+            .attr(local_name!("id"))
+            .filter(|id| !id.is_empty() && id_counts.get(id) == Some(&1))
+            .ok_or_else(|| {
+                invalid_declaration(context, "component repeat requires a unique, nonempty id")
+            })?;
+        if repeat_ancestor(document, marker).is_some()
+            || peak_monitor_ancestor(document, marker).is_some()
+        {
+            return Err(invalid_declaration(
+                context,
+                "component repeat cannot be contextual",
+            ));
+        }
+        let source = element
+            .attr(LocalName::from(SOURCE_ATTRIBUTE))
+            .ok_or_else(|| invalid_declaration(context, "component repeat source is missing"))?;
+        let declaration = analyze_repeat(
+            document,
+            identities,
+            marker,
+            ElementInstanceId {
+                document_generation,
+                html_id: id.to_owned(),
+            },
+            source,
+            context,
+            &input_consumers,
+        )?;
+        if declaration.prototype_nodes > crate::MAX_CLONED_NODES_PER_REPEAT {
+            return Err(RuntimeError::LimitExceeded(format!(
+                "{context}: component repeat prototype exceeds the per-repeat clone node limit of {}",
+                crate::MAX_CLONED_NODES_PER_REPEAT
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn analyze_repeat(
     document: &HtmlDocument,
     identities: &IdentityRegistry,
     template_slot: usize,
-    document_generation: ExperimentalDocumentIdentity,
-    html_id: &str,
+    id: ElementInstanceId,
     source_value: &str,
     context: &str,
+    input_consumers: &ComponentInputConsumerSlots<'_>,
 ) -> Result<RepeatDeclaration, RuntimeError> {
     let source = source_value.parse::<RepeatSource>().map_err(|()| {
         invalid_declaration(
@@ -3749,7 +3846,44 @@ fn analyze_repeat(
             .ok_or_else(|| invalid_declaration(context, "repeat subtree lookup failed"))?;
         let order = prototype_order;
         prototype_order = prototype_order.saturating_add(1);
-        if let Some(element) = node.element_data() {
+        if let Some(consumer) = input_consumers.get(&slot) {
+            if let Some((binding, format)) = consumer.item_state_binding() {
+                let kind = match consumer.kind() {
+                    ComponentInputConsumerKind::StateText => BuiltInElementKind::StateText,
+                    ComponentInputConsumerKind::StateToken => BuiltInElementKind::StateToken,
+                    ComponentInputConsumerKind::StateValue => BuiltInElementKind::StateValue,
+                    ComponentInputConsumerKind::BooleanEnabled => {
+                        return Err(invalid_declaration(
+                            context,
+                            "repeat item inputs cannot enable actions",
+                        ));
+                    }
+                };
+                if source != RepeatSource::UPowerDevices || !binding.supports_source(source) {
+                    return Err(invalid_declaration(
+                        context,
+                        "component item input does not belong to this repeat source",
+                    ));
+                }
+                descendants.push(RepeatedElementDeclaration {
+                    local_id: format!("component-input-{order}"),
+                    kind,
+                    binding: Some(binding),
+                    action: None,
+                    enabled_binding: None,
+                    range: None,
+                    disabled: false,
+                    property_key: None,
+                    value_format: (kind == BuiltInElementKind::StateValue).then_some(format),
+                    prototype_order: order,
+                });
+                if descendants.len() > MAX_REGISTERED_DESCENDANTS_PER_TEMPLATE {
+                    return Err(RuntimeError::LimitExceeded(format!(
+                        "{context}: repeat template has more than {MAX_REGISTERED_DESCENDANTS_PER_TEMPLATE} registered descendants"
+                    )));
+                }
+            }
+        } else if let Some(element) = node.element_data() {
             if element.has_attr(local_name!("id")) {
                 return Err(invalid_declaration(
                     context,
@@ -4347,10 +4481,7 @@ fn analyze_repeat(
         )));
     }
     Ok(RepeatDeclaration {
-        id: ElementInstanceId {
-            document_generation,
-            html_id: html_id.to_owned(),
-        },
+        id,
         source,
         template_node: identities.identity_for_slot(document, template_slot)?,
         root_node: identities.identity_for_slot(document, root)?,

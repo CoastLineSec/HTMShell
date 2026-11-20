@@ -23,7 +23,13 @@ target authority remain with the host or provider. Native visible action
 acceptance requires direct user verification; the presence of syntax or an
 example does not establish it.
 
-Component-local state or actions, parameterized actions, component repeat
+The experimental [component device row profile](../types/HTMShell.Elements/repeat.md#component-device-rows)
+allows a schema-v2 root to pass three read-only UPower projections into one
+reusable component per keyed device. It does not add a general list input or
+give components access to the collection. An empty collection cannot serve
+as a native visual proof of repeated rows.
+
+Component-local state or actions, parameterized actions, broader repeat
 integration, CSS catalog images, hot reload, animation, and physics remain
 separate future work.
 

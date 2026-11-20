@@ -18,8 +18,8 @@
 | Item | Requirement |
 | --- | --- |
 | Allowed tag | `data` |
-| `id` | Required outside repeats |
-| `data-htm-local-id` | Required inside repeats |
+| `id` | Required on ordinary root bindings |
+| `data-htm-local-id` | Required on ordinary repeat descendants; component consumers use internal identities |
 | `data-htm-bind` | Required typed numeric key |
 | `data-htm-format` | Optional, defaults to `raw` |
 | `value` | Runtime-owned |
@@ -36,7 +36,7 @@ Formats are:
 | `power` | One decimal place plus `W` |
 | `duration` | Compact seconds, minutes, hours, or days |
 
-The binding determines which formats are valid. PipeWire volume treats `1.0` as 100 percent and preserves amplification above that value. Negative durations, nonfinite numbers, and out-of-domain battery percentages are rejected.
+The binding determines which formats are valid. Component numeric inputs use `raw`, with `percent` also available for [component device rows](repeat.md#component-device-rows) bound to `item:percentage`. PipeWire volume treats `1.0` as 100 percent and preserves amplification above that value. Negative durations, nonfinite numbers, and out-of-domain battery percentages are rejected.
 
 ## See also
 

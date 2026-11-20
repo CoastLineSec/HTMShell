@@ -10,7 +10,8 @@ use crate::{
     ComponentResourceName, ComponentResourceUsage, ComponentStylesheetPath,
 };
 use crate::{
-    NumericValue, StateBindingKey, StateBindingScope, StateToken, StateValueFormat, StateValueKind,
+    ExperimentalNodeIdentity, ItemBindingKey, NumericValue, StateBindingKey, StateBindingScope,
+    StateToken, StateValueFormat, StateValueKind,
 };
 use blitz_dom::node::{ImageData, NodeData, RasterImageData, SpecialElementData, SvgImageData};
 use blitz_dom::{Attribute, DocumentConfig, LocalName, QualName, ns};
@@ -159,6 +160,108 @@ mod state_reference_limit_tests {
                 .unwrap_err()
                 .kind(),
             PackageErrorKind::ComponentStateReferenceConsumerBindingLimit
+        );
+    }
+}
+
+#[cfg(test)]
+mod item_reference_tests {
+    use super::*;
+
+    #[test]
+    fn only_item_prototypes_resolve_exact_typed_item_assignments() {
+        let package = PackageId::parse("org.example.repeated").unwrap();
+        let component = ComponentName::parse("device-row").unwrap();
+        let input = ComponentInputName::parse("display").unwrap();
+        let bind = |input_type, value_type, assignment: &str, item_prototype| {
+            let declaration = ComponentInputDeclaration::new(
+                input.clone(),
+                input_type,
+                true,
+                None,
+                None,
+                value_type,
+            );
+            resolve_component_input_bindings(
+                &[declaration],
+                vec![(input.clone(), assignment.to_owned())],
+                &package,
+                &component,
+                "panel.html",
+                None,
+                None,
+                &[],
+                &[],
+                &[],
+                &[],
+                item_prototype,
+            )
+        };
+        for field in [
+            ComponentRepeatItemField::Model,
+            ComponentRepeatItemField::Percentage,
+            ComponentRepeatItemField::State,
+        ] {
+            let bindings = bind(
+                ComponentInputType::StateReference,
+                Some(field.value_type()),
+                field.assignment(),
+                true,
+            )
+            .unwrap();
+            assert_eq!(
+                bindings.values()[0].value,
+                ComponentInputBindingValue::ItemState(field)
+            );
+            assert_eq!(
+                bind(
+                    ComponentInputType::StateReference,
+                    Some(field.value_type()),
+                    field.assignment(),
+                    false,
+                )
+                .unwrap_err()
+                .kind(),
+                PackageErrorKind::ComponentStateReferenceAssignmentMalformed
+            );
+        }
+        for assignment in [
+            "item.native_path",
+            "item:native_path",
+            "item:Model",
+            "item:model ",
+            "state:device",
+            "input:device",
+        ] {
+            assert_eq!(
+                bind(
+                    ComponentInputType::StateReference,
+                    Some(ComponentStateValueType::String),
+                    assignment,
+                    true,
+                )
+                .unwrap_err()
+                .kind(),
+                PackageErrorKind::ComponentStateReferenceAssignmentMalformed
+            );
+        }
+        assert_eq!(
+            bind(
+                ComponentInputType::StateReference,
+                Some(ComponentStateValueType::String),
+                "item:percentage",
+                true,
+            )
+            .unwrap_err()
+            .kind(),
+            PackageErrorKind::ComponentStateReferenceAssignmentTypeMismatch
+        );
+        let literals = bind(ComponentInputType::String, None, "item:model", true).unwrap();
+        assert_eq!(
+            literals.values()[0].value,
+            ComponentInputBindingValue::Literal(Arc::new(ComponentInputValue::String(
+                "item:model".to_owned()
+            )))
         );
     }
 }
@@ -686,6 +789,57 @@ impl ComponentLength {
     }
 }
 
+/// A finite, read-only projection passed by an authored UPower repeat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ComponentRepeatItemField {
+    Model,
+    Percentage,
+    State,
+}
+
+impl ComponentRepeatItemField {
+    fn from_assignment(assignment: &str) -> Option<Self> {
+        match assignment {
+            "item:model" => Some(Self::Model),
+            "item:percentage" => Some(Self::Percentage),
+            "item:state" => Some(Self::State),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Model => "model",
+            Self::Percentage => "percentage",
+            Self::State => "state",
+        }
+    }
+
+    const fn assignment(self) -> &'static str {
+        match self {
+            Self::Model => "item:model",
+            Self::Percentage => "item:percentage",
+            Self::State => "item:state",
+        }
+    }
+
+    pub const fn value_type(self) -> ComponentStateValueType {
+        match self {
+            Self::Model => ComponentStateValueType::String,
+            Self::Percentage => ComponentStateValueType::Number,
+            Self::State => ComponentStateValueType::Token,
+        }
+    }
+
+    pub const fn binding_key(self) -> ItemBindingKey {
+        match self {
+            Self::Model => ItemBindingKey::Model,
+            Self::Percentage => ItemBindingKey::Percentage,
+            Self::State => ItemBindingKey::State,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ComponentInputValue {
     String(String),
@@ -696,6 +850,7 @@ pub enum ComponentInputValue {
     Length(ComponentLength),
     ResourceReference(Arc<ComponentResourceReferenceValue>),
     StateReference(Arc<ComponentStateReferenceValue>),
+    ItemStateReference(ComponentRepeatItemField),
     ActionReference(Arc<ComponentActionReferenceValue>),
 }
 
@@ -709,7 +864,9 @@ impl ComponentInputValue {
             Self::Color(_) => ComponentInputType::Color,
             Self::Length(_) => ComponentInputType::Length,
             Self::ResourceReference(_) => ComponentInputType::ResourceReference,
-            Self::StateReference(_) => ComponentInputType::StateReference,
+            Self::StateReference(_) | Self::ItemStateReference(_) => {
+                ComponentInputType::StateReference
+            }
             Self::ActionReference(_) => ComponentInputType::ActionReference,
         }
     }
@@ -730,6 +887,7 @@ impl ComponentInputValue {
             Self::Length(value) => std::borrow::Cow::Owned(value.canonical()),
             Self::ResourceReference(value) => std::borrow::Cow::Borrowed(value.deterministic_id()),
             Self::StateReference(value) => std::borrow::Cow::Borrowed(value.deterministic_id()),
+            Self::ItemStateReference(field) => std::borrow::Cow::Borrowed(field.assignment()),
             Self::ActionReference(value) => std::borrow::Cow::Borrowed(value.deterministic_id()),
         }
     }
@@ -925,6 +1083,7 @@ enum ComponentInputBindingValue {
     DirectState {
         authorization: Arc<SurfaceStateReferenceAuthorization>,
     },
+    ItemState(ComponentRepeatItemField),
     ForwardedState {
         input: ComponentInputName,
     },
@@ -993,6 +1152,10 @@ impl ComponentInputBindings {
                     encoder.field(authorization.source().as_str());
                     encoder.field(authorization.value_type().as_str());
                 }
+                ComponentInputBindingValue::ItemState(field) => {
+                    encoder.field("item-state");
+                    encoder.field(field.as_str());
+                }
                 ComponentInputBindingValue::ForwardedState { input } => {
                     encoder.field("forward-state");
                     encoder.field(input.as_str());
@@ -1025,6 +1188,7 @@ impl ComponentInputBindings {
                     value.as_ref(),
                     ComponentInputValue::ResourceReference(_)
                         | ComponentInputValue::StateReference(_)
+                        | ComponentInputValue::ItemStateReference(_)
                         | ComponentInputValue::ActionReference(_)
                 ) {
                     return None;
@@ -1740,6 +1904,7 @@ pub(crate) enum ComponentTemplateNode {
         target: ComponentDefinitionKey,
         inputs: ComponentInputBindings,
         projections: Arc<[ComponentProjectionPlan]>,
+        item_prototype: bool,
         source_ordinal: u32,
     },
     Slot {
@@ -1939,6 +2104,7 @@ pub struct PreparedDocument {
     logical_instance_paths: Arc<[String]>,
     referenced_definition_keys: Arc<[ComponentDefinitionKey]>,
     ownership_aware_styles: bool,
+    has_component_repeat_prototypes: bool,
 }
 
 impl PreparedDocument {
@@ -1960,6 +2126,10 @@ impl PreparedDocument {
 
     pub(crate) const fn ownership_aware_styles(&self) -> bool {
         self.ownership_aware_styles
+    }
+
+    pub(crate) const fn has_component_repeat_prototypes(&self) -> bool {
+        self.has_component_repeat_prototypes
     }
 
     pub(crate) fn select_style_matching_mode(&mut self, ownership_aware: bool) {
@@ -2070,6 +2240,7 @@ pub struct ComponentInstanceId {
     definition: ComponentDefinitionKey,
     document_serial: u64,
     invocation_path: Arc<[u32]>,
+    item_row_root: Option<ExperimentalNodeIdentity>,
 }
 
 impl ComponentInstanceId {
@@ -2096,12 +2267,18 @@ impl ComponentInstanceId {
             .map(u32::to_string)
             .collect::<Vec<_>>()
             .join(".");
-        format!(
+        let mut identity = format!(
             "{}@{}#{}:{path}",
             self.definition,
             self.snapshot_generation.get(),
             self.document_serial
-        )
+        );
+        if let Some(root) = self.item_row_root {
+            use std::fmt::Write as _;
+            write!(identity, ":item@{}.{}", root.slot, root.generation)
+                .expect("writing to a string is infallible");
+        }
+        identity
     }
 }
 
@@ -2263,6 +2440,7 @@ pub struct ComponentInstanceRecord {
     logical_path: String,
     top_level_slots: Arc<[usize]>,
     inputs: ResolvedComponentInputs,
+    item_prototype: bool,
 }
 
 impl ComponentInstanceRecord {
@@ -2288,6 +2466,19 @@ impl ComponentInstanceRecord {
 
     pub fn inputs(&self) -> &ResolvedComponentInputs {
         &self.inputs
+    }
+
+    pub const fn is_item_prototype(&self) -> bool {
+        self.item_prototype
+    }
+
+    pub(crate) fn clone_item_row(&self, root: ExperimentalNodeIdentity) -> Self {
+        debug_assert!(self.item_prototype);
+        let mut row = self.clone();
+        row.id.item_row_root = Some(root);
+        row.top_level_slots = Arc::from([root.slot]);
+        row.item_prototype = false;
+        row
     }
 }
 
@@ -2315,6 +2506,19 @@ impl ComponentDescendantProvenance {
     pub fn dom_slot_generation(&self) -> u64 {
         self.dom_slot_generation
     }
+
+    pub(crate) fn clone_item_row(
+        &self,
+        row: &ComponentInstanceId,
+        node: ExperimentalNodeIdentity,
+    ) -> Self {
+        Self {
+            instance_id: row.clone(),
+            template_source_ordinal: self.template_source_ordinal,
+            dom_slot: node.slot,
+            dom_slot_generation: node.generation,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2326,6 +2530,7 @@ pub struct ComponentInputConsumerRecord {
     input: ComponentInputName,
     state_reference: Option<Arc<ComponentStateReferenceValue>>,
     state_binding_id: Option<Arc<str>>,
+    item_state_binding: Option<(ItemBindingKey, StateValueFormat)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2390,6 +2595,22 @@ impl ComponentInputConsumerRecord {
 
     pub fn is_live_state_reference(&self) -> bool {
         self.state_reference.is_some()
+    }
+
+    pub const fn item_state_binding(&self) -> Option<(ItemBindingKey, StateValueFormat)> {
+        self.item_state_binding
+    }
+
+    pub(crate) fn clone_item_row(
+        &self,
+        row: &ComponentInstanceId,
+        node: ExperimentalNodeIdentity,
+    ) -> Self {
+        debug_assert!(self.state_reference.is_none());
+        let mut record = self.clone();
+        record.instance_id = row.clone();
+        record.node_slot = node.slot;
+        record
     }
 }
 
@@ -2589,6 +2810,9 @@ fn resolve_instance_input_bindings(
                         ),
                     ))
                 }
+                ComponentInputBindingValue::ItemState(field) => {
+                    ComponentInputValue::ItemStateReference(*field)
+                }
                 ComponentInputBindingValue::ForwardedState { input } => {
                     let caller = caller_inputs
                     .and_then(|inputs| inputs.get(input))
@@ -2721,7 +2945,10 @@ fn resolve_instance_input_bindings(
                 ));
             }
         }
-        if matches!(value.as_ref(), ComponentInputValue::StateReference(_)) {
+        if matches!(
+            value.as_ref(),
+            ComponentInputValue::StateReference(_) | ComponentInputValue::ItemStateReference(_)
+        ) {
             state.state_reference_values =
                 state.state_reference_values.checked_add(1).ok_or_else(|| {
                     PackageLoadError::new(
@@ -3081,6 +3308,8 @@ pub(crate) fn prepare_root_document(
     let mut state = RootNormalizationState {
         ordinal: 0,
         inside_template: false,
+        inside_peak_monitor: false,
+        has_component_repeat_prototypes: false,
     };
     let context = RootNormalizationContext {
         logical_path,
@@ -3116,12 +3345,15 @@ pub(crate) fn prepare_root_document(
         logical_instance_paths: logical_instance_paths.into(),
         referenced_definition_keys: referenced_definition_keys.into(),
         ownership_aware_styles: false,
+        has_component_repeat_prototypes: state.has_component_repeat_prototypes,
     })
 }
 
 struct RootNormalizationState {
     ordinal: u32,
     inside_template: bool,
+    inside_peak_monitor: bool,
+    has_component_repeat_prototypes: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3129,6 +3361,7 @@ enum RootContentMode {
     Ordinary,
     InvocationDirect,
     InvocationNested,
+    ItemPrototype,
 }
 
 #[derive(Clone, Copy)]
@@ -3573,12 +3806,13 @@ fn normalize_root_node(
                         "`htm-use` requires a schema-v2 shell package",
                     ));
                 }
-                if state.inside_template {
+                let item_prototype = mode == RootContentMode::ItemPrototype;
+                if state.inside_template && !item_prototype {
                     return Err(component_error(
                         PackageErrorKind::ComponentRepeatNotSupported,
                         owner.id(),
                         logical_path,
-                        "`htm-use` is not supported inside root document templates or repeats",
+                        "`htm-use` in a template must be the sole root of a root-owned `upower.devices` repeat",
                     ));
                 }
                 let supplied_inputs = validate_use_element(
@@ -3596,6 +3830,16 @@ fn normalize_root_node(
                 let definition = catalog
                     .definition(&target)
                     .expect("resolved definition exists");
+                if item_prototype {
+                    validate_item_prototype(
+                        document,
+                        &node.children,
+                        definition,
+                        owner.id(),
+                        logical_path,
+                    )?;
+                    state.has_component_repeat_prototypes = true;
+                }
                 let inputs = resolve_component_input_bindings(
                     definition.inputs(),
                     supplied_inputs,
@@ -3608,10 +3852,12 @@ fn normalize_root_node(
                     &[],
                     surface_state_references,
                     surface_action_references,
+                    item_prototype,
                 )?;
                 let children = node
                     .children
                     .iter()
+                    .filter(|slot| !item_prototype || !ignorable_root_repeat_node(document, **slot))
                     .map(|child| normalize_root_invocation_child(document, *child, context, state))
                     .collect::<Result<Vec<_>, _>>()?;
                 let projections = build_projection_plans(
@@ -3626,6 +3872,7 @@ fn normalize_root_node(
                     target,
                     inputs,
                     projections: projections.into(),
+                    item_prototype,
                     source_ordinal,
                 });
             }
@@ -3670,9 +3917,39 @@ fn normalize_root_node(
                 ));
             }
             let previous = state.inside_template;
+            let previous_peak_scope = state.inside_peak_monitor;
+            let item_root = if !previous
+                && !previous_peak_scope
+                && mode == RootContentMode::Ordinary
+                && tag == TEMPLATE_ELEMENT
+                && element.name.ns == ns!(html)
+                && element_attr(element, BUILTIN_ATTRIBUTE) == Some("repeat")
+                && element_attr(element, "data-htm-source") == Some("upower.devices")
+            {
+                let mut roots = node
+                    .children
+                    .iter()
+                    .copied()
+                    .filter(|slot| !ignorable_root_repeat_node(document, *slot));
+                roots.next().filter(|slot| {
+                    roots.next().is_none()
+                        && document
+                            .get_node(*slot)
+                            .and_then(|node| node.element_data())
+                            .is_some_and(|element| {
+                                element.name.ns == ns!(html)
+                                    && element.name.local.as_ref() == USE_ELEMENT
+                            })
+                })
+            } else {
+                None
+            };
             if tag == TEMPLATE_ELEMENT || element_attr(element, BUILTIN_ATTRIBUTE) == Some("repeat")
             {
                 state.inside_template = true;
+            }
+            if element_attr(element, BUILTIN_ATTRIBUTE) == Some("peak-monitor") {
+                state.inside_peak_monitor = true;
             }
             let child_mode = match mode {
                 RootContentMode::InvocationDirect => RootContentMode::InvocationNested,
@@ -3681,9 +3958,17 @@ fn normalize_root_node(
             let children = node
                 .children
                 .iter()
-                .map(|child| normalize_root_node(document, *child, context, state, child_mode))
+                .map(|child| {
+                    let mode = if item_root == Some(*child) {
+                        RootContentMode::ItemPrototype
+                    } else {
+                        child_mode
+                    };
+                    normalize_root_node(document, *child, context, state, mode)
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             state.inside_template = previous;
+            state.inside_peak_monitor = previous_peak_scope;
             Ok(ComponentTemplateNode::Element {
                 name: element.name.clone(),
                 attributes: if mode == RootContentMode::InvocationDirect {
@@ -3696,6 +3981,77 @@ fn normalize_root_node(
             })
         }
     }
+}
+
+fn ignorable_root_repeat_node(document: &HtmlDocument, slot: usize) -> bool {
+    match &document
+        .get_node(slot)
+        .expect("repeat source node exists")
+        .data
+    {
+        NodeData::Comment => true,
+        NodeData::Text(text) => text.content.trim().is_empty(),
+        _ => false,
+    }
+}
+
+fn ignorable_item_definition_node(node: &ComponentTemplateNode) -> bool {
+    match node {
+        ComponentTemplateNode::Comment { .. } => true,
+        ComponentTemplateNode::Text { value, .. } => value.trim().is_empty(),
+        _ => false,
+    }
+}
+
+fn validate_item_prototype(
+    document: &HtmlDocument,
+    invocation_children: &[usize],
+    definition: &ComponentDefinition,
+    owner: &PackageId,
+    logical_path: &str,
+) -> Result<(), PackageLoadError> {
+    let reject = |reason: &str| {
+        component_error(
+            PackageErrorKind::ComponentRepeatNotSupported,
+            owner,
+            logical_path,
+            format!("repeat row component `{}` {reason}", definition.key()),
+        )
+    };
+    if invocation_children
+        .iter()
+        .any(|slot| !ignorable_root_repeat_node(document, *slot))
+    {
+        return Err(reject("cannot receive invocation children"));
+    }
+    if !definition.slots().is_empty() || !definition.dependencies().is_empty() {
+        return Err(reject("cannot declare slots or invoke nested components"));
+    }
+    if !definition.resources().is_empty()
+        || definition.inputs().iter().any(|input| {
+            matches!(
+                input.input_type(),
+                ComponentInputType::ResourceReference | ComponentInputType::ActionReference
+            )
+        })
+    {
+        return Err(reject(
+            "cannot declare resources or resource/action reference inputs",
+        ));
+    }
+    let mut roots = definition
+        .nodes
+        .iter()
+        .filter(|node| !ignorable_item_definition_node(node));
+    if !matches!(
+        roots.next(),
+        Some(ComponentTemplateNode::Element { name, .. } | ComponentTemplateNode::InputConsumer { name, .. })
+            if name.ns == ns!(html)
+    ) || roots.next().is_some()
+    {
+        return Err(reject("must expand to one HTML element root"));
+    }
+    Ok(())
 }
 
 fn normalize_component_invocation_child(
@@ -4215,6 +4571,13 @@ fn validate_component_input_consumer(
     }
     let value_format = match element_attr(element, FORMAT_ATTRIBUTE) {
         None | Some("raw") => StateValueFormat::Raw,
+        Some("percent")
+            if kind == ComponentInputConsumerKind::StateValue
+                && declaration.input_type() == ComponentInputType::StateReference =>
+        {
+            // The prepared invocation must prove an item:percentage source.
+            StateValueFormat::Percent
+        }
         Some(value) => {
             return Err(component_error(
                 PackageErrorKind::ComponentInputConsumerTypeMismatch,
@@ -4956,9 +5319,14 @@ fn serialize_component_nodes(
                 target,
                 inputs,
                 projections,
+                item_prototype,
                 ..
             } => {
-                encoder.field("resolved-host");
+                encoder.field(if *item_prototype {
+                    "resolved-repeat-item-host"
+                } else {
+                    "resolved-host"
+                });
                 encoder.field(&target.deterministic_string());
                 encoder.version(&inputs.version().0);
                 encoder.count(projections.len());
@@ -5122,6 +5490,7 @@ fn resolve_nodes(
                         .unwrap_or(&[]),
                     &[],
                     &[],
+                    false,
                 )?;
                 let children = children
                     .into_iter()
@@ -5155,6 +5524,7 @@ fn resolve_nodes(
                     target,
                     inputs,
                     projections: projections.into(),
+                    item_prototype: false,
                     source_ordinal,
                 })
             }
@@ -5216,6 +5586,7 @@ fn resolve_component_input_bindings(
     caller_inputs: &[ComponentInputDeclaration],
     caller_state_references: &[Arc<SurfaceStateReferenceAuthorization>],
     caller_action_references: &[Arc<SurfaceActionReferenceAuthorization>],
+    caller_item_prototype: bool,
 ) -> Result<ComponentInputBindings, PackageLoadError> {
     let all_defaults = supplied.is_empty()
         && declarations.iter().all(|declaration| {
@@ -5411,7 +5782,34 @@ fn resolve_component_input_bindings(
                         ),
                     )
                 })?;
-                let value = if literal.starts_with("state:") {
+                let value = if caller_item_prototype {
+                    let field = ComponentRepeatItemField::from_assignment(literal).ok_or_else(|| {
+                        component_error(
+                            PackageErrorKind::ComponentStateReferenceAssignmentMalformed,
+                            owner,
+                            logical_source,
+                            format!(
+                                "repeat component `{component}` input `{}` requires `item:model`, `item:percentage`, or `item:state`",
+                                declaration.name()
+                            ),
+                        )
+                    })?;
+                    if field.value_type() != expected {
+                        return Err(component_error(
+                            PackageErrorKind::ComponentStateReferenceAssignmentTypeMismatch,
+                            owner,
+                            logical_source,
+                            format!(
+                                "repeat component `{component}` input `{}` requires `{}`, but `{}` is `{}`",
+                                declaration.name(),
+                                expected.as_str(),
+                                field.assignment(),
+                                field.value_type().as_str()
+                            ),
+                        ));
+                    }
+                    ComponentInputBindingValue::ItemState(field)
+                } else if literal.starts_with("state:") {
                     if caller_definition.is_some() || caller_surface.is_none() {
                         return Err(component_error(
                             PackageErrorKind::ComponentStateReferenceAliasWrongSurface,
@@ -5808,6 +6206,7 @@ fn validate_prepared_expansion(
     enum ValidationInputValue {
         Resource(ValidationResourceValue),
         State(Arc<SurfaceStateReferenceAuthorization>),
+        ItemState(ComponentRepeatItemField),
         Action(Arc<SurfaceActionReferenceAuthorization>),
     }
 
@@ -5945,6 +6344,9 @@ fn validate_prepared_expansion(
                     }
                     ValidationInputValue::State(Arc::clone(authorization))
                 }
+                ComponentInputBindingValue::ItemState(field) => {
+                    ValidationInputValue::ItemState(*field)
+                }
                 ComponentInputBindingValue::ForwardedState { input } => {
                     let value = caller_inputs.get(input).cloned().ok_or_else(|| {
                         PackageLoadError::new(
@@ -6013,7 +6415,7 @@ fn validate_prepared_expansion(
                         ));
                     }
                 }
-                ValidationInputValue::State(_) => {
+                ValidationInputValue::State(_) | ValidationInputValue::ItemState(_) => {
                     state.state_reference_values =
                         state.state_reference_values.checked_add(1).ok_or_else(|| {
                             PackageLoadError::new(
@@ -6128,17 +6530,37 @@ fn validate_prepared_expansion(
                     children,
                     consumer_kind,
                     input,
+                    value_format,
                     ..
                 } => {
-                    if let Some(ValidationInputValue::State(authorization)) =
-                        current_inputs.get(input)
+                    let assigned = current_inputs.get(input);
+                    if *value_format == StateValueFormat::Percent
+                        && !matches!(
+                            assigned,
+                            Some(ValidationInputValue::ItemState(
+                                ComponentRepeatItemField::Percentage
+                            ))
+                        )
                     {
-                        if authorization.value_type().projection() != consumer_kind.projection() {
+                        return Err(PackageLoadError::new(
+                            PackageErrorKind::ComponentInputConsumerTypeMismatch,
+                            "component percent format requires an `item:percentage` assignment",
+                        ));
+                    }
+                    let live_type = match assigned {
+                        Some(ValidationInputValue::State(authorization)) => {
+                            Some(authorization.value_type())
+                        }
+                        Some(ValidationInputValue::ItemState(field)) => Some(field.value_type()),
+                        _ => None,
+                    };
+                    if let Some(live_type) = live_type {
+                        if live_type.projection() != consumer_kind.projection() {
                             return Err(PackageLoadError::new(
                                 PackageErrorKind::ComponentStateReferenceConsumerWrongType,
                                 format!(
                                     "state-reference input `{input}` type `{}` is incompatible with `{}`",
-                                    authorization.value_type().as_str(),
+                                    live_type.as_str(),
                                     consumer_kind.as_str()
                                 ),
                             ));
@@ -6447,6 +6869,7 @@ fn instantiate_nodes(
                             source_ordinal
                         ))),
                         state_reference: Some(reference),
+                        item_state_binding: None,
                     });
                 }
                 created.push(slot);
@@ -6645,7 +7068,13 @@ fn instantiate_nodes(
                     ComponentInputValue::StateReference(value) => Some(Arc::clone(value)),
                     _ => None,
                 };
-                let materialized = if state_reference.is_none() {
+                let item_state_binding = match value {
+                    ComponentInputValue::ItemStateReference(field) => {
+                        Some((field.binding_key(), *value_format))
+                    }
+                    _ => None,
+                };
+                let materialized = if state_reference.is_none() && item_state_binding.is_none() {
                     Some(materialize_component_input(
                         *consumer_kind,
                         value,
@@ -6689,7 +7118,7 @@ fn instantiate_nodes(
                         source_ordinal
                     ))
                 });
-                if state_reference.is_some() {
+                if state_reference.is_some() || item_state_binding.is_some() {
                     increment_state_consumer_binding_count(&mut state.state_consumer_bindings)?;
                 }
                 state.input_consumers.push(ComponentInputConsumerRecord {
@@ -6700,6 +7129,7 @@ fn instantiate_nodes(
                     input: input.clone(),
                     state_reference,
                     state_binding_id,
+                    item_state_binding,
                 });
                 created.push(slot);
             }
@@ -6708,6 +7138,7 @@ fn instantiate_nodes(
                 target,
                 inputs,
                 projections,
+                item_prototype,
                 source_ordinal,
             } => {
                 let mut path = invocation_path.to_vec();
@@ -6717,6 +7148,7 @@ fn instantiate_nodes(
                     definition: target.clone(),
                     document_serial: state.document_serial,
                     invocation_path: path.clone().into(),
+                    item_row_root: None,
                 };
                 let definition = state.catalog.definition(target).ok_or_else(|| {
                     PackageLoadError::new(
@@ -6749,6 +7181,7 @@ fn instantiate_nodes(
                     ),
                     top_level_slots: Arc::from([]),
                     inputs: instance_inputs.clone(),
+                    item_prototype: *item_prototype,
                 });
                 let active = projections
                     .iter()
@@ -6809,9 +7242,19 @@ fn instantiate_nodes(
                         })
                     })
                     .collect::<Result<Vec<_>, PackageLoadError>>()?;
+                let definition_nodes = if *item_prototype {
+                    let root = definition
+                        .nodes
+                        .iter()
+                        .find(|node| !ignorable_item_definition_node(node))
+                        .expect("validated item prototype has one element root");
+                    std::slice::from_ref(root)
+                } else {
+                    &definition.nodes
+                };
                 let child_slots = instantiate_nodes(
                     document,
-                    &definition.nodes,
+                    definition_nodes,
                     ComponentInstantiationContext {
                         instance: Some(&instance_id),
                         inputs: Some(&instance_inputs),
@@ -6886,7 +7329,9 @@ fn materialize_component_input(
         ComponentInputConsumerKind::StateText => {
             if matches!(
                 value,
-                ComponentInputValue::ResourceReference(_) | ComponentInputValue::StateReference(_)
+                ComponentInputValue::ResourceReference(_)
+                    | ComponentInputValue::StateReference(_)
+                    | ComponentInputValue::ItemStateReference(_)
             ) {
                 return Err(PackageLoadError::new(
                     PackageErrorKind::ComponentInputConsumerTypeMismatch,

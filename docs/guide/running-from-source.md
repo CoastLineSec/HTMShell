@@ -76,6 +76,26 @@ cargo run -p htmshell-live --release --locked -- \
 
 The process creates one panel and one initially closed overlay for every eligible output. Use the panel button to open the overlay. Exit the process to remove its surfaces and panel reservation.
 
+To try [component device rows](../types/HTMShell.Elements/repeat.md#component-device-rows), run:
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  manifest examples/upower-device-rows/shell.json
+```
+
+Open **Details** to see the UPower availability and device rows. If UPower
+is unavailable or reports no devices, the list is empty. To validate the
+same manifest without opening surfaces, add `--validate-only`.
+
+The example also uses its overlay document as the headless entry:
+
+```sh
+cargo run -p htm-headless --locked -- examples/upower-device-rows
+```
+
+The headless preview does not request native service snapshots. It shows
+the overlay layout with the inert repeat template and no live device rows.
+
 If no Wayland display is available, startup fails with a Wayland connection error. HTMShell remains experimental and is not a complete desktop shell.
 
 See [create the first shell](first-shell.md) for the package files.

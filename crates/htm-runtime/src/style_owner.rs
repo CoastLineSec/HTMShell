@@ -1,7 +1,7 @@
 use crate::component::{ComponentDefinitionId, ComponentInstanceId};
 use crate::stylesheet::prepare_author_stylesheet;
 use crate::{PackageSnapshotGeneration, RuntimeError};
-use blitz_dom::{SelectorRelations, SelectorScopeError};
+use blitz_dom::{SelectorRelations, SelectorScope, SelectorScopeError};
 use blitz_html::HtmlDocument;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -337,14 +337,115 @@ pub(crate) struct StyleActivationEvidence {
     pub(crate) scoped_elements: usize,
 }
 
+/// Reuses the document's parsed cascade for fresh, wholly callee-owned rows.
+#[derive(Default)]
+pub(crate) struct RepeatSelectorScopes {
+    definitions: Option<BTreeMap<StylesheetOwnerId, SelectorScope>>,
+}
+
+impl RepeatSelectorScopes {
+    /// A row must be a detached clone with a single element root and no
+    /// projected or nested component descendants. No existing element's
+    /// selector relationships need to change when such a row is inserted.
+    pub(crate) fn attach_row(
+        &self,
+        document: &mut HtmlDocument,
+        root: usize,
+        definition: &ComponentDefinitionId,
+    ) -> Result<(), RuntimeError> {
+        let Some(definitions) = &self.definitions else {
+            return Ok(());
+        };
+        let scope = definitions
+            .get(&StylesheetOwnerId::ComponentDefinition(definition.clone()))
+            .ok_or_else(|| {
+                RuntimeError::InvalidPackage(format!(
+                    "repeat row definition `{}` has no selector scope",
+                    definition.deterministic_string()
+                ))
+            })?;
+        if !document
+            .get_node(root)
+            .is_some_and(|node| node.parent.is_none() && node.is_element())
+        {
+            return Err(RuntimeError::InvalidPackage(
+                "a repeat row selector scope requires a detached element root".into(),
+            ));
+        }
+
+        let mut pending = vec![(
+            root,
+            SelectorRelations {
+                parent: None,
+                previous_sibling: None,
+                next_sibling: None,
+                first_child: None,
+            },
+        )];
+        let mut relations = Vec::new();
+        while let Some((slot, mut relation)) = pending.pop() {
+            let node = document
+                .get_node(slot)
+                .ok_or_else(|| selector_scope_error(SelectorScopeError::MissingNode(slot)))?;
+            let mut children = Vec::new();
+            for &child in &node.children {
+                let child_node = document
+                    .get_node(child)
+                    .ok_or_else(|| selector_scope_error(SelectorScopeError::MissingNode(child)))?;
+                if child_node.is_element() {
+                    children.push(child);
+                }
+            }
+            relation.first_child = children.first().copied();
+            relations.push((slot, relation));
+            for (index, &child) in children.iter().enumerate().rev() {
+                pending.push((
+                    child,
+                    SelectorRelations {
+                        parent: Some(slot),
+                        previous_sibling: index.checked_sub(1).map(|before| children[before]),
+                        next_sibling: children.get(index + 1).copied(),
+                        first_child: None,
+                    },
+                ));
+            }
+        }
+
+        let instance = document
+            .create_selector_scope_instance(scope)
+            .map_err(selector_scope_error)?;
+        for (slot, relation) in relations {
+            document
+                .set_node_selector_relations(slot, relation)
+                .map_err(selector_scope_error)?;
+            document
+                .set_node_selector_scope(slot, root, &instance)
+                .map_err(selector_scope_error)?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn activate_style_ownership(
     document: &mut HtmlDocument,
     ownership: &StyleOwnership,
     mode: &StyleActivationMode,
 ) -> Result<StyleActivationEvidence, RuntimeError> {
+    activate_style_ownership_with_repeat_scopes(document, ownership, mode)
+        .map(|(evidence, _)| evidence)
+}
+
+pub(crate) fn activate_style_ownership_with_repeat_scopes(
+    document: &mut HtmlDocument,
+    ownership: &StyleOwnership,
+    mode: &StyleActivationMode,
+) -> Result<(StyleActivationEvidence, RepeatSelectorScopes), RuntimeError> {
     ownership.validate_complete(document)?;
     let StyleActivationMode::OwnershipAware(author_styles) = mode else {
-        return Ok(StyleActivationEvidence::default());
+        return Ok((
+            StyleActivationEvidence::default(),
+            RepeatSelectorScopes::default(),
+        ));
     };
 
     let mut parsed_sources = BTreeMap::<OwnedStylesheetSourceId, DocumentStyleSheet>::new();
@@ -460,13 +561,18 @@ pub(crate) fn activate_style_ownership(
         scope_instances = scope_instances.saturating_add(1);
     }
 
-    Ok(StyleActivationEvidence {
-        parsed_stylesheets: parsed_sources.len(),
-        stylesheet_associations: author_styles.associations.len(),
-        scope_definitions: scope_definitions.len(),
-        scope_instances,
-        scoped_elements,
-    })
+    Ok((
+        StyleActivationEvidence {
+            parsed_stylesheets: parsed_sources.len(),
+            stylesheet_associations: author_styles.associations.len(),
+            scope_definitions: scope_definitions.len(),
+            scope_instances,
+            scoped_elements,
+        },
+        RepeatSelectorScopes {
+            definitions: Some(scope_definitions),
+        },
+    ))
 }
 
 fn selector_scope_error(error: SelectorScopeError) -> RuntimeError {
@@ -1350,6 +1456,106 @@ mod tests {
             pixel(&instantiated.document, &pixels, interactive[1]),
             [0, 0, 255, 255]
         );
+    }
+
+    #[test]
+    fn cloned_repeat_rows_attach_scopes_without_changing_root_selector_relations() {
+        let fixture = repeated_scope_fixture(1);
+        fixture.write(
+            "index.html",
+            r#"<!doctype html><html><body>
+              <div class="before"></div>
+              <template data-case="marker"></template>
+              <div class="after" data-case="after"></div>
+              <htm-use component="scope-item"></htm-use>
+            </body></html>"#,
+        );
+        fixture.write(
+            "components/item.html",
+            r#"<!doctype html><template data-htm-component="scope-item">
+              <section class="row" data-case="prototype">
+                <span class="probe"></span><!-- non-element sibling -->
+                <span class="probe"></span>
+              </section>
+            </template>"#,
+        );
+        let mut instantiated = instantiate(&fixture, 88);
+        let definition = definition(&instantiated.instances, "scope-item");
+        let styles = OwnedAuthorStyles::new(vec![
+            association(
+                StylesheetOwnerId::RootDocument,
+                0,
+                source(
+                    "repeat-root",
+                    ".after { width: 16px; height: 16px; }\n\
+                    .before + template + .after { background: rgb(64, 128, 192); }\n\
+                    .probe { background: rgb(255, 0, 0) !important; }",
+                ),
+            ),
+            association(
+                StylesheetOwnerId::ComponentDefinition(definition.clone()),
+                0,
+                source(
+                    "repeat-row",
+                    ".row > .probe { display: block; width: 16px; height: 16px; background: rgb(0, 0, 255); }\n\
+                    .row > .probe:first-child + .probe { background: rgb(0, 255, 0); }",
+                ),
+            ),
+        ])
+        .unwrap();
+        let document = &mut instantiated.document;
+        let (evidence, scopes) = activate_style_ownership_with_repeat_scopes(
+            document,
+            &instantiated.style_ownership,
+            &StyleActivationMode::OwnershipAware(styles),
+        )
+        .unwrap();
+        assert_eq!(evidence.parsed_stylesheets, 2);
+        assert_eq!(evidence.scope_definitions, 1);
+        let anchor = case_slot(document, "marker");
+        let prototype = case_slot(document, "prototype");
+        let after = case_slot(document, "after");
+        document.resolve(0.0);
+        let baseline = render(document);
+        assert_eq!(pixel(document, &baseline, after), [64, 128, 192, 255]);
+
+        let insert = |document: &mut HtmlDocument| {
+            let row = document.mutate().deep_clone_node(prototype);
+            scopes.attach_row(document, row, &definition).unwrap();
+            document.mutate().insert_nodes_before(anchor, &[row]);
+            row
+        };
+        let check = |document: &mut HtmlDocument, rows: &[usize]| {
+            document.resolve(0.0);
+            let pixels = render(document);
+            assert_eq!(pixel(document, &pixels, after), [64, 128, 192, 255]);
+            for &row in rows {
+                let children = document
+                    .get_node(row)
+                    .unwrap()
+                    .children
+                    .iter()
+                    .copied()
+                    .filter(|slot| document.get_node(*slot).unwrap().is_element())
+                    .collect::<Vec<_>>();
+                assert_eq!(children.len(), 2);
+                assert_eq!(pixel(document, &pixels, children[0]), [0, 0, 255, 255]);
+                assert_eq!(pixel(document, &pixels, children[1]), [0, 255, 0, 255]);
+            }
+        };
+        let first = insert(document);
+        let second = insert(document);
+        check(document, &[first, second]);
+        assert!(center(document, first).1 < center(document, second).1);
+        document.mutate().insert_nodes_before(anchor, &[first]);
+        check(document, &[first, second]);
+        assert!(center(document, second).1 < center(document, first).1);
+
+        document.mutate().remove_and_drop_node(second);
+        assert!(document.get_node(second).is_none());
+        check(document, &[first]);
+        let replacement = insert(document);
+        check(document, &[first, replacement]);
     }
 
     #[test]

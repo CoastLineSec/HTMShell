@@ -28,6 +28,8 @@ Each document owns independent repeated DOM instances. Unmapped retained documen
 
 The source limit is 128 devices. Oversized or duplicate-key snapshots are rejected rather than silently truncated.
 
+A schema version 2 root can also use a [component device row](../HTMShell.Elements/repeat.md#component-device-rows) and explicitly pass the model, percentage, or state into a typed input.
+
 ## See also
 
 - [`repeat`](../HTMShell.Elements/repeat.md)

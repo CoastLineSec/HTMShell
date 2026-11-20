@@ -28,7 +28,8 @@
 | Item | Requirement |
 | --- | --- |
 | Allowed tags | `div`, `span`, `section` |
-| `id` | Required, nonempty, and unique in the document |
+| `id` | Required, nonempty, and document-unique on ordinary root bindings |
+| `data-htm-local-id` | Required on ordinary repeat descendants; component consumers use internal identities |
 | `data-htm-element` | Must be `state-token` |
 | `data-htm-bind` | Required approved token binding |
 | `data-htm-state` | Reserved for HTMShell |

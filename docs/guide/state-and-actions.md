@@ -70,7 +70,7 @@ See [state-reference inputs](../types/HTMShell.Component/StateReferenceInput.md)
 
 ## Collections
 
-[`repeat`](../types/HTMShell.Elements/repeat.md) expands one inert `template` for each keyed source item. Registered descendants use `data-htm-local-id`. Repeats cannot be nested. Power repeats are read-only. `pipewire.nodes` also permits its narrow mute buttons and volume range controls.
+[`repeat`](../types/HTMShell.Elements/repeat.md) expands one inert `template` for each keyed source item. Ordinary registered descendants use `data-htm-local-id`. [Component device rows](../types/HTMShell.Elements/repeat.md#component-device-rows) use internal consumer identities and accept explicitly passed UPower item fields. General repeat nesting is unavailable; the documented contextual sources are the only exception. Power repeats are read-only. `pipewire.nodes` also permits its narrow mute buttons and volume range controls.
 
 ## Component action-reference inputs
 

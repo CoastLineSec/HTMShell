@@ -2,7 +2,7 @@
 
 **Kind:** Required live read-only component value | **Status:** Experimental
 
-A state-reference input lets a surface pass one authorized finite state source into a reusable component. The surface chooses the source while the package candidate is prepared. The value remains live after publication, but its source selection never changes.
+A state-reference input lets a surface pass one finite state projection into a reusable component. The source is an authorized scalar or an explicitly assigned field in a [component device row](../HTMShell.Elements/repeat.md#component-device-rows). The candidate fixes the source route before publication. Its value can then change without rebinding the input.
 
 The component receives no state registry, service registry, provider object, mutable setter, query interface, or authority to discover another source.
 
@@ -52,7 +52,7 @@ An alias is visible only to typed state-reference assignments made by that surfa
 
 ## Assignment and forwarding
 
-A surface root establishes the initial authority:
+A surface root establishes scalar authority:
 
 ```html
 <htm-use
@@ -85,13 +85,13 @@ The existing finite state consumers accept `input.<name>` only in these combinat
 | `<data data-htm-element="state-value" data-htm-bind="input.name">` | `number` |
 | `<button data-htm-enabled-bind="input.name">` | `boolean` |
 
-The numeric consumer uses the existing raw numeric format. The Boolean consumer applies the existing enabled/disabled projection to an ordinary component-owned button and does not add action authority. `clock-text` keeps its authored format and time-zone contract and does not consume a state-reference input.
+The numeric consumer uses the existing raw numeric format. A device row consuming `item:percentage` may also use `data-htm-format="percent"`. The Boolean consumer applies the existing enabled/disabled projection to an ordinary component-owned button and does not add action authority. `clock-text` keeps its authored format and time-zone contract and does not consume a state-reference input.
 
 The binding is valid only in component-owned or fallback markup. Projected caller nodes retain caller scope. Siblings cannot inspect one another's inputs, and nested components require explicit forwarding. One state input may feed several compatible consumers.
 
 The `input.<name>` form is not a general expression, string interpolation, ordinary attribute binding, CSS value, repeat context, range value, channel or link context, or peak-monitor binding.
 
-## Eligible sources
+## Eligible scalar sources
 
 The public source table is the existing finite non-contextual `StateBindingKey` set. A source may be authorized only with one of the projections listed here:
 
@@ -216,7 +216,7 @@ A valid binding remains published while its provider initializes, disconnects, r
 
 Readiness and capability predicates can have a known `false` value while a service is unavailable. For example, `pipewire.ready` and unavailable `can_set_volume` capabilities are false, not unknown. Current collection counts, including `pipewire.node_count`, `upower.device_count`, and `power_profile.hold_count`, are zero when the source exposes an empty collection. These are source-defined values, not conversions of unknown measurements. Consult the source's service reference for its precise availability behavior.
 
-No hidden literal fallback or null value is synthesized. Reconnection updates the provider generation or semantic value version without recreating the component instance.
+No hidden literal fallback or null value is synthesized. Scalar source reconnection updates the provider generation or semantic value version without recreating the component instance. Replacing the generation of a repeat source creates fresh item rows.
 
 Live consumer bindings activate only after successful snapshot publication and live document instantiation. They reuse the existing provider snapshots, demand accounting, update batching, equal-value suppression, dirty-work coalescing, and output-local frame scheduling. No registry lookup occurs per frame. No polling, worker thread, executor, or second reactive runtime is added.
 
@@ -241,6 +241,6 @@ Declarations, surface aliases, direct assignments, forwarding compatibility, con
 
 Counters use checked arithmetic. Exact supported boundaries pass and one over rejects without truncation.
 
-State-reference inputs are read-only. [Action-reference inputs](ActionReferenceInput.md) are a separate capability: observing a Boolean enabled value does not grant invocation authority. Mutable setters, component-local state, optional or default references, generic expressions, conditionals, repeat or contextual state forwarding, dynamic source selection, runtime rebinding, resource-valued state, and runtime image state are not supported.
+State-reference inputs are read-only. [Action-reference inputs](ActionReferenceInput.md) are a separate capability: observing a Boolean enabled value does not grant invocation authority. Mutable setters, component-local state, optional or default references, generic expressions, conditionals, item input forwarding, contextual item assignment, dynamic source selection, runtime rebinding, resource-valued state, and runtime image state are not supported.
 
 See [component inputs](Input.md), [components](README.md), [local packages](../../guide/packages.md), [live state](../../guide/state-and-actions.md), and [`ShellManifest`](../HTMShell/ShellManifest.md).

@@ -1,0 +1,6 @@
+.device-row { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; margin: 6px 0; padding: 10px; border-radius: 8px; background: #25324a; }
+.device-indicator { width: 10px; height: 10px; border-radius: 50%; background: #9ba9bd; }
+.device-indicator[data-htm-state="charging"], .device-indicator[data-htm-state="fully-charged"] { background: #88e0b0; }
+.device-indicator[data-htm-state="discharging"], .device-indicator[data-htm-state="empty"] { background: #ffbc73; }
+.device-model { overflow-wrap: anywhere; }
+.device-charge { font-weight: 650; }

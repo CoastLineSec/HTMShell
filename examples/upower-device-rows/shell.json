@@ -1,0 +1,38 @@
+{
+  "version": 2,
+  "package": {
+    "id": "dev.coastlinesec.htmshell.upower-device-rows",
+    "kind": "shell",
+    "version": "1.0.0"
+  },
+  "components": [
+    {
+      "name": "device-row",
+      "source": "device-row.html",
+      "styles": ["device-row.css"],
+      "inputs": [
+        { "name": "label", "type": "state-reference", "valueType": "string", "required": true },
+        { "name": "charge", "type": "state-reference", "valueType": "number", "required": true },
+        { "name": "status", "type": "state-reference", "valueType": "token", "required": true }
+      ]
+    }
+  ],
+  "surfaces": [
+    {
+      "id": "panel",
+      "kind": "panel",
+      "document": "panel.html",
+      "outputs": "all",
+      "edge": "top",
+      "thickness": 48,
+      "reserveSpace": true
+    },
+    {
+      "id": "overlay",
+      "kind": "overlay",
+      "document": "index.html",
+      "outputs": "all",
+      "initiallyOpen": false
+    }
+  ]
+}

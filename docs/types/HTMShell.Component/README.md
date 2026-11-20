@@ -122,6 +122,12 @@ Each use creates an internal `ComponentInstance` host with one resolved definiti
 
 The host has no visual box, paint, input region, accessibility node, or public CSS selector. Its ordinary expanded children participate directly in the current root document layout and selected stylesheet ownership mode.
 
+The [component device row](../HTMShell.Elements/repeat.md#component-device-rows)
+profile also allows a single `htm-use` as the root of an `upower.devices`
+repeat. It passes a finite set of item projections through explicit `item:`
+assignments to required state-reference inputs. The component does not
+declare a repeat or gain access to `item.*`.
+
 ## Ownership and identity
 
 A definition belongs to one immutable package snapshot. Its logical identity contains the package snapshot generation, owning package ID, and component name. Its source path is diagnostic ownership metadata, not identity.
@@ -167,7 +173,7 @@ forward `input:name`, and final `action-button` consumers use `input:name` in
 component instance owns each event binding. A state reference cannot be cast into
 an action. See [action-reference inputs](ActionReferenceInput.md).
 
-`:host`, `::slotted()`, Shadow DOM, package-global library styles, dynamic state rebinding, local state, action exports, parameterized actions, repeat or contextual state integration, advanced or subresource-bearing SVG, CSS URL assets, fonts, optional reference inputs, and hot reload are unavailable.
+`:host`, `::slotted()`, Shadow DOM, package-global library styles, dynamic state rebinding, local state, action exports, parameterized actions, broader repeat integration and contextual item assignment, advanced or subresource-bearing SVG, CSS URL assets, fonts, optional reference inputs, and hot reload are unavailable.
 
 ## Limits and errors
 

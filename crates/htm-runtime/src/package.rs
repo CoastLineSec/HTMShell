@@ -1052,7 +1052,7 @@ impl PackageSnapshotLoader {
             measurements: candidate.measurements,
         });
         validate_snapshot_style_scopes(&snapshot)?;
-        validate_snapshot_action_bindings(&snapshot)?;
+        validate_snapshot_runtime_bindings(&snapshot)?;
         self.next_generation = next;
         self.current = Some(Arc::clone(&snapshot));
         Ok(snapshot)
@@ -1120,11 +1120,44 @@ fn validate_snapshot_style_scopes(snapshot: &PackageSnapshot) -> Result<(), Pack
     Ok(())
 }
 
-/// Compile the final typed action graph before publication. This is structural
-/// validation only: no LiveDocument, provider, subscription, or presentation is
-/// created. Reusing the ordinary index keeps existing target and control limits
-/// identical for root and component-owned consumers.
-fn validate_snapshot_action_bindings(snapshot: &PackageSnapshot) -> Result<(), PackageLoadError> {
+/// Compile typed action and repeat-row routes before publication without a
+/// live document, provider, subscription, or presentation.
+fn validate_snapshot_runtime_bindings(snapshot: &PackageSnapshot) -> Result<(), PackageLoadError> {
+    let candidate_config = || blitz_dom::DocumentConfig {
+        base_url: Some("htm-package://candidate/root.html".to_owned()),
+        style_threading: blitz_dom::StyleThreading::Sequential,
+        ..Default::default()
+    };
+    let preflight_rows = |instantiated: &crate::component::InstantiatedDocument,
+                          identities: &crate::identity::IdentityRegistry,
+                          serial,
+                          prepared: &PreparedDocument| {
+        crate::builtin::validate_component_repeat_rows(
+            &instantiated.document,
+            identities,
+            &instantiated.instances,
+            &instantiated.input_consumers,
+            crate::ExperimentalDocumentIdentity { serial },
+            prepared.logical_path(),
+        )
+        .map_err(|error| {
+            PackageLoadError::new(
+                PackageErrorKind::ComponentRepeatNotSupported,
+                error.to_string(),
+            )
+            .in_package(snapshot.root_package().id().to_string())
+            .at(prepared.logical_path())
+        })
+    };
+    if let Some(prepared) = snapshot
+        .headless_entry()
+        .and_then(|entry| entry.prepared_document())
+        && prepared.has_component_repeat_prototypes()
+    {
+        let instantiated = snapshot.instantiate_document(prepared, 0, candidate_config())?;
+        let identities = crate::identity::IdentityRegistry::from_document(&instantiated.document);
+        preflight_rows(&instantiated, &identities, 0, prepared)?;
+    }
     let Some(manifest) = snapshot.root_manifest() else {
         return Ok(());
     };
@@ -1132,7 +1165,11 @@ fn validate_snapshot_action_bindings(snapshot: &PackageSnapshot) -> Result<(), P
         let Some(prepared) = surface.prepared_document() else {
             continue;
         };
-        if surface.action_references().is_empty() && prepared.stats().action_event_bindings == 0 {
+        let repeat_rows = prepared.has_component_repeat_prototypes();
+        if surface.action_references().is_empty()
+            && prepared.stats().action_event_bindings == 0
+            && !repeat_rows
+        {
             continue;
         }
         let serial = u64::try_from(index)
@@ -1144,16 +1181,11 @@ fn validate_snapshot_action_bindings(snapshot: &PackageSnapshot) -> Result<(), P
                     "action preflight document serial overflowed",
                 )
             })?;
-        let instantiated = snapshot.instantiate_document(
-            prepared,
-            serial,
-            blitz_dom::DocumentConfig {
-                base_url: Some("htm-package://candidate/root.html".to_owned()),
-                style_threading: blitz_dom::StyleThreading::Sequential,
-                ..Default::default()
-            },
-        )?;
+        let instantiated = snapshot.instantiate_document(prepared, serial, candidate_config())?;
         let identities = crate::identity::IdentityRegistry::from_document(&instantiated.document);
+        if repeat_rows {
+            preflight_rows(&instantiated, &identities, serial, prepared)?;
+        }
         let surface_kind = match surface.kind() {
             SurfaceKind::Panel => crate::builtin::BuiltInSurfaceKind::Panel,
             SurfaceKind::Overlay => crate::builtin::BuiltInSurfaceKind::Overlay,
@@ -1169,10 +1201,19 @@ fn validate_snapshot_action_bindings(snapshot: &PackageSnapshot) -> Result<(), P
         )
         .map_err(|error| {
             PackageLoadError::new(
-                PackageErrorKind::ComponentActionReferenceConsumerBindingInvalid,
+                if repeat_rows {
+                    PackageErrorKind::ComponentRepeatNotSupported
+                } else {
+                    PackageErrorKind::ComponentActionReferenceConsumerBindingInvalid
+                },
                 format!(
-                    "surface `{}` action binding preflight failed: {error}",
-                    surface.id()
+                    "surface `{}` {} binding preflight failed: {error}",
+                    surface.id(),
+                    if repeat_rows {
+                        "component repeat"
+                    } else {
+                        "action"
+                    }
                 ),
             )
             .in_package(snapshot.root_package().id().to_string())
