@@ -431,7 +431,12 @@ fn component_documentation_matches_the_composition_contract() {
         "Dependency package aliases are not resource lookup paths",
         "device generation",
         "action authority",
-        "repeat integration",
+        "component device rows",
+        "component channel rows",
+        "`item.channels`",
+        "`item:position_name`",
+        "`item:volume`",
+        "`item:status`",
         "simple SVG",
         "no secondary filesystem read",
         "CSS-free",
@@ -1438,6 +1443,17 @@ fn documented_manifests_validate_without_wayland() {
             .unwrap_or_else(|error| panic!("documented manifest {path} is invalid: {error}"));
         assert_eq!(manifest.parse_count(), 1);
         assert_eq!(manifest.manifest().version, 1);
+        assert_eq!(manifest.manifest().surfaces.len(), 2);
+    }
+    for path in [
+        "examples/upower-device-rows/shell.json",
+        "examples/pipewire-channel-rows/shell.json",
+    ] {
+        let manifest = ValidatedManifest::load(root.join(path)).unwrap_or_else(|error| {
+            panic!("documented component repeat example {path} is invalid: {error}")
+        });
+        assert_eq!(manifest.parse_count(), 1);
+        assert_eq!(manifest.manifest().version, 2);
         assert_eq!(manifest.manifest().surfaces.len(), 2);
     }
 }

@@ -93,8 +93,21 @@ The example also uses its overlay document as the headless entry:
 cargo run -p htm-headless --locked -- examples/upower-device-rows
 ```
 
-The headless preview does not request native service snapshots. It shows
-the overlay layout with the inert repeat template and no live device rows.
+To try [component channel rows](../types/HTMShell.Elements/repeat.md#component-channel-rows), run:
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  manifest examples/pipewire-channel-rows/shell.json
+```
+
+Open **Details** to see the PipeWire nodes and their readable channels. Nodes
+without a readable channel layout have no channel rows. The example observes
+volume and does not change it. Use `--validate-only` to check the manifest or
+`cargo run -p htm-headless --locked -- examples/pipewire-channel-rows` to render
+the overlay without opening live surfaces.
+
+Headless previews do not request native service snapshots. They show the
+overlay layout with the inert repeat template and no live rows.
 
 If no Wayland display is available, startup fails with a Wayland connection error. HTMShell remains experimental and is not a complete desktop shell.
 

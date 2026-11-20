@@ -173,7 +173,7 @@ mod item_reference_tests {
         let package = PackageId::parse("org.example.repeated").unwrap();
         let component = ComponentName::parse("device-row").unwrap();
         let input = ComponentInputName::parse("display").unwrap();
-        let bind = |input_type, value_type, assignment: &str, item_prototype| {
+        let bind = |input_type, value_type, assignment: &str, item_source| {
             let declaration = ComponentInputDeclaration::new(
                 input.clone(),
                 input_type,
@@ -194,36 +194,49 @@ mod item_reference_tests {
                 &[],
                 &[],
                 &[],
-                item_prototype,
+                item_source,
             )
         };
+        let devices = Some(ItemPrototypeSource::UPowerDevices);
+        let channels = Some(ItemPrototypeSource::PipeWireChannels);
         for field in [
             ComponentRepeatItemField::Model,
             ComponentRepeatItemField::Percentage,
             ComponentRepeatItemField::State,
+            ComponentRepeatItemField::PositionName,
+            ComponentRepeatItemField::Volume,
+            ComponentRepeatItemField::Status,
         ] {
+            let (source, other) = match field {
+                ComponentRepeatItemField::Model
+                | ComponentRepeatItemField::Percentage
+                | ComponentRepeatItemField::State => (devices, channels),
+                _ => (channels, devices),
+            };
             let bindings = bind(
                 ComponentInputType::StateReference,
                 Some(field.value_type()),
                 field.assignment(),
-                true,
+                source,
             )
             .unwrap();
             assert_eq!(
                 bindings.values()[0].value,
                 ComponentInputBindingValue::ItemState(field)
             );
-            assert_eq!(
-                bind(
-                    ComponentInputType::StateReference,
-                    Some(field.value_type()),
-                    field.assignment(),
-                    false,
-                )
-                .unwrap_err()
-                .kind(),
-                PackageErrorKind::ComponentStateReferenceAssignmentMalformed
-            );
+            for rejected in [None, other] {
+                assert_eq!(
+                    bind(
+                        ComponentInputType::StateReference,
+                        Some(field.value_type()),
+                        field.assignment(),
+                        rejected,
+                    )
+                    .unwrap_err()
+                    .kind(),
+                    PackageErrorKind::ComponentStateReferenceAssignmentMalformed
+                );
+            }
         }
         for assignment in [
             "item.native_path",
@@ -238,7 +251,7 @@ mod item_reference_tests {
                     ComponentInputType::StateReference,
                     Some(ComponentStateValueType::String),
                     assignment,
-                    true,
+                    devices,
                 )
                 .unwrap_err()
                 .kind(),
@@ -250,13 +263,13 @@ mod item_reference_tests {
                 ComponentInputType::StateReference,
                 Some(ComponentStateValueType::String),
                 "item:percentage",
-                true,
+                devices,
             )
             .unwrap_err()
             .kind(),
             PackageErrorKind::ComponentStateReferenceAssignmentTypeMismatch
         );
-        let literals = bind(ComponentInputType::String, None, "item:model", true).unwrap();
+        let literals = bind(ComponentInputType::String, None, "item:model", devices).unwrap();
         assert_eq!(
             literals.values()[0].value,
             ComponentInputBindingValue::Literal(Arc::new(ComponentInputValue::String(
@@ -789,20 +802,28 @@ impl ComponentLength {
     }
 }
 
-/// A finite, read-only projection passed by an authored UPower repeat.
+/// A finite, read-only projection passed by an authorized repeat prototype.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ComponentRepeatItemField {
     Model,
     Percentage,
     State,
+    PositionName,
+    Volume,
+    Status,
 }
 
 impl ComponentRepeatItemField {
-    fn from_assignment(assignment: &str) -> Option<Self> {
-        match assignment {
-            "item:model" => Some(Self::Model),
-            "item:percentage" => Some(Self::Percentage),
-            "item:state" => Some(Self::State),
+    fn from_assignment(source: ItemPrototypeSource, assignment: &str) -> Option<Self> {
+        match (source, assignment) {
+            (ItemPrototypeSource::UPowerDevices, "item:model") => Some(Self::Model),
+            (ItemPrototypeSource::UPowerDevices, "item:percentage") => Some(Self::Percentage),
+            (ItemPrototypeSource::UPowerDevices, "item:state") => Some(Self::State),
+            (ItemPrototypeSource::PipeWireChannels, "item:position_name") => {
+                Some(Self::PositionName)
+            }
+            (ItemPrototypeSource::PipeWireChannels, "item:volume") => Some(Self::Volume),
+            (ItemPrototypeSource::PipeWireChannels, "item:status") => Some(Self::Status),
             _ => None,
         }
     }
@@ -812,6 +833,9 @@ impl ComponentRepeatItemField {
             Self::Model => "model",
             Self::Percentage => "percentage",
             Self::State => "state",
+            Self::PositionName => "position_name",
+            Self::Volume => "volume",
+            Self::Status => "status",
         }
     }
 
@@ -820,14 +844,17 @@ impl ComponentRepeatItemField {
             Self::Model => "item:model",
             Self::Percentage => "item:percentage",
             Self::State => "item:state",
+            Self::PositionName => "item:position_name",
+            Self::Volume => "item:volume",
+            Self::Status => "item:status",
         }
     }
 
     pub const fn value_type(self) -> ComponentStateValueType {
         match self {
-            Self::Model => ComponentStateValueType::String,
-            Self::Percentage => ComponentStateValueType::Number,
-            Self::State => ComponentStateValueType::Token,
+            Self::Model | Self::PositionName => ComponentStateValueType::String,
+            Self::Percentage | Self::Volume => ComponentStateValueType::Number,
+            Self::State | Self::Status => ComponentStateValueType::Token,
         }
     }
 
@@ -836,6 +863,9 @@ impl ComponentRepeatItemField {
             Self::Model => ItemBindingKey::Model,
             Self::Percentage => ItemBindingKey::Percentage,
             Self::State => ItemBindingKey::State,
+            Self::PositionName => ItemBindingKey::PositionName,
+            Self::Volume => ItemBindingKey::Volume,
+            Self::Status => ItemBindingKey::Status,
         }
     }
 }
@@ -3309,6 +3339,7 @@ pub(crate) fn prepare_root_document(
         ordinal: 0,
         inside_template: false,
         inside_peak_monitor: false,
+        pipewire_node_root: None,
         has_component_repeat_prototypes: false,
     };
     let context = RootNormalizationContext {
@@ -3353,7 +3384,23 @@ struct RootNormalizationState {
     ordinal: u32,
     inside_template: bool,
     inside_peak_monitor: bool,
+    pipewire_node_root: Option<usize>,
     has_component_repeat_prototypes: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemPrototypeSource {
+    UPowerDevices,
+    PipeWireChannels,
+}
+
+impl ItemPrototypeSource {
+    const fn expected_assignments(self) -> &'static str {
+        match self {
+            Self::UPowerDevices => "`item:model`, `item:percentage`, or `item:state`",
+            Self::PipeWireChannels => "`item:position_name`, `item:volume`, or `item:status`",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3361,7 +3408,7 @@ enum RootContentMode {
     Ordinary,
     InvocationDirect,
     InvocationNested,
-    ItemPrototype,
+    ItemPrototype(ItemPrototypeSource),
 }
 
 #[derive(Clone, Copy)]
@@ -3806,13 +3853,17 @@ fn normalize_root_node(
                         "`htm-use` requires a schema-v2 shell package",
                     ));
                 }
-                let item_prototype = mode == RootContentMode::ItemPrototype;
+                let item_source = match mode {
+                    RootContentMode::ItemPrototype(source) => Some(source),
+                    _ => None,
+                };
+                let item_prototype = item_source.is_some();
                 if state.inside_template && !item_prototype {
                     return Err(component_error(
                         PackageErrorKind::ComponentRepeatNotSupported,
                         owner.id(),
                         logical_path,
-                        "`htm-use` in a template must be the sole root of a root-owned `upower.devices` repeat",
+                        "`htm-use` in a template must be the sole root of a supported device or channel repeat",
                     ));
                 }
                 let supplied_inputs = validate_use_element(
@@ -3852,7 +3903,7 @@ fn normalize_root_node(
                     &[],
                     surface_state_references,
                     surface_action_references,
-                    item_prototype,
+                    item_source,
                 )?;
                 let children = node
                     .children
@@ -3918,35 +3969,39 @@ fn normalize_root_node(
             }
             let previous = state.inside_template;
             let previous_peak_scope = state.inside_peak_monitor;
-            let item_root = if !previous
-                && !previous_peak_scope
+            let previous_pipewire_node_root = state.pipewire_node_root;
+            let repeat = element_attr(element, BUILTIN_ATTRIBUTE) == Some("repeat");
+            let repeat_root = if !previous_peak_scope
                 && mode == RootContentMode::Ordinary
                 && tag == TEMPLATE_ELEMENT
                 && element.name.ns == ns!(html)
-                && element_attr(element, BUILTIN_ATTRIBUTE) == Some("repeat")
-                && element_attr(element, "data-htm-source") == Some("upower.devices")
+                && repeat
             {
-                let mut roots = node
-                    .children
-                    .iter()
-                    .copied()
-                    .filter(|slot| !ignorable_root_repeat_node(document, *slot));
-                roots.next().filter(|slot| {
-                    roots.next().is_none()
-                        && document
-                            .get_node(*slot)
-                            .and_then(|node| node.element_data())
-                            .is_some_and(|element| {
-                                element.name.ns == ns!(html)
-                                    && element.name.local.as_ref() == USE_ELEMENT
-                            })
-                })
+                let source = element_attr(element, "data-htm-source");
+                single_repeat_element_root(document, &node.children).map(|root| (root, source))
             } else {
                 None
             };
-            if tag == TEMPLATE_ELEMENT || element_attr(element, BUILTIN_ATTRIBUTE) == Some("repeat")
-            {
+            let item_root = repeat_root.and_then(|(root, source)| {
+                let source = match source {
+                    Some("upower.devices") if !previous => ItemPrototypeSource::UPowerDevices,
+                    Some("item.channels")
+                        if previous_pipewire_node_root
+                            .is_some_and(|outer_root| outer_root != slot) =>
+                    {
+                        ItemPrototypeSource::PipeWireChannels
+                    }
+                    _ => return None,
+                };
+                let element = document.get_node(root)?.element_data()?;
+                (element.name.local.as_ref() == USE_ELEMENT).then_some((root, source))
+            });
+            if tag == TEMPLATE_ELEMENT || repeat {
                 state.inside_template = true;
+                state.pipewire_node_root = match repeat_root {
+                    Some((root, Some("pipewire.nodes"))) if !previous => Some(root),
+                    _ => None,
+                };
             }
             if element_attr(element, BUILTIN_ATTRIBUTE) == Some("peak-monitor") {
                 state.inside_peak_monitor = true;
@@ -3959,16 +4014,18 @@ fn normalize_root_node(
                 .children
                 .iter()
                 .map(|child| {
-                    let mode = if item_root == Some(*child) {
-                        RootContentMode::ItemPrototype
-                    } else {
-                        child_mode
+                    let mode = match item_root {
+                        Some((root, source)) if root == *child => {
+                            RootContentMode::ItemPrototype(source)
+                        }
+                        _ => child_mode,
                     };
                     normalize_root_node(document, *child, context, state, mode)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             state.inside_template = previous;
             state.inside_peak_monitor = previous_peak_scope;
+            state.pipewire_node_root = previous_pipewire_node_root;
             Ok(ComponentTemplateNode::Element {
                 name: element.name.clone(),
                 attributes: if mode == RootContentMode::InvocationDirect {
@@ -3981,6 +4038,16 @@ fn normalize_root_node(
             })
         }
     }
+}
+
+fn single_repeat_element_root(document: &HtmlDocument, children: &[usize]) -> Option<usize> {
+    let mut roots = children
+        .iter()
+        .copied()
+        .filter(|slot| !ignorable_root_repeat_node(document, *slot));
+    let root = roots.next()?;
+    (roots.next().is_none() && document.get_node(root)?.element_data()?.name.ns == ns!(html))
+        .then_some(root)
 }
 
 fn ignorable_root_repeat_node(document: &HtmlDocument, slot: usize) -> bool {
@@ -5490,7 +5557,7 @@ fn resolve_nodes(
                         .unwrap_or(&[]),
                     &[],
                     &[],
-                    false,
+                    None,
                 )?;
                 let children = children
                     .into_iter()
@@ -5586,7 +5653,7 @@ fn resolve_component_input_bindings(
     caller_inputs: &[ComponentInputDeclaration],
     caller_state_references: &[Arc<SurfaceStateReferenceAuthorization>],
     caller_action_references: &[Arc<SurfaceActionReferenceAuthorization>],
-    caller_item_prototype: bool,
+    caller_item_source: Option<ItemPrototypeSource>,
 ) -> Result<ComponentInputBindings, PackageLoadError> {
     let all_defaults = supplied.is_empty()
         && declarations.iter().all(|declaration| {
@@ -5782,18 +5849,20 @@ fn resolve_component_input_bindings(
                         ),
                     )
                 })?;
-                let value = if caller_item_prototype {
-                    let field = ComponentRepeatItemField::from_assignment(literal).ok_or_else(|| {
-                        component_error(
-                            PackageErrorKind::ComponentStateReferenceAssignmentMalformed,
-                            owner,
-                            logical_source,
-                            format!(
-                                "repeat component `{component}` input `{}` requires `item:model`, `item:percentage`, or `item:state`",
-                                declaration.name()
-                            ),
-                        )
-                    })?;
+                let value = if let Some(source) = caller_item_source {
+                    let field = ComponentRepeatItemField::from_assignment(source, literal)
+                        .ok_or_else(|| {
+                            component_error(
+                                PackageErrorKind::ComponentStateReferenceAssignmentMalformed,
+                                owner,
+                                logical_source,
+                                format!(
+                                    "repeat component `{component}` input `{}` requires {}",
+                                    declaration.name(),
+                                    source.expected_assignments()
+                                ),
+                            )
+                        })?;
                     if field.value_type() != expected {
                         return Err(component_error(
                             PackageErrorKind::ComponentStateReferenceAssignmentTypeMismatch,
@@ -6539,12 +6608,13 @@ fn validate_prepared_expansion(
                             assigned,
                             Some(ValidationInputValue::ItemState(
                                 ComponentRepeatItemField::Percentage
+                                    | ComponentRepeatItemField::Volume
                             ))
                         )
                     {
                         return Err(PackageLoadError::new(
                             PackageErrorKind::ComponentInputConsumerTypeMismatch,
-                            "component percent format requires an `item:percentage` assignment",
+                            "component percent format requires an `item:percentage` or `item:volume` assignment",
                         ));
                     }
                     let live_type = match assigned {

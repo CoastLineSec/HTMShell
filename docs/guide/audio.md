@@ -144,6 +144,11 @@ outer node item. The parent node is the implicit control target; there is no
 `parent.*`, selector, index target, or traversal syntax. Put node fields outside
 the contextual repeat.
 
+A schema version 2 shell can use [a read-only component row](../types/HTMShell.Elements/repeat.md#component-channel-rows)
+instead of authored channel markup. It receives only the explicitly assigned
+position name, volume, and availability token for that channel. It cannot
+target a volume control or read its parent node. See the [full example](../../examples/pipewire-channel-rows/shell.json).
+
 Channel order is the authoritative PipeWire vector order. `item.index` is a
 zero-based, layout-local label and is not an identity or action target.
 `item.position` supplies a stable CSS token and `item.position_name` supplies

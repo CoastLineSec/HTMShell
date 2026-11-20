@@ -29,6 +29,12 @@ reusable component per keyed device. It does not add a general list input or
 give components access to the collection. An empty collection cannot serve
 as a native visual proof of repeated rows.
 
+The [component channel row profile](../types/HTMShell.Elements/repeat.md#component-channel-rows)
+allows one read-only component per item in `item.channels` below a root-owned
+`pipewire.nodes` repeat. It exposes three explicit projections and adds no
+parent access, write control, or new service subscription. A native visual
+check requires a readable channel layout.
+
 Component-local state or actions, parameterized actions, broader repeat
 integration, CSS catalog images, hot reload, animation, and physics remain
 separate future work.

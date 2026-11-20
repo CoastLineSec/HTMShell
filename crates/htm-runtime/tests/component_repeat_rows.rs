@@ -19,11 +19,23 @@ const DEFINITION: &str = r#"<article class="device-row">
 </article>"#;
 
 const INVOCATION: &str = r#"<htm-use component="device-row" input-label="item:model" input-charge="item:percentage" input-condition="item:state" input-literal="item:model"></htm-use>"#;
+const CHANNEL_INVOCATION: &str = r#"<htm-use component="device-row" input-label="item:position_name" input-charge="item:volume" input-condition="item:status" input-literal="item:position_name"></htm-use>"#;
 
 fn repeat(source: &str, content: &str) -> String {
     format!(
         "<template id=\"devices\" data-htm-element=\"repeat\" data-htm-source=\"{source}\">\n{content}\n</template>"
     )
+}
+
+fn contextual(source: &str, content: &str) -> String {
+    format!(
+        "<template data-htm-element=\"repeat\" data-htm-source=\"{source}\">{content}</template>"
+    )
+}
+
+fn node_channels(content: &str) -> String {
+    let declared = contextual("item.channels", content);
+    repeat("pipewire.nodes", &format!("<article>{declared}</article>"))
 }
 
 struct Fixture {
@@ -321,4 +333,182 @@ fn oversized_static_row_is_rejected_in_headed_and_headless_candidates() {
         PackageErrorKind::ComponentRepeatNotSupported
     );
     assert!(Arc::ptr_eq(loader.current().unwrap(), &baseline));
+}
+
+#[test]
+fn contextual_channel_component_candidates_use_exact_inner_fields() {
+    let fixture = Fixture::new();
+    let plain = contextual("item.channels", "<span>Plain row</span>");
+    let component = contextual("item.channels", CHANNEL_INVOCATION);
+    let wrapped = format!("<article><section>{plain}</section><div>{component}</div></article>");
+    fixture.body(&repeat("pipewire.nodes", &wrapped));
+    let mut loader = PackageSnapshotLoader::new();
+    let headed = loader.load_manifest(fixture.manifest()).unwrap();
+    let headless = loader.load_headless(&fixture.root).unwrap();
+    let panel = headed
+        .root_manifest()
+        .unwrap()
+        .surfaces
+        .iter()
+        .find(|surface| surface.id() == "panel")
+        .unwrap();
+    for prepared in [
+        panel.prepared_document().unwrap(),
+        headless
+            .headless_entry()
+            .unwrap()
+            .prepared_document()
+            .unwrap(),
+    ] {
+        assert_eq!(prepared.stats().state_consumer_bindings, 3);
+    }
+    let diagnostic = headless.deterministic_json().unwrap();
+    for field in ["item:position_name", "item:volume", "item:status"] {
+        assert!(diagnostic.contains(field), "missing {field}");
+    }
+}
+
+#[test]
+fn contextual_channel_rejects_lexical_escapes_and_cross_source_fields_atomically() {
+    let fixture = Fixture::new();
+    let mut loader = PackageSnapshotLoader::new();
+    let baseline = loader.load_manifest(fixture.manifest()).unwrap();
+    let unsupported = PackageErrorKind::ComponentRepeatNotSupported;
+    let malformed = PackageErrorKind::ComponentStateReferenceAssignmentMalformed;
+    let marker = contextual("item.channels", CHANNEL_INVOCATION);
+    let wrapped = format!("<article>{marker}</article>");
+    let valid = node_channels(CHANNEL_INVOCATION);
+    let plain_channel = contextual("item.channels", "<span>Plain channel</span>");
+    let plain_link_group = contextual("item.link_groups", "<span>Plain link group</span>");
+    let cases = [
+        (marker.clone(), unsupported),
+        (
+            valid.replacen("<template ", "<template data-htm-local-id=\"invalid\" ", 1),
+            unsupported,
+        ),
+        (
+            valid.replacen("<template ", "<template data-htm-bind=\"item.name\" ", 1),
+            unsupported,
+        ),
+        (repeat("pipewire.nodes", &marker), unsupported),
+        (repeat("pipewire.link_groups", &wrapped), unsupported),
+        (repeat("upower.devices", &wrapped), unsupported),
+        (format!("<template>{valid}</template>"), unsupported),
+        (
+            repeat(
+                "pipewire.nodes",
+                &format!("<article><template>{marker}</template></article>"),
+            ),
+            unsupported,
+        ),
+        (
+            repeat(
+                "pipewire.nodes",
+                &format!(
+                    "<article><section data-htm-element=\"peak-monitor\">{marker}</section></article>"
+                ),
+            ),
+            unsupported,
+        ),
+        (
+            node_channels(&format!("<article>{marker}</article>")),
+            unsupported,
+        ),
+        (
+            repeat("pipewire.nodes", &format!("{wrapped}<aside></aside>")),
+            unsupported,
+        ),
+        (
+            node_channels(&format!("<article>{CHANNEL_INVOCATION}</article>")),
+            unsupported,
+        ),
+        (
+            node_channels(&format!("{CHANNEL_INVOCATION}<span></span>")),
+            unsupported,
+        ),
+        (repeat("pipewire.nodes", CHANNEL_INVOCATION), unsupported),
+        (
+            repeat(
+                "pipewire.nodes",
+                &format!("<article>{marker}{plain_channel}</article>"),
+            ),
+            unsupported,
+        ),
+        (
+            repeat(
+                "pipewire.nodes",
+                &format!("<article>{marker}{plain_link_group}</article>"),
+            ),
+            unsupported,
+        ),
+        (
+            repeat(
+                "pipewire.nodes",
+                &format!("<article><section>{plain_channel}</section>{marker}</article>"),
+            ),
+            unsupported,
+        ),
+        (repeat("upower.devices", CHANNEL_INVOCATION), malformed),
+        (CHANNEL_INVOCATION.to_owned(), malformed),
+        (node_channels(INVOCATION), malformed),
+        (
+            valid.replace(
+                "input-label=\"item:position_name\"",
+                "input-label=\"item:name\"",
+            ),
+            malformed,
+        ),
+        (
+            valid.replace(
+                "input-label=\"item:position_name\"",
+                "input-label=\"state:clock\"",
+            ),
+            malformed,
+        ),
+        (
+            valid.replace(
+                "input-label=\"item:position_name\"",
+                "input-label=\"item:volume\"",
+            ),
+            PackageErrorKind::ComponentStateReferenceAssignmentTypeMismatch,
+        ),
+    ];
+    for (body, expected) in cases {
+        fixture.body(&body);
+        let failure = loader.load_manifest(fixture.manifest()).unwrap_err();
+        assert_eq!(failure.kind(), expected, "{body}: {failure}");
+        assert!(Arc::ptr_eq(loader.current().unwrap(), &baseline));
+    }
+
+    fixture.body(&valid);
+    let headed = loader.load_manifest(fixture.manifest()).unwrap();
+    assert_eq!(headed.generation().get(), baseline.generation().get() + 1);
+
+    // Exercise a headless entry that is distinct from the headed documents.
+    let headless = loader.load_headless(&fixture.root).unwrap();
+    fixture.write("index.html", repeat("pipewire.nodes", &marker));
+    let failure = loader.load_headless(&fixture.root).unwrap_err();
+    assert_eq!(failure.kind(), unsupported);
+    assert!(Arc::ptr_eq(loader.current().unwrap(), &headless));
+}
+
+#[test]
+fn oversized_static_contextual_row_is_rejected_by_both_candidate_paths() {
+    let fixture = Fixture::new();
+    let mut loader = PackageSnapshotLoader::new();
+    let baseline = loader.load_manifest(fixture.manifest()).unwrap();
+    let children = "<i></i>".repeat(htm_runtime::MAX_CLONED_NODES_PER_REPEAT);
+    fixture.definition(&format!("<article>{children}</article>"));
+    fixture.body(&node_channels(CHANNEL_INVOCATION));
+    for candidate in [
+        loader.load_manifest(fixture.manifest()),
+        loader.load_headless(&fixture.root),
+    ] {
+        let failure = candidate.unwrap_err();
+        assert_eq!(
+            failure.kind(),
+            PackageErrorKind::ComponentRepeatNotSupported
+        );
+        assert!(Arc::ptr_eq(loader.current().unwrap(), &baseline));
+    }
 }

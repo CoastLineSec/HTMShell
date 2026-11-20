@@ -706,6 +706,89 @@ struct RepeatComponentPrototype {
     consumers: Vec<(usize, ComponentInputConsumerRecord)>,
 }
 
+fn component_state_input_count(instance: &ComponentInstanceRecord) -> usize {
+    instance
+        .inputs()
+        .values()
+        .iter()
+        .filter(|input| {
+            input.declaration().input_type() == crate::ComponentInputType::StateReference
+        })
+        .count()
+}
+
+fn component_consumer_has_state(consumer: &ComponentInputConsumerRecord) -> bool {
+    consumer.is_live_state_reference() || consumer.item_state_binding().is_some()
+}
+
+#[derive(Clone, Copy)]
+struct RepeatProjectionBudget {
+    nodes: usize,
+    components: [usize; 3],
+}
+
+impl RepeatProjectionBudget {
+    fn replace_rows(
+        &mut self,
+        prototype: &RepeatComponentPrototype,
+        old: usize,
+        new: usize,
+    ) -> Result<(), RuntimeError> {
+        let weights = [
+            1,
+            component_state_input_count(&prototype.instance),
+            prototype
+                .consumers
+                .iter()
+                .filter(|(_, consumer)| component_consumer_has_state(consumer))
+                .count(),
+        ];
+        for (count, weight) in self.components.iter_mut().zip(weights) {
+            *count = old
+                .checked_mul(weight)
+                .and_then(|old| count.checked_sub(old))
+                .and_then(|current| {
+                    new.checked_mul(weight)
+                        .and_then(|new| current.checked_add(new))
+                })
+                .ok_or_else(|| {
+                    RuntimeError::LimitExceeded("component repeat count overflow".into())
+                })?;
+        }
+        Ok(())
+    }
+
+    fn validate(self, source: RepeatSource) -> Result<(), RuntimeError> {
+        if self.nodes > MAX_CLONED_NODES_PER_DOCUMENT {
+            return Err(RuntimeError::LimitExceeded(format!(
+                "repeat source `{}` would exceed the document node limit of {MAX_CLONED_NODES_PER_DOCUMENT}",
+                source.as_str()
+            )));
+        }
+        for ((label, limit), count) in [
+            ("component instances", MAX_COMPONENT_INSTANCES_PER_DOCUMENT),
+            (
+                "state-reference values",
+                crate::MAX_STATE_REFERENCE_VALUES_PER_PREPARED_ROOT,
+            ),
+            (
+                "state-reference consumers",
+                crate::MAX_STATE_REFERENCE_CONSUMER_BINDINGS_PER_PREPARED_ROOT,
+            ),
+        ]
+        .into_iter()
+        .zip(self.components)
+        {
+            if count > limit {
+                return Err(RuntimeError::LimitExceeded(format!(
+                    "repeat projection would exceed the document limit of {limit} {label}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone)]
 struct LivePeakElement {
     declaration: PeakScopedElementDeclaration,
@@ -754,6 +837,7 @@ struct LiveContextualRepeat {
     declaration: crate::ContextualRepeatDeclaration,
     template_node: ExperimentalNodeIdentity,
     prototype_root: ExperimentalNodeIdentity,
+    component: Option<Arc<RepeatComponentPrototype>>,
     source_generation: u64,
     items: BTreeMap<String, LiveRepeatedItem>,
     order: Vec<String>,
@@ -763,6 +847,7 @@ struct LiveContextualRepeat {
 struct LiveRepeat {
     declaration: RepeatDeclaration,
     component: Option<RepeatComponentPrototype>,
+    contextual_components: BTreeMap<String, Arc<RepeatComponentPrototype>>,
     source_generation: u64,
     items: BTreeMap<String, LiveRepeatedItem>,
     order: Vec<String>,
@@ -835,6 +920,7 @@ fn instantiate_peak_monitor(
                 },
                 template_node,
                 prototype_root,
+                component: None,
                 source_generation: 0,
                 items: BTreeMap::new(),
                 order: Vec::new(),
@@ -921,6 +1007,7 @@ fn instantiate_repeated_peak_monitor(
                 },
                 template_node,
                 prototype_root,
+                component: None,
                 source_generation: 0,
                 items: BTreeMap::new(),
                 order: Vec::new(),
@@ -1258,6 +1345,7 @@ impl LiveDocument {
                     LiveRepeat {
                         declaration,
                         component: None,
+                        contextual_components: BTreeMap::new(),
                         source_generation: 0,
                         items: BTreeMap::new(),
                         order: Vec::new(),
@@ -1265,6 +1353,31 @@ impl LiveDocument {
                 )
             })
             .collect();
+        let mut prototype_routes = BTreeMap::new();
+        if component_instances
+            .iter()
+            .any(ComponentInstanceRecord::is_item_prototype)
+        {
+            for (repeat_id, repeat) in &repeats {
+                let declaration = &repeat.declaration;
+                prototype_routes.insert(declaration.root_node.slot, (repeat_id.clone(), None));
+                if declaration.contextual_repeats.is_empty() {
+                    continue;
+                }
+                let slots = subtree_slots(&document, declaration.root_node.slot)?;
+                for nested in &declaration.contextual_repeats {
+                    let marker = slots.get(nested.template_prototype_order).ok_or_else(|| {
+                        RuntimeError::InvalidPackage(
+                            "compiled contextual repeat marker is missing".into(),
+                        )
+                    })?;
+                    prototype_routes.insert(
+                        template_root_element(&document, *marker)?,
+                        (repeat_id.clone(), Some(nested.id.clone())),
+                    );
+                }
+            }
+        }
         for prototype in component_instances.extract_if(.., |instance| instance.is_item_prototype())
         {
             let [root] = prototype.top_level_slots() else {
@@ -1272,12 +1385,10 @@ impl LiveDocument {
                     "compiled repeat row must have one root".into(),
                 ));
             };
-            let repeat = repeats
-                .values_mut()
-                .find(|repeat| repeat.declaration.root_node.slot == *root)
-                .ok_or_else(|| {
-                    RuntimeError::InvalidPackage("component row repeat is missing".into())
-                })?;
+            let (repeat_id, nested) = prototype_routes.remove(root).ok_or_else(|| {
+                RuntimeError::InvalidPackage("component row repeat is missing".into())
+            })?;
+            let repeat = repeats.get_mut(&repeat_id).expect("compiled repeat exists");
             let positions: BTreeMap<_, _> = subtree_slots(&document, *root)?
                 .into_iter()
                 .enumerate()
@@ -1298,11 +1409,16 @@ impl LiveDocument {
                 .extract_if(.., |node| node.instance_id() == prototype.id())
                 .map(|node| position(node.node_slot()).map(|order| (order, node)))
                 .collect::<Result<_, _>>()?;
-            repeat.component = Some(RepeatComponentPrototype {
+            let plan = RepeatComponentPrototype {
                 instance: prototype,
                 descendants,
                 consumers,
-            });
+            };
+            if let Some(nested) = nested {
+                repeat.contextual_components.insert(nested, Arc::new(plan));
+            } else {
+                repeat.component = Some(plan);
+            }
         }
 
         let mut live = Self {
@@ -3304,15 +3420,15 @@ impl LiveDocument {
             self.validate_clock_output(clock.identity, clock.enabled)?;
         }
         let mut repeats = BTreeSet::new();
-        let mut projected_nodes = self.total_repeated_nodes();
+        let mut budget = None;
         for repeat in batch.repeats {
             if !repeats.insert(repeat.source) {
                 return Err(RuntimeError::InvalidMutationTarget(
                     "provider batch repeats a collection source".into(),
                 ));
             }
-            let (_, nodes) = self.repeat_projection_plan(repeat, projected_nodes)?;
-            projected_nodes = nodes;
+            let budget = budget.get_or_insert_with(|| self.repeat_projection_budget());
+            self.repeat_projection_plan(repeat, budget)?;
         }
         Ok(())
     }
@@ -3686,11 +3802,36 @@ impl LiveDocument {
         Ok(update)
     }
 
+    fn repeat_projection_budget(&self) -> RepeatProjectionBudget {
+        let components =
+            if self.repeats.values().any(|repeat| {
+                repeat.component.is_some() || !repeat.contextual_components.is_empty()
+            }) {
+                [
+                    self.component_instances.len(),
+                    self.component_instances
+                        .iter()
+                        .map(component_state_input_count)
+                        .sum(),
+                    self.component_input_consumers
+                        .iter()
+                        .filter(|consumer| component_consumer_has_state(consumer))
+                        .count(),
+                ]
+            } else {
+                [0; 3]
+            };
+        RepeatProjectionBudget {
+            nodes: self.total_repeated_nodes(),
+            components,
+        }
+    }
+
     fn repeat_projection_plan(
         &self,
         snapshot: &RepeatSourceSnapshot,
-        mut projected_document_nodes: usize,
-    ) -> Result<(Vec<String>, usize), RuntimeError> {
+        budget: &mut RepeatProjectionBudget,
+    ) -> Result<Vec<String>, RuntimeError> {
         let item_limit = if snapshot.source == RepeatSource::UPowerDevices
             && self
                 .repeats
@@ -3723,7 +3864,6 @@ impl LiveDocument {
             .filter(|(_, repeat)| repeat.declaration.source == snapshot.source)
             .map(|(id, _)| id.clone())
             .collect();
-        let mut projected_components = None;
         for repeat_id in &repeat_ids {
             let repeat = &self.repeats[repeat_id];
             if snapshot.source_generation < repeat.source_generation {
@@ -3736,140 +3876,86 @@ impl LiveDocument {
             }
             let current = Self::repeat_node_count(repeat)?;
             let desired = Self::desired_repeat_node_count(&repeat.declaration, snapshot)?;
-            if let Some(component) = &repeat.component {
-                let state_values = |instance: &ComponentInstanceRecord| {
-                    instance
-                        .inputs()
-                        .values()
-                        .iter()
-                        .filter(|input| {
-                            input.declaration().input_type()
-                                == crate::ComponentInputType::StateReference
-                        })
-                        .count()
-                };
-                let is_state_consumer = |consumer: &ComponentInputConsumerRecord| {
-                    consumer.is_live_state_reference() || consumer.item_state_binding().is_some()
-                };
-                let counts = projected_components.get_or_insert_with(|| {
-                    [
-                        self.component_instances.len(),
-                        self.component_instances.iter().map(state_values).sum(),
-                        self.component_input_consumers
-                            .iter()
-                            .filter(|consumer| is_state_consumer(consumer))
-                            .count(),
-                    ]
-                });
-                let per_item = [
-                    1,
-                    state_values(&component.instance),
-                    component
-                        .consumers
-                        .iter()
-                        .filter(|(_, consumer)| is_state_consumer(consumer))
-                        .count(),
-                ];
-                for (count, weight) in counts.iter_mut().zip(per_item) {
-                    *count = repeat
-                        .items
-                        .len()
-                        .checked_mul(weight)
-                        .and_then(|old| count.checked_sub(old))
-                        .and_then(|current| {
-                            snapshot
-                                .items
-                                .len()
-                                .checked_mul(weight)
-                                .and_then(|new| current.checked_add(new))
-                        })
-                        .ok_or_else(|| {
-                            RuntimeError::LimitExceeded("component repeat count overflow".into())
-                        })?;
-                }
-                let bindings: BTreeSet<_> = repeat
-                    .declaration
-                    .descendants
-                    .iter()
-                    .filter_map(|element| Some((element.binding?, element.value_format?)))
-                    .collect();
-                if repeat.declaration.descendants.iter().any(|element| {
-                    element.binding == Some(crate::ItemBindingKey::State)
-                        && element.kind == BuiltInElementKind::StateToken
-                }) && snapshot.items.iter().any(|item| {
-                    item.tokens
-                        .get(&crate::ItemBindingKey::State)
-                        .is_some_and(|token| {
-                            !matches!(
-                                token.as_str(),
-                                "unknown"
-                                    | "charging"
-                                    | "discharging"
-                                    | "empty"
-                                    | "fully-charged"
-                                    | "pending-charge"
-                                    | "pending-discharge"
-                            )
-                        })
-                }) {
-                    return Err(RuntimeError::InvalidMutationTarget(
-                        "component repeat snapshot contains an invalid device state token".into(),
-                    ));
-                }
-                for (binding, format) in bindings {
-                    for item in &snapshot.items {
-                        item.values
-                            .get(&binding)
-                            .copied()
-                            .unwrap_or(NumericValue::Unknown)
-                            .format(format)
-                            .map_err(|_| RuntimeError::InvalidMutationTarget(
-                                "component repeat snapshot contains an invalid numeric projection".into(),
-                            ))?;
-                    }
-                }
-            }
             if desired > MAX_CLONED_NODES_PER_REPEAT {
                 return Err(RuntimeError::LimitExceeded(format!(
                     "repeat `#{repeat_id}` would clone {desired} nodes; the per-repeat limit is {MAX_CLONED_NODES_PER_REPEAT}"
                 )));
             }
-            projected_document_nodes = projected_document_nodes
+            if let Some(component) = &repeat.component {
+                budget.replace_rows(component, repeat.items.len(), snapshot.items.len())?;
+                validate_device_component_projections(
+                    &repeat.declaration.descendants,
+                    &snapshot.items,
+                )?;
+            }
+            Self::plan_contextual_component_rows(repeat, snapshot, budget)?;
+            budget.nodes = budget
+                .nodes
                 .checked_sub(current)
                 .and_then(|nodes| nodes.checked_add(desired))
                 .ok_or_else(|| {
                     RuntimeError::LimitExceeded("projected repeat node count overflow".into())
                 })?;
         }
-        if projected_document_nodes > MAX_CLONED_NODES_PER_DOCUMENT {
-            return Err(RuntimeError::LimitExceeded(format!(
-                "repeat source `{}` would exceed the document node limit of {MAX_CLONED_NODES_PER_DOCUMENT}",
-                snapshot.source.as_str()
-            )));
+        budget.validate(snapshot.source)?;
+        Ok(repeat_ids)
+    }
+
+    fn plan_contextual_component_rows(
+        repeat: &LiveRepeat,
+        snapshot: &RepeatSourceSnapshot,
+        budget: &mut RepeatProjectionBudget,
+    ) -> Result<(), RuntimeError> {
+        if repeat.contextual_components.is_empty() {
+            return Ok(());
         }
-        if let Some(counts) = projected_components {
-            for ((label, limit), count) in [
-                ("component instances", MAX_COMPONENT_INSTANCES_PER_DOCUMENT),
-                (
-                    "state-reference values",
-                    crate::MAX_STATE_REFERENCE_VALUES_PER_PREPARED_ROOT,
-                ),
-                (
-                    "state-reference consumers",
-                    crate::MAX_STATE_REFERENCE_CONSUMER_BINDINGS_PER_PREPARED_ROOT,
-                ),
-            ]
-            .into_iter()
-            .zip(counts)
-            {
-                if count > limit {
-                    return Err(RuntimeError::LimitExceeded(format!(
-                        "repeat projection would exceed the document limit of {limit} {label}"
-                    )));
-                }
+        let replace_parent =
+            repeat.source_generation != 0 && repeat.source_generation != snapshot.source_generation;
+        // A child key belongs to a single parent incarnation and marker; a
+        // key shared by another parent is intentionally a different row.
+        for declaration in &repeat.declaration.contextual_repeats {
+            let component = repeat.contextual_components.get(&declaration.id);
+            let current = repeat.items.values().try_fold(0usize, |count, parent| {
+                count
+                    .checked_add(
+                        parent
+                            .contextual_repeats
+                            .get(&declaration.id)
+                            .map_or(0, |nested| nested.items.len()),
+                    )
+                    .ok_or_else(|| {
+                        RuntimeError::LimitExceeded("contextual item count overflow".into())
+                    })
+            })?;
+            let mut desired = 0usize;
+            for parent in &snapshot.items {
+                let Some(nested) = parent.contextual(declaration.source) else {
+                    continue;
+                };
+                let old_generation = if replace_parent {
+                    0
+                } else {
+                    repeat
+                        .items
+                        .get(&parent.key)
+                        .and_then(|prior| prior.contextual_repeats.get(&declaration.id))
+                        .map_or(0, |prior| prior.source_generation)
+                };
+                validate_contextual_snapshot(declaration.source, old_generation, nested)?;
+                validate_contextual_component_projections(
+                    declaration,
+                    &nested.items,
+                    component.is_some(),
+                )?;
+                desired = desired.checked_add(nested.items.len()).ok_or_else(|| {
+                    RuntimeError::LimitExceeded("contextual item count overflow".into())
+                })?;
+            }
+            if let Some(component) = component {
+                budget.replace_rows(component, current, desired)?;
             }
         }
-        Ok((repeat_ids, projected_document_nodes))
+        Ok(())
     }
 
     pub fn apply_repeat_source(
@@ -3877,7 +3963,8 @@ impl LiveDocument {
         snapshot: &RepeatSourceSnapshot,
     ) -> Result<RepeatMutation, RuntimeError> {
         let started = Instant::now();
-        let (repeat_ids, _) = self.repeat_projection_plan(snapshot, self.total_repeated_nodes())?;
+        let repeat_ids =
+            self.repeat_projection_plan(snapshot, &mut self.repeat_projection_budget())?;
         let mut total = RepeatMutation::default();
         for repeat_id in repeat_ids {
             let update = self.reconcile_repeat(&repeat_id, snapshot)?;
@@ -4330,9 +4417,8 @@ impl LiveDocument {
                         .map_or(0, |snapshot| snapshot.items.len());
                     if item_count > nested.source.item_limit() {
                         return Err(RuntimeError::LimitExceeded(format!(
-                            "`{}` for item `{}` has {item_count} items; limit is {}",
+                            "`{}` has {item_count} items in one parent; limit is {}",
                             nested.source.as_str(),
-                            item.key,
                             nested.source.item_limit()
                         )));
                     }
@@ -4367,13 +4453,7 @@ impl LiveDocument {
                 repeat.declaration.prototype_nodes
             )));
         }
-        if let Some(component) = &repeat.component
-            && let Err(error) = self.repeat_selector_scopes.attach_row(
-                &mut self.document,
-                clone,
-                component.instance.definition_id(),
-            )
-        {
+        if let Err(error) = self.attach_outer_item_scopes(repeat, &clone_slots) {
             self.document.mutate().remove_and_drop_node(clone);
             return Err(error);
         }
@@ -4429,6 +4509,7 @@ impl LiveDocument {
                     declaration: declaration.clone(),
                     template_node,
                     prototype_root,
+                    component: repeat.contextual_components.get(&declaration.id).cloned(),
                     source_generation: 0,
                     items: BTreeMap::new(),
                     order: Vec::new(),
@@ -4460,24 +4541,10 @@ impl LiveDocument {
             self.update_peak_monitor(&mut monitor, status, None, false)?;
             peak_monitors.insert(declaration.id.clone(), monitor);
         }
-        let component = repeat.component.as_ref().map(|prototype| {
-            let row = prototype.instance.clone_item_row(clone_identities[0]);
-            let id = row.id().clone();
-            self.component_descendants.extend(
-                prototype
-                    .descendants
-                    .iter()
-                    .map(|(order, node)| node.clone_item_row(&id, clone_identities[*order])),
-            );
-            self.component_input_consumers.extend(
-                prototype
-                    .consumers
-                    .iter()
-                    .map(|(order, node)| node.clone_item_row(&id, clone_identities[*order])),
-            );
-            self.component_instances.push(row);
-            id
-        });
+        let component = repeat
+            .component
+            .as_ref()
+            .map(|prototype| self.register_repeat_component_row(prototype, &clone_identities));
         repeat.items.insert(
             item.key.clone(),
             LiveRepeatedItem {
@@ -4491,6 +4558,78 @@ impl LiveDocument {
         repeat.order.push(item.key.clone());
         self.update_repeat_item(repeat, item)?;
         Ok(())
+    }
+
+    fn attach_outer_item_scopes(
+        &mut self,
+        repeat: &LiveRepeat,
+        clone_slots: &[usize],
+    ) -> Result<(), RuntimeError> {
+        if let Some(component) = &repeat.component {
+            self.repeat_selector_scopes.attach_row(
+                &mut self.document,
+                clone_slots[0],
+                component.instance.definition_id(),
+            )?;
+        }
+        let mut typed_markers = BTreeSet::new();
+        for declaration in &repeat.declaration.contextual_repeats {
+            let Some(component) = repeat.contextual_components.get(&declaration.id) else {
+                continue;
+            };
+            let marker = *clone_slots
+                .get(declaration.template_prototype_order)
+                .ok_or_else(|| {
+                    RuntimeError::InvalidPackage("cloned component row marker is missing".into())
+                })?;
+            let root = template_root_element(&self.document, marker)?;
+            self.repeat_selector_scopes.attach_inert_row(
+                &mut self.document,
+                root,
+                component.instance.definition_id(),
+            )?;
+            typed_markers.insert(marker);
+        }
+        self.repeat_selector_scopes
+            .preserve_contextual_marker_neighbors(&mut self.document, &typed_markers)
+    }
+
+    fn register_repeat_component_row(
+        &mut self,
+        prototype: &RepeatComponentPrototype,
+        clone_identities: &[ExperimentalNodeIdentity],
+    ) -> ComponentInstanceId {
+        let row = prototype.instance.clone_item_row(clone_identities[0]);
+        let id = row.id().clone();
+        self.component_descendants.extend(
+            prototype
+                .descendants
+                .iter()
+                .map(|(order, node)| node.clone_item_row(&id, clone_identities[*order])),
+        );
+        self.component_input_consumers.extend(
+            prototype
+                .consumers
+                .iter()
+                .map(|(order, node)| node.clone_item_row(&id, clone_identities[*order])),
+        );
+        self.component_instances.push(row);
+        id
+    }
+
+    fn retire_repeat_component_rows<'a>(
+        &mut self,
+        instances: impl IntoIterator<Item = &'a ComponentInstanceId>,
+    ) {
+        let retired = instances.into_iter().collect::<BTreeSet<_>>();
+        if !retired.is_empty() {
+            self.component_instances
+                .retain(|record| !retired.contains(record.id()));
+            self.component_descendants
+                .retain(|record| !retired.contains(record.instance_id()));
+            self.component_input_consumers
+                .retain(|record| !retired.contains(record.instance_id()));
+        }
     }
 
     fn remove_repeat_item(
@@ -4513,14 +4652,14 @@ impl LiveDocument {
         let root = self.identities.resolve(&self.document, item.root)?;
         self.document.mutate().remove_and_drop_node(root);
         self.identities.retire_removed(&self.document, &slots)?;
-        if let Some(instance) = &item.component {
-            self.component_instances
-                .retain(|record| record.id() != instance);
-            self.component_descendants
-                .retain(|record| record.instance_id() != instance);
-            self.component_input_consumers
-                .retain(|record| record.instance_id() != instance);
-        }
+        self.retire_repeat_component_rows(
+            item.component.iter().chain(
+                item.contextual_repeats
+                    .values()
+                    .flat_map(|repeat| repeat.items.values())
+                    .filter_map(|item| item.component.as_ref()),
+            ),
+        );
         repeat.order.retain(|current| current != key);
         Ok(())
     }
@@ -4725,31 +4864,11 @@ impl LiveDocument {
         snapshot: &crate::ContextualRepeatSnapshot,
     ) -> Result<usize, RuntimeError> {
         let was_empty = repeat.items.is_empty();
-        if snapshot.items.len() > repeat.declaration.source.item_limit() {
-            return Err(RuntimeError::LimitExceeded(format!(
-                "`{}` contains {} items; limit is {}",
-                repeat.declaration.source.as_str(),
-                snapshot.items.len(),
-                repeat.declaration.source.item_limit()
-            )));
-        }
-        let mut keys = BTreeSet::new();
-        if snapshot
-            .items
-            .iter()
-            .any(|item| item.key.is_empty() || !keys.insert(item.key.clone()))
-        {
-            return Err(RuntimeError::InvalidMutationTarget(format!(
-                "`{}` contains an empty or duplicate key",
-                repeat.declaration.source.as_str()
-            )));
-        }
-        if snapshot.source_generation < repeat.source_generation {
-            return Err(RuntimeError::InvalidMutationTarget(format!(
-                "stale `{}` source generation",
-                repeat.declaration.source.as_str()
-            )));
-        }
+        validate_contextual_snapshot(
+            repeat.declaration.source,
+            repeat.source_generation,
+            snapshot,
+        )?;
         let mut changed = 0usize;
         if repeat.source_generation != 0 && repeat.source_generation != snapshot.source_generation {
             if repeat.declaration.source == crate::ContextualRepeatSource::Channels {
@@ -4965,12 +5084,23 @@ impl LiveDocument {
         let clone = self.document.mutate().deep_clone_node(prototype);
         let clone_slots = subtree_slots(&self.document, clone)?;
         if clone_slots.len() != repeat.declaration.prototype_nodes {
+            self.document.mutate().remove_and_drop_node(clone);
             return Err(RuntimeError::InvalidMutationTarget(format!(
                 "contextual repeat `{}` cloned {} nodes; expected {}",
                 repeat.declaration.id,
                 clone_slots.len(),
                 repeat.declaration.prototype_nodes
             )));
+        }
+        if let Some(component) = &repeat.component
+            && let Err(error) = self.repeat_selector_scopes.attach_row(
+                &mut self.document,
+                clone,
+                component.instance.definition_id(),
+            )
+        {
+            self.document.mutate().remove_and_drop_node(clone);
+            return Err(error);
         }
         let mut identities = Vec::with_capacity(clone_slots.len());
         for slot in &clone_slots {
@@ -5000,6 +5130,10 @@ impl LiveDocument {
                 })
             })
             .collect::<Result<Vec<_>, RuntimeError>>()?;
+        let component = repeat
+            .component
+            .as_deref()
+            .map(|prototype| self.register_repeat_component_row(prototype, &identities));
         repeat.items.insert(
             item.key.clone(),
             LiveRepeatedItem {
@@ -5007,7 +5141,7 @@ impl LiveDocument {
                 elements: elements.clone(),
                 contextual_repeats: BTreeMap::new(),
                 peak_monitors: BTreeMap::new(),
-                component: None,
+                component,
             },
         );
         repeat.order.push(item.key.clone());
@@ -5035,6 +5169,7 @@ impl LiveDocument {
         let root = self.identities.resolve(&self.document, item.root)?;
         self.document.mutate().remove_and_drop_node(root);
         self.identities.retire_removed(&self.document, &slots)?;
+        self.retire_repeat_component_rows(item.component.iter());
         repeat.order.retain(|current| current != key);
         Ok(())
     }
@@ -5847,6 +5982,144 @@ fn required_live_selector(
         return Ok(consumer.node_slot());
     }
     required_selector(document, selector)
+}
+
+fn validate_contextual_snapshot(
+    source: crate::ContextualRepeatSource,
+    current_generation: u64,
+    snapshot: &crate::ContextualRepeatSnapshot,
+) -> Result<(), RuntimeError> {
+    if snapshot.items.len() > source.item_limit() {
+        return Err(RuntimeError::LimitExceeded(format!(
+            "`{}` contains {} items; limit is {}",
+            source.as_str(),
+            snapshot.items.len(),
+            source.item_limit()
+        )));
+    }
+    let mut keys = BTreeSet::new();
+    if snapshot
+        .items
+        .iter()
+        .any(|item| item.key.is_empty() || !keys.insert(item.key.as_str()))
+    {
+        return Err(RuntimeError::InvalidMutationTarget(format!(
+            "`{}` contains an empty or duplicate key",
+            source.as_str()
+        )));
+    }
+    if snapshot.source_generation < current_generation {
+        return Err(RuntimeError::InvalidMutationTarget(format!(
+            "stale `{}` source generation",
+            source.as_str()
+        )));
+    }
+    Ok(())
+}
+
+fn validate_device_component_projections(
+    descendants: &[RepeatedElementDeclaration],
+    items: &[RepeatItemSnapshot],
+) -> Result<(), RuntimeError> {
+    if descendants.iter().any(|element| {
+        element.binding == Some(crate::ItemBindingKey::State)
+            && element.kind == BuiltInElementKind::StateToken
+    }) && items.iter().any(|item| {
+        item.tokens
+            .get(&crate::ItemBindingKey::State)
+            .is_some_and(|token| {
+                !matches!(
+                    token.as_str(),
+                    "unknown"
+                        | "charging"
+                        | "discharging"
+                        | "empty"
+                        | "fully-charged"
+                        | "pending-charge"
+                        | "pending-discharge"
+                )
+            })
+    }) {
+        return Err(RuntimeError::InvalidMutationTarget(
+            "component repeat snapshot contains an invalid device state token".into(),
+        ));
+    }
+    validate_repeat_numeric_projections(descendants, items)
+}
+
+fn validate_contextual_component_projections(
+    declaration: &crate::ContextualRepeatDeclaration,
+    items: &[RepeatItemSnapshot],
+    typed: bool,
+) -> Result<(), RuntimeError> {
+    use crate::ItemBindingKey::{Status, Volume};
+    if typed && declaration.source == crate::ContextualRepeatSource::Channels {
+        if declaration.descendants.iter().any(|element| {
+            element.binding == Some(Status) && element.kind == BuiltInElementKind::StateToken
+        }) && items.iter().any(|item| {
+            item.tokens
+                .get(&Status)
+                .is_some_and(|token| !matches!(token.as_str(), "ready" | "unavailable" | "unknown"))
+        }) {
+            return Err(RuntimeError::InvalidMutationTarget(
+                "component repeat snapshot contains an invalid channel status token".into(),
+            ));
+        }
+        if declaration
+            .descendants
+            .iter()
+            .any(|element| element.binding == Some(Volume))
+            && items.iter().any(|item| {
+                let value = item
+                    .values
+                    .get(&Volume)
+                    .copied()
+                    .unwrap_or(NumericValue::Unknown);
+                value != NumericValue::Unknown
+                    && !value
+                        .as_f64()
+                        .is_some_and(|value| value >= 0.0 && (value * 100.0).is_finite())
+            })
+        {
+            return Err(RuntimeError::InvalidMutationTarget(
+                "component repeat snapshot contains an invalid channel volume".into(),
+            ));
+        }
+    }
+    validate_repeat_numeric_projections(&declaration.descendants, items)
+}
+
+fn validate_repeat_numeric_projections(
+    descendants: &[RepeatedElementDeclaration],
+    items: &[RepeatItemSnapshot],
+) -> Result<(), RuntimeError> {
+    let bindings = descendants
+        .iter()
+        .filter_map(|element| Some((element.binding?, element.value_format?)))
+        .collect::<BTreeSet<_>>();
+    for (binding, format) in bindings {
+        for item in items {
+            let value = item
+                .values
+                .get(&binding)
+                .copied()
+                .unwrap_or(NumericValue::Unknown);
+            let formatted = if matches!(
+                binding,
+                crate::ItemBindingKey::Volume | crate::ItemBindingKey::Peak
+            ) {
+                value.format_volume(format)
+            } else {
+                value.format(format)
+            };
+            formatted.map_err(|_| {
+                RuntimeError::InvalidMutationTarget(
+                    "component repeat snapshot contains an invalid numeric projection".into(),
+                )
+            })?;
+        }
+    }
+    Ok(())
 }
 
 fn subtree_slots(document: &HtmlDocument, root: usize) -> Result<Vec<usize>, RuntimeError> {
@@ -7111,6 +7384,255 @@ mod tests {
     }
 
     #[test]
+    fn typed_channel_rows_reconcile_within_each_parent_without_reparse() {
+        use crate::ItemBindingKey::{Name, PositionName, Status, Volume};
+
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/pipewire-channel-rows/shell.json");
+        let snapshot = crate::PackageSnapshotLoader::new()
+            .load_manifest(manifest)
+            .unwrap();
+        let surface = snapshot
+            .root_manifest()
+            .unwrap()
+            .surfaces
+            .iter()
+            .find(|surface| surface.id() == "overlay")
+            .unwrap();
+        let load = || {
+            LiveDocument::load_surface_snapshot(
+                Arc::clone(&snapshot),
+                surface,
+                LiveDocumentKind::TransientOverlay,
+                640,
+                720,
+            )
+            .unwrap()
+        };
+        let mut first = load();
+        let mut second = load();
+        let demand = first.pipewire_demand();
+        assert!(demand.service && demand.nodes && demand.channel_projection && demand.audio_state);
+        assert!(!demand.audio_writes && !demand.channel_writes);
+        assert!(first.component_instances().is_empty());
+        assert!(first.component_descendants().is_empty());
+        assert!(first.component_input_consumers().is_empty());
+        let parse_count = first.parse_count;
+        let scans = first.measurements().registry_scan_count;
+        let channel = |key: &str, name: &str, volume| RepeatItemSnapshot {
+            key: key.into(),
+            text: BTreeMap::from([(PositionName, name.into())]),
+            tokens: BTreeMap::from([(Status, "ready".into())]),
+            values: BTreeMap::from([(Volume, NumericValue::Decimal(volume))]),
+            properties: BTreeMap::new(),
+            channels: None,
+            links: None,
+            link_groups: None,
+        };
+        let node = |key: &str, name: &str, left: f64, right: f64| RepeatItemSnapshot {
+            key: key.into(),
+            text: BTreeMap::from([(Name, name.into())]),
+            tokens: BTreeMap::new(),
+            values: BTreeMap::new(),
+            properties: BTreeMap::new(),
+            channels: Some(crate::ContextualRepeatSnapshot {
+                source_generation: 2,
+                items: vec![
+                    channel("left", "Front left", left),
+                    channel("right", "Front right", right),
+                ],
+            }),
+            links: None,
+            link_groups: None,
+        };
+        let mut nodes = RepeatSourceSnapshot {
+            source: RepeatSource::PipeWireNodes,
+            source_generation: 7,
+            items: vec![
+                node("a", "Audio A", 0.25, 0.76),
+                node("b", "Audio B", 0.9, 0.62),
+            ],
+        };
+        let row = |live: &LiveDocument, parent: &str, key: &str| {
+            let item = &live.repeats["audio-nodes"].items[parent].contextual_repeats["channels-0"]
+                .items[key];
+            (item.root, item.component.clone().unwrap())
+        };
+        let text = |live: &LiveDocument, node: ExperimentalNodeIdentity| {
+            let slot = live.identities.resolve(&live.document, node).unwrap();
+            live.document.get_node(slot).unwrap().text_content()
+        };
+        let mut over_budget = RepeatProjectionBudget {
+            nodes: 0,
+            components: [MAX_COMPONENT_INSTANCES_PER_DOCUMENT - 3, 0, 0],
+        };
+        assert!(matches!(
+            first.repeat_projection_plan(&nodes, &mut over_budget),
+            Err(RuntimeError::LimitExceeded(_))
+        ));
+        assert!(first.component_instances().is_empty());
+        assert_eq!(first.apply_repeat_source(&nodes).unwrap().insertions, 2);
+        second.apply_repeat_source(&nodes).unwrap();
+        let a = row(&first, "a", "left");
+        let b = row(&first, "b", "left");
+        assert_ne!(a.1, b.1);
+        assert_ne!(a.1, row(&second, "a", "left").1);
+        assert_eq!(first.component_instances().len(), 4);
+        assert_eq!(first.component_input_consumers().len(), 12);
+        assert!(first.live_state_consumer_metadata().is_empty());
+        assert!(text(&first, a.0).contains("25%"));
+        assert!(text(&first, b.0).contains("90%"));
+        let request = LiveRenderRequest::new(640, 720, LIVE_SCALE_DENOMINATOR).unwrap();
+        assert!(first.render_pending_for(request, 105, 1).unwrap().is_some());
+        assert!(!first.apply_repeat_source(&nodes).unwrap().changed());
+        assert!(first.render_pending_for(request, 105, 1).unwrap().is_none());
+
+        let outer_a = first.repeats["audio-nodes"].items["a"].root;
+        let channels = nodes.items[0].channels.as_mut().unwrap();
+        channels.items[0]
+            .values
+            .insert(Volume, NumericValue::Decimal(0.44));
+        channels.items[0]
+            .tokens
+            .insert(Status, "unavailable".into());
+        channels.items.reverse();
+        nodes.items.reverse();
+        assert!(first.apply_repeat_source(&nodes).unwrap().changed());
+        assert_eq!(first.repeats["audio-nodes"].order, ["b", "a"]);
+        assert_eq!(first.repeats["audio-nodes"].items["a"].root, outer_a);
+        assert_eq!(
+            first.repeats["audio-nodes"].items["a"].contextual_repeats["channels-0"].order,
+            ["right", "left"]
+        );
+        assert_eq!(row(&first, "a", "left"), a);
+        assert_eq!(row(&first, "b", "left"), b);
+        assert!(text(&first, a.0).contains("44%"));
+        assert!(text(&second, row(&second, "a", "left").0).contains("25%"));
+        let token = first.repeats["audio-nodes"].items["a"].contextual_repeats["channels-0"].items
+            ["left"]
+            .elements
+            .iter()
+            .find(|element| element.declaration.binding == Some(Status))
+            .unwrap()
+            .node;
+        assert_eq!(
+            first
+                .node_attribute(token, STATE_ATTRIBUTE)
+                .unwrap()
+                .as_deref(),
+            Some("unavailable")
+        );
+        assert!(first.render_pending_for(request, 105, 1).unwrap().is_some());
+
+        for fault in [
+            "duplicate",
+            "empty",
+            "stale",
+            "over-cap",
+            "status",
+            "volume",
+            "overflow",
+        ] {
+            let mut bad = nodes.clone();
+            bad.items[0].text.insert(Name, "MUST NOT COMMIT".into());
+            let channels = bad.items[1].channels.as_mut().unwrap();
+            match fault {
+                "duplicate" => channels.items.push(channels.items[0].clone()),
+                "empty" => channels.items[0].key.clear(),
+                "stale" => channels.source_generation -= 1,
+                "over-cap" => {
+                    channels.items = (0..=crate::MAX_PIPEWIRE_CHANNELS_PER_NODE)
+                        .map(|i| channel(&format!("channel-{i}"), "channel", 0.5))
+                        .collect()
+                }
+                "status" => {
+                    channels.items[0].tokens.insert(Status, "forbidden".into());
+                }
+                "volume" => {
+                    channels.items[0]
+                        .values
+                        .insert(Volume, NumericValue::Decimal(f64::NAN));
+                }
+                "overflow" => {
+                    channels.items[0]
+                        .values
+                        .insert(Volume, NumericValue::Decimal(f64::MAX));
+                }
+                _ => unreachable!(),
+            }
+            let resolve_count = first.measurements().resolve_count;
+            let repeats = [bad];
+            assert!(
+                first
+                    .apply_provider_batch(ProviderUpdateBatch {
+                        text: &[(
+                            StateBindingKey::PipeWireAvailability,
+                            "MUST NOT COMMIT".into()
+                        )],
+                        repeats: &repeats,
+                        ..Default::default()
+                    })
+                    .is_err(),
+                "{fault}"
+            );
+            assert_eq!(first.component_instances().len(), 4, "{fault}");
+            assert_eq!(first.measurements().resolve_count, resolve_count, "{fault}");
+            assert!(
+                text(&first, first.repeats["audio-nodes"].items["b"].root).contains("Audio B"),
+                "{fault}"
+            );
+            assert_ne!(
+                first.element_text("pipewire-availability").unwrap(),
+                "MUST NOT COMMIT",
+                "{fault}"
+            );
+        }
+
+        // A layout replacement retires only that parent's child incarnation.
+        nodes.items[1].channels.as_mut().unwrap().source_generation += 1;
+        first.apply_repeat_source(&nodes).unwrap();
+        let replacement = row(&first, "a", "left");
+        assert_ne!(replacement, a);
+        assert_eq!(row(&first, "b", "left"), b);
+        assert!(first.identities.resolve(&first.document, a.0).is_err());
+        assert!(
+            !first
+                .component_instances()
+                .iter()
+                .any(|record| record.id() == &a.1)
+        );
+
+        // Removing the outer row retires all of its live components and consumers.
+        let removed = nodes.items.remove(1);
+        first.apply_repeat_source(&nodes).unwrap();
+        assert!(
+            first
+                .identities
+                .resolve(&first.document, replacement.0)
+                .is_err()
+        );
+        assert_eq!(first.component_instances().len(), 2);
+        assert_eq!(first.component_input_consumers().len(), 6);
+        assert!(first.component_descendants().iter().all(|node| {
+            first
+                .component_instances()
+                .iter()
+                .any(|row| row.id() == node.instance_id())
+        }));
+        nodes.items.push(removed);
+        first.apply_repeat_source(&nodes).unwrap();
+        assert_ne!(row(&first, "a", "left"), replacement);
+        nodes.source_generation += 1;
+        nodes.items[0].channels.as_mut().unwrap().source_generation = 1;
+        first.apply_repeat_source(&nodes).unwrap();
+        assert_ne!(row(&first, "b", "left"), b);
+        assert_eq!(first.component_instances().len(), 4);
+        assert_eq!(first.component_input_consumers().len(), 12);
+        assert_eq!(first.parse_count, parse_count);
+        assert_eq!(first.measurements().registry_scan_count, scans);
+    }
+
+    #[test]
     fn typed_device_rows_reconcile_components_by_key_without_reparse() {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples/upower-device-rows/shell.json");
@@ -7235,7 +7757,7 @@ mod tests {
         };
         assert!(
             first
-                .repeat_projection_plan(&full, first.total_repeated_nodes())
+                .repeat_projection_plan(&full, &mut first.repeat_projection_budget())
                 .is_ok()
         );
         full.items.push(device_item("one-over", "Over limit", 50.0));

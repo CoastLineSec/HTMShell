@@ -23,7 +23,7 @@
 | Item | Requirement |
 | --- | --- |
 | Allowed tag | `template` |
-| `id` | Required and document-unique |
+| `id` | Required and document-unique on a top-level repeat; forbidden on a contextual repeat |
 | `data-htm-source` | A documented top-level or contextual source |
 | Template content | Exactly one root element |
 | Registered descendants | Source-specific read-only bindings; `pipewire.nodes` and `item.channels` also permit narrow audio controls |
@@ -66,10 +66,9 @@ The component must expand to one component-owned tree with an HTML element
 root. It may use static literal inputs and its own scoped stylesheet. A wrapper
 around the invocation, routed children, component slots, nested component uses,
 declared resources, and resource, scalar state, or action reference inputs are
-outside this row profile. Item assignments are unavailable in ordinary uses,
-other repeat sources, and contextual repeats. An invalid field, projection type,
-or row shape rejects the package candidate. Ordinary repeat markup remains
-supported as before.
+outside this row profile. These three UPower assignments are available only in
+`upower.devices`. An invalid field, projection type, or row shape rejects the
+package candidate. Ordinary repeat markup remains supported as before.
 
 An empty collection produces no rows. Field changes and reordering preserve
 each surviving row's identity. Removing an item retires its row. Re-adding the
@@ -127,7 +126,8 @@ node is implicit only for `pipewire.audio.set_channel_volume`; no parent
 traversal syntax exists.
 
 Channel clones allow ordinary HTML, `state-text`, `state-token`, `state-value`,
-and channel `range-control`. Graph contextual clones allow only ordinary HTML,
+and channel `range-control`. They also support the read-only component row
+profile below. Graph contextual clones allow only ordinary HTML,
 `state-text`, `state-token`, and `state-value`. Action buttons, clocks, normal
 `id`, another repeat, and explicit control targets are rejected.
 
@@ -163,6 +163,62 @@ contain 8 `item.link_groups` declarations. A link or group item permits 64
 graph bindings, including at most 64 relation bindings. Process projection is
 bounded at `16384` links and `4096` link groups. Existing clone limits still
 apply.
+
+## Component channel rows
+
+In a schema version 2 root document, an `item.channels` repeat can use one
+reusable component as its sole row. Keep the `pipewire.nodes` repeat's single
+root an ordinary HTML element. Put the channel repeat inside that element:
+
+```html
+<template id="audio-nodes" data-htm-element="repeat" data-htm-source="pipewire.nodes">
+  <article>
+    <template data-htm-element="repeat" data-htm-source="item.channels">
+      <htm-use component="channel-row"
+               input-label="item:position_name"
+               input-level="item:volume"
+               input-status="item:status"></htm-use>
+    </template>
+  </article>
+</template>
+```
+
+Each passed field needs a matching required `state-reference` input. Inside
+the component, bind the input with `data-htm-bind="input.<name>"`:
+
+| Assignment | Required `valueType` | Component consumer |
+| --- | --- | --- |
+| `item:position_name` | `string` | `state-text` |
+| `item:volume` | `number` | `state-value`, `raw` or `percent` |
+| `item:status` | `token` | `state-token` (`ready` or `unavailable`) |
+
+Volume uses PipeWire's existing ratio: `1.0` displays as `100%` with
+`data-htm-format="percent"`. Missing volume remains unavailable. The passed
+fields belong only to the current channel. Keep outer node bindings outside the
+channel repeat. A component cannot read `item.*` directly, reach the parent
+node, or write volume. Literal string inputs keep treating `item:` text as
+literal text.
+
+The row must expand to one component-owned HTML element tree. Literal inputs
+and scoped styles are supported. Wrapping the invocation, projecting children,
+declaring slots or resources, invoking another component, and passing scalar
+state, resource, or action references are outside this profile. The row grants
+no `range-control` or other write authority. If a node mixes component and
+ordinary contextual repeats, give each an ordinary wrapper. A component
+repeat marker cannot share an immediate parent with a plain contextual marker
+or immediately follow a sibling whose first element child is a plain marker.
+An invalid shape, source, field, or projection rejects the candidate. No other
+contextual repeat source accepts component rows.
+
+A parent with no channels has no channel rows. Value updates and keyed moves
+preserve surviving instances; removing the parent or replacing the channel
+layout retires its rows. Each parent and output has independent instances of
+the shared definition. No provider key is exposed, and the rows use the existing
+channel subscription rather than creating a separate one. Existing repeat,
+component, and per-node channel limits apply.
+
+The [PipeWire channel rows example](../../../examples/pipewire-channel-rows/shell.json)
+contains the complete manifest, component, and scoped stylesheet.
 
 ## See also
 

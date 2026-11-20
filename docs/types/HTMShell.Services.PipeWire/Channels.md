@@ -32,6 +32,11 @@ The contextual clone permits ordinary HTML, `state-text`, `state-token`,
 `state-value`, and a channel [`range-control`](../HTMShell.Elements/range-control.md).
 Normal `id`, action buttons, clocks, and nested repeats are rejected.
 
+In a schema version 2 root document, this contextual repeat can alternatively
+use a [read-only component channel row](../HTMShell.Elements/repeat.md#component-channel-rows).
+Only `item:position_name`, `item:volume`, and `item:status` can be passed to
+the component. That row has no parent-item traversal or channel action.
+
 `item.channels` and node `item.link_groups` may be siblings in one node
 template. Neither contextual collection may contain the other.
 

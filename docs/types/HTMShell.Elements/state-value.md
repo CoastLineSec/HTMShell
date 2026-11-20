@@ -36,7 +36,7 @@ Formats are:
 | `power` | One decimal place plus `W` |
 | `duration` | Compact seconds, minutes, hours, or days |
 
-The binding determines which formats are valid. Component numeric inputs use `raw`, with `percent` also available for [component device rows](repeat.md#component-device-rows) bound to `item:percentage`. PipeWire volume treats `1.0` as 100 percent and preserves amplification above that value. Negative durations, nonfinite numbers, and out-of-domain battery percentages are rejected.
+The binding determines which formats are valid. Component numeric inputs use `raw`, with `percent` also available for [device rows](repeat.md#component-device-rows) bound to `item:percentage` and [channel rows](repeat.md#component-channel-rows) bound to `item:volume`. PipeWire volume treats `1.0` as 100 percent and preserves amplification above that value. Negative durations, nonfinite numbers, and out-of-domain battery percentages are rejected.
 
 ## See also
 

@@ -123,10 +123,11 @@ Each use creates an internal `ComponentInstance` host with one resolved definiti
 The host has no visual box, paint, input region, accessibility node, or public CSS selector. Its ordinary expanded children participate directly in the current root document layout and selected stylesheet ownership mode.
 
 The [component device row](../HTMShell.Elements/repeat.md#component-device-rows)
-profile also allows a single `htm-use` as the root of an `upower.devices`
-repeat. It passes a finite set of item projections through explicit `item:`
-assignments to required state-reference inputs. The component does not
-declare a repeat or gain access to `item.*`.
+and [component channel row](../HTMShell.Elements/repeat.md#component-channel-rows)
+profiles also allow a single `htm-use` as a repeat row. They pass a finite set
+of item projections through explicit `item:` assignments to required
+state-reference inputs. The component cannot declare a repeat or look up
+`item.*` directly.
 
 ## Ownership and identity
 
@@ -164,7 +165,7 @@ Declared PNG, JPEG, and static WebP sources are eagerly decoded once per immutab
 
 Required resource-reference inputs pass a caller-owned raster or simple SVG source without exposing a path or catalog. Surface and component callers assign `resource:name`; components statically forward `input:name`; callee images consume `input:name`. The source retains caller ownership while the consumer usage is callee-owned. Optional values, defaults, runtime mutation, and consumers other than HTML image sources are unavailable. See [resource-reference inputs](ResourceReferenceInput.md).
 
-Required state-reference inputs pass one surface-authorized read-only finite state source without exposing a registry or provider. Surface roots assign `state:name`; components statically forward `input:name`; exact existing consumers use `input.name`. The provider owns the source while the final component instance owns each live binding. Optional values, defaults, mutable setters, dynamic rebinding, contextual state, and action authority are unavailable. See [state-reference inputs](StateReferenceInput.md).
+Required state-reference inputs pass one read-only finite state projection without exposing a registry or provider. Surface roots assign `state:name` and components can statically forward that scalar source with `input:name`. A supported repeat row can instead receive a field through a direct `item:` assignment. Exact existing consumers use `input.name`. The provider owns the source while the final component instance owns each live binding. Optional values, defaults, mutable setters, dynamic rebinding, and action authority are unavailable. See [state-reference inputs](StateReferenceInput.md).
 
 Required action-reference inputs separately pass one surface-authorized
 parameterless action. Surface roots assign `action:name`, components statically
@@ -173,7 +174,7 @@ forward `input:name`, and final `action-button` consumers use `input:name` in
 component instance owns each event binding. A state reference cannot be cast into
 an action. See [action-reference inputs](ActionReferenceInput.md).
 
-`:host`, `::slotted()`, Shadow DOM, package-global library styles, dynamic state rebinding, local state, action exports, parameterized actions, broader repeat integration and contextual item assignment, advanced or subresource-bearing SVG, CSS URL assets, fonts, optional reference inputs, and hot reload are unavailable.
+`:host`, `::slotted()`, Shadow DOM, package-global library styles, dynamic state rebinding, local state, action exports, parameterized actions, item assignments outside the documented row profiles, advanced or subresource-bearing SVG, CSS URL assets, fonts, optional reference inputs, and hot reload are unavailable.
 
 ## Limits and errors
 

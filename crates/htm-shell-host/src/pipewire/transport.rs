@@ -11,7 +11,7 @@ use pipewire::core::{CoreRc, PW_ID_CORE};
 use pipewire::link::{Link, LinkListener};
 use pipewire::main_loop::MainLoopRc;
 use pipewire::metadata::{Metadata, MetadataListener};
-use pipewire::node::{Node, NodeListener};
+use pipewire::node::{Node, NodeChangeMask, NodeListener};
 use pipewire::permissions::PermissionFlags;
 use pipewire::properties::PropertiesBox;
 use pipewire::registry::{GlobalObject, RegistryRc};
@@ -1024,10 +1024,7 @@ fn bind_node_proxy(
             } else {
                 None
             };
-            let properties = info
-                .props()
-                .map(|properties| bounded_dictionary(Some(properties)));
-            match properties.transpose() {
+            match changed_node_properties(info.change_mask(), info.props()) {
                 Ok(properties) => {
                     let skipped = properties
                         .as_ref()
@@ -1304,6 +1301,20 @@ struct BoundedDictionary {
     skipped: usize,
 }
 
+fn changed_node_properties(
+    changes: NodeChangeMask,
+    properties: Option<&DictRef>,
+) -> Result<Option<BoundedDictionary>, String> {
+    // PipeWire can include an empty dictionary on parameter-only updates.
+    // Only the properties bit makes that payload an authoritative update.
+    if !changes.contains(NodeChangeMask::PROPS) {
+        return Ok(None);
+    }
+    properties
+        .map(|properties| bounded_dictionary(Some(properties)))
+        .transpose()
+}
+
 fn bounded_dictionary(dict: Option<&DictRef>) -> Result<BoundedDictionary, String> {
     let mut values = BTreeMap::new();
     let mut skipped = 0usize;
@@ -1448,6 +1459,29 @@ mod tests {
     fn state_mappings_contain_unknown_future_values() {
         assert_eq!(node_state(i32::MAX), PipeWireNodeState::Unknown);
         assert_eq!(link_state(i32::MAX), PipeWireLinkState::Unknown);
+    }
+
+    #[test]
+    fn parameter_only_node_info_ignores_empty_property_payload() {
+        let empty = PropertiesBox::new();
+        assert!(
+            changed_node_properties(NodeChangeMask::PARAMS, Some(empty.as_ref()))
+                .unwrap()
+                .is_none()
+        );
+        let clear = changed_node_properties(NodeChangeMask::PROPS, Some(empty.as_ref()))
+            .unwrap()
+            .unwrap();
+        assert!(clear.values.is_empty());
+
+        let metadata = pipewire::properties::properties! { "media.class" => "Audio/Sink" };
+        let changed = changed_node_properties(
+            NodeChangeMask::PARAMS | NodeChangeMask::PROPS,
+            Some(metadata.as_ref()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(changed.values["media.class"], "Audio/Sink");
     }
 
     #[test]

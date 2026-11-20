@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>PipeWire channel rows</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="overlay-card" class="overlay">
+    <header>
+      <h1>PipeWire channel rows</h1>
+      <button id="overlay-close" type="button" data-htm-element="action-button" data-htm-action="overlay.close">Close</button>
+    </header>
+    <p>PipeWire: <span id="pipewire-availability" data-htm-element="state-text" data-htm-bind="pipewire.availability"></span>. Channel rows appear under nodes with a readable channel layout.</p>
+    <div class="audio-nodes">
+      <template id="audio-nodes" data-htm-element="repeat" data-htm-source="pipewire.nodes">
+        <article class="audio-node">
+          <h2><span data-htm-element="state-text" data-htm-local-id="node-name" data-htm-bind="item.name"></span></h2>
+          <div class="audio-channels">
+            <template data-htm-element="repeat" data-htm-source="item.channels">
+              <htm-use component="channel-row" input-label="item:position_name" input-level="item:volume" input-status="item:status"></htm-use>
+            </template>
+          </div>
+        </article>
+      </template>
+    </div>
+    <footer>
+      <span id="overlay-status" data-htm-element="state-text" data-htm-bind="overlay.status"></span>
+      <span id="activations" data-htm-element="state-text" data-htm-bind="overlay.activation_count"></span>
+      <button id="overlay-action" type="button" data-htm-element="action-button" data-htm-action="overlay.activate">Update counter</button>
+    </footer>
+  </main>
+</body>
+</html>

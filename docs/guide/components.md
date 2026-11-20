@@ -109,9 +109,9 @@ It can use a direct library dependency through the declaring package's alias:
 
 A nested component resolves references in its definition owner's package scope. Bare references select an export in that package. Qualified references use one direct dependency alias from that package. Parent aliases, transitive aliases, package IDs, filesystem paths, `self`, and `root` do not leak into the scope.
 
-`htm-use` requires one `component` attribute. Its only other accepted attributes are declared `input-*` assignments. Literal inputs accept typed literals. Resource-reference inputs accept caller-local `resource:name` or static `input:name` forwarding. Scalar state-reference inputs accept surface-local `state:name` assignment at a root or static `input:name` forwarding inside a component. The device row profile below also supports explicit `item:` assignments. Action-reference inputs accept surface-local `action:name` assignment at a root or static `input:name` forwarding inside a component. It accepts no `id`, `class`, `style`, or unprefixed input. Renderable direct children are accepted only when they route to a declared slot. Unknown references, attributes, inputs, slots, or unroutable content reject the complete candidate. Schema version 1 and manifestless headless roots cannot use `htm-use`.
+`htm-use` requires one `component` attribute. Its only other accepted attributes are declared `input-*` assignments. Literal inputs accept typed literals. Resource-reference inputs accept caller-local `resource:name` or static `input:name` forwarding. Scalar state-reference inputs accept surface-local `state:name` assignment at a root or static `input:name` forwarding inside a component. The repeat row profiles below also support explicit `item:` assignments. Action-reference inputs accept surface-local `action:name` assignment at a root or static `input:name` forwarding inside a component. It accepts no `id`, `class`, `style`, or unprefixed input. Renderable direct children are accepted only when they route to a declared slot. Unknown references, attributes, inputs, slots, or unroutable content reject the complete candidate. Schema version 1 and manifestless headless roots cannot use `htm-use`.
 
-## Repeat a device row
+## Repeat a component row
 
 An `upower.devices` repeat in a schema version 2 root document can use a single
 `htm-use` as its row template. Pass `item:model`, `item:percentage`, and
@@ -122,6 +122,12 @@ An `upower.devices` repeat in a schema version 2 root document can use a single
 See [component device rows](../types/HTMShell.Elements/repeat.md#component-device-rows)
 for the exact profile and [the working example](../../examples/upower-device-rows/shell.json)
 for the manifest, markup, and scoped stylesheet.
+
+A root-owned `pipewire.nodes` repeat can also put a reusable component in
+its inner `item.channels` repeat. Each row can receive the current channel's
+`item:position_name`, `item:volume`, and `item:status`, without access to
+outer node state or volume controls. See [component channel rows](../types/HTMShell.Elements/repeat.md#component-channel-rows)
+and [the PipeWire example](../../examples/pipewire-channel-rows/shell.json).
 
 ## Literal inputs
 
@@ -553,4 +559,4 @@ Component references form a separately validated dependency graph. Direct, indir
 
 See the [package graph example](../../examples/package-graph/shell.json), the [local package guide](packages.md), the [`HTMShell.Component`](../types/HTMShell.Component/README.md) reference, the [component input reference](../types/HTMShell.Component/Input.md), the [resource-reference input reference](../types/HTMShell.Component/ResourceReferenceInput.md), the [state-reference input reference](../types/HTMShell.Component/StateReferenceInput.md), the [slot reference](../types/HTMShell.Component/Slot.md), the [component style reference](../types/HTMShell.Component/Style.md), and the [component resource reference](../types/HTMShell.Component/Resource.md).
 
-Local ID scoping, host styling, slotted-content selectors, package-global library styles, dynamic state rebinding, parameterized or component-local actions, broader repeat integration and contextual item assignment, advanced or subresource-bearing component SVG, CSS URL assets, fonts, optional reference inputs, and hot reload remain unavailable.
+Local ID scoping, host styling, slotted-content selectors, package-global library styles, dynamic state rebinding, parameterized or component-local actions, repeat sources beyond the documented row profiles, advanced or subresource-bearing component SVG, CSS URL assets, fonts, optional reference inputs, and hot reload remain unavailable.

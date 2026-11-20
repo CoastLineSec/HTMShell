@@ -3693,6 +3693,46 @@ fn index_component_input_consumers(
         .collect()
 }
 
+fn compile_repeat_component_consumer(
+    consumer: &ComponentInputConsumerRecord,
+    order: usize,
+    permits: impl FnOnce(ItemBindingKey) -> bool,
+    context: &str,
+) -> Result<Option<RepeatedElementDeclaration>, RuntimeError> {
+    let Some((binding, format)) = consumer.item_state_binding() else {
+        return Ok(None); // A literal input was materialized in the prototype.
+    };
+    if !permits(binding) {
+        return Err(invalid_declaration(
+            context,
+            "component item input does not belong to this repeat source",
+        ));
+    }
+    let kind = match consumer.kind() {
+        ComponentInputConsumerKind::StateText => BuiltInElementKind::StateText,
+        ComponentInputConsumerKind::StateToken => BuiltInElementKind::StateToken,
+        ComponentInputConsumerKind::StateValue => BuiltInElementKind::StateValue,
+        ComponentInputConsumerKind::BooleanEnabled => {
+            return Err(invalid_declaration(
+                context,
+                "repeat item inputs cannot enable actions",
+            ));
+        }
+    };
+    Ok(Some(RepeatedElementDeclaration {
+        local_id: format!("component-input-{order}"),
+        kind,
+        binding: Some(binding),
+        action: None,
+        enabled_binding: None,
+        range: None,
+        disabled: false,
+        property_key: None,
+        value_format: (kind == BuiltInElementKind::StateValue).then_some(format),
+        prototype_order: order,
+    }))
+}
+
 /// Validate compiled row capacity and marker scope independently of whether
 /// the entry has a live surface kind or an item field consumer.
 pub(crate) fn validate_component_repeat_rows(
@@ -3706,6 +3746,8 @@ pub(crate) fn validate_component_repeat_rows(
     let input_consumers = index_component_input_consumers(consumers);
     let mut id_counts = BTreeMap::new();
     let mut repeat_count = 0;
+    let mut node_repeat_count = 0;
+    let mut contextual_count = 0;
     for slot in author_slots(document) {
         let Some(element) = document.get_node(slot).and_then(|node| node.element_data()) else {
             continue;
@@ -3714,10 +3756,18 @@ pub(crate) fn validate_component_repeat_rows(
             *id_counts.entry(id).or_insert(0usize) += 1;
         }
         if element.attr(LocalName::from(ELEMENT_ATTRIBUTE)) == Some("repeat")
-            && repeat_ancestor(document, slot).is_none()
             && peak_monitor_ancestor(document, slot).is_none()
         {
-            repeat_count += 1;
+            let source = element.attr(LocalName::from(SOURCE_ATTRIBUTE));
+            if repeat_ancestor(document, slot).is_none() {
+                repeat_count += 1;
+                node_repeat_count += usize::from(source == Some("pipewire.nodes"));
+            } else if source
+                .and_then(|value| value.parse::<ContextualRepeatSource>().ok())
+                .is_some()
+            {
+                contextual_count += 1;
+            }
         }
     }
     if repeat_count > MAX_REPEAT_DECLARATIONS_PER_DOCUMENT {
@@ -3725,6 +3775,7 @@ pub(crate) fn validate_component_repeat_rows(
             "{context}: too many top-level repeat declarations"
         )));
     }
+    let mut component_markers = BTreeSet::new();
     for prototype in instances
         .iter()
         .filter(|instance| instance.is_item_prototype())
@@ -3739,28 +3790,120 @@ pub(crate) fn validate_component_repeat_rows(
             .get_node(*root)
             .and_then(|node| node.parent)
             .ok_or_else(|| invalid_declaration(context, "component repeat marker is missing"))?;
+        component_markers.insert(marker);
+    }
+
+    let mut outer_markers = BTreeMap::new();
+    for &marker in &component_markers {
+        let node = document
+            .get_node(marker)
+            .ok_or_else(|| invalid_declaration(context, "component repeat marker is missing"))?;
+        if peak_monitor_ancestor(document, marker).is_some() {
+            return Err(invalid_declaration(
+                context,
+                "component rows cannot repeat inside a peak monitor",
+            ));
+        }
+        let source = node
+            .element_data()
+            .and_then(|element| element.attr(LocalName::from(SOURCE_ATTRIBUTE)));
+        match (source, repeat_ancestor(document, marker)) {
+            (Some("upower.devices"), None) => {
+                outer_markers.insert(marker, RepeatSource::UPowerDevices);
+            }
+            (Some("item.channels"), Some(outer)) if repeat_ancestor(document, outer).is_none() => {
+                // Root-owned siblings in this cloned container retain a fixed
+                // selector relation. Plain repeat rows would need to mutate it.
+                let container = node
+                    .parent
+                    .and_then(|parent| document.get_node(parent))
+                    .ok_or_else(|| {
+                        invalid_declaration(context, "contextual component row has no container")
+                    })?;
+                let plain_repeat = |slot: &usize| {
+                    !component_markers.contains(slot)
+                        && document
+                            .get_node(*slot)
+                            .and_then(|node| node.element_data())
+                            .is_some_and(|element| {
+                                element.attr(LocalName::from(ELEMENT_ATTRIBUTE)) == Some("repeat")
+                            })
+                };
+                let is_element = |slot: &&usize| {
+                    document
+                        .get_node(**slot)
+                        .is_some_and(|node| node.is_element())
+                };
+                let preceding = container
+                    .children
+                    .iter()
+                    .take_while(|slot| **slot != marker)
+                    .filter(is_element)
+                    .last();
+                let preceding_first_child = preceding
+                    .and_then(|slot| document.get_node(*slot))
+                    .and_then(|preceding| preceding.children.iter().find(is_element));
+                if container.children.iter().any(plain_repeat)
+                    || preceding_first_child.is_some_and(plain_repeat)
+                {
+                    return Err(invalid_declaration(
+                        context,
+                        "component and plain contextual repeats require separate parent elements",
+                    ));
+                }
+                outer_markers.insert(outer, RepeatSource::PipeWireNodes);
+            }
+            _ => {
+                return Err(invalid_declaration(
+                    context,
+                    "component row has an unsupported repeat scope",
+                ));
+            }
+        }
+    }
+
+    if outer_markers
+        .values()
+        .any(|source| *source == RepeatSource::PipeWireNodes)
+    {
+        if node_repeat_count > MAX_PIPEWIRE_REPEAT_DECLARATIONS_PER_DOCUMENT {
+            return Err(RuntimeError::LimitExceeded(format!(
+                "{context}: too many PipeWire node repeat declarations"
+            )));
+        }
+        if contextual_count > MAX_CONTEXTUAL_REPEATS_PER_DOCUMENT {
+            return Err(RuntimeError::LimitExceeded(format!(
+                "{context}: too many contextual repeat declarations"
+            )));
+        }
+    }
+    for (marker, expected_source) in outer_markers {
         let element = document
             .get_node(marker)
             .and_then(|node| node.element_data())
             .ok_or_else(|| {
                 invalid_declaration(context, "component repeat marker is not an element")
             })?;
+        for attribute in element.attrs() {
+            let name = attribute.name.local.as_ref();
+            if name.starts_with("data-htm-")
+                && !allowed_behavior_attributes(BuiltInElementKind::Repeat).contains(&name)
+            {
+                return Err(invalid_declaration(
+                    context,
+                    format!("unsupported repeat behavior attribute `{name}`"),
+                ));
+            }
+        }
         let id = element
             .attr(local_name!("id"))
             .filter(|id| !id.is_empty() && id_counts.get(id) == Some(&1))
             .ok_or_else(|| {
                 invalid_declaration(context, "component repeat requires a unique, nonempty id")
             })?;
-        if repeat_ancestor(document, marker).is_some()
-            || peak_monitor_ancestor(document, marker).is_some()
-        {
-            return Err(invalid_declaration(
-                context,
-                "component repeat cannot be contextual",
-            ));
-        }
         let source = element
             .attr(LocalName::from(SOURCE_ATTRIBUTE))
+            .filter(|source| *source == expected_source.as_str())
             .ok_or_else(|| invalid_declaration(context, "component repeat source is missing"))?;
         let declaration = analyze_repeat(
             document,
@@ -3774,7 +3917,19 @@ pub(crate) fn validate_component_repeat_rows(
             context,
             &input_consumers,
         )?;
-        if declaration.prototype_nodes > crate::MAX_CLONED_NODES_PER_REPEAT {
+        // Each channel is cloned once for every channel marker in its node.
+        // A row must be viable even for the first node with one channel.
+        let minimum_nodes = declaration
+            .contextual_repeats
+            .iter()
+            .filter(|nested| nested.source == ContextualRepeatSource::Channels)
+            .try_fold(declaration.prototype_nodes, |nodes, nested| {
+                nodes.checked_add(nested.prototype_nodes)
+            })
+            .ok_or_else(|| {
+                RuntimeError::LimitExceeded("component repeat node count overflow".into())
+            })?;
+        if minimum_nodes > crate::MAX_CLONED_NODES_PER_REPEAT {
             return Err(RuntimeError::LimitExceeded(format!(
                 "{context}: component repeat prototype exceeds the per-repeat clone node limit of {}",
                 crate::MAX_CLONED_NODES_PER_REPEAT
@@ -3847,36 +4002,13 @@ fn analyze_repeat(
         let order = prototype_order;
         prototype_order = prototype_order.saturating_add(1);
         if let Some(consumer) = input_consumers.get(&slot) {
-            if let Some((binding, format)) = consumer.item_state_binding() {
-                let kind = match consumer.kind() {
-                    ComponentInputConsumerKind::StateText => BuiltInElementKind::StateText,
-                    ComponentInputConsumerKind::StateToken => BuiltInElementKind::StateToken,
-                    ComponentInputConsumerKind::StateValue => BuiltInElementKind::StateValue,
-                    ComponentInputConsumerKind::BooleanEnabled => {
-                        return Err(invalid_declaration(
-                            context,
-                            "repeat item inputs cannot enable actions",
-                        ));
-                    }
-                };
-                if source != RepeatSource::UPowerDevices || !binding.supports_source(source) {
-                    return Err(invalid_declaration(
-                        context,
-                        "component item input does not belong to this repeat source",
-                    ));
-                }
-                descendants.push(RepeatedElementDeclaration {
-                    local_id: format!("component-input-{order}"),
-                    kind,
-                    binding: Some(binding),
-                    action: None,
-                    enabled_binding: None,
-                    range: None,
-                    disabled: false,
-                    property_key: None,
-                    value_format: (kind == BuiltInElementKind::StateValue).then_some(format),
-                    prototype_order: order,
-                });
+            if let Some(declaration) = compile_repeat_component_consumer(
+                consumer,
+                order,
+                |binding| source == RepeatSource::UPowerDevices && binding.supports_source(source),
+                context,
+            )? {
+                descendants.push(declaration);
                 if descendants.len() > MAX_REGISTERED_DESCENDANTS_PER_TEMPLATE {
                     return Err(RuntimeError::LimitExceeded(format!(
                         "{context}: repeat template has more than {MAX_REGISTERED_DESCENDANTS_PER_TEMPLATE} registered descendants"
@@ -4082,6 +4214,7 @@ fn analyze_repeat(
                             contextual_source,
                             contextual_repeats.len(),
                             context,
+                            input_consumers,
                         )?;
                         let nested_nodes = subtree_node_count(document, slot)?;
                         prototype_order = prototype_order
@@ -4509,6 +4642,7 @@ fn analyze_contextual_repeat(
     source: ContextualRepeatSource,
     ordinal: usize,
     context: &str,
+    input_consumers: &ComponentInputConsumerSlots<'_>,
 ) -> Result<ContextualRepeatDeclaration, RuntimeError> {
     let template = document
         .get_node(template_slot)
@@ -4573,7 +4707,24 @@ fn analyze_contextual_repeat(
             .ok_or_else(|| invalid_declaration(context, "contextual subtree disappeared"))?;
         let order = prototype_order;
         prototype_order = prototype_order.saturating_add(1);
-        if let Some(element) = node.element_data() {
+        if let Some(consumer) = input_consumers.get(&slot) {
+            if let Some(declaration) = compile_repeat_component_consumer(
+                consumer,
+                order,
+                |binding| {
+                    source == ContextualRepeatSource::Channels
+                        && binding.supports_contextual(source)
+                },
+                context,
+            )? {
+                descendants.push(declaration);
+                if descendants.len() > MAX_PIPEWIRE_CHANNEL_BINDINGS_PER_ITEM {
+                    return Err(RuntimeError::LimitExceeded(format!(
+                        "{context}: channel template exceeds {MAX_PIPEWIRE_CHANNEL_BINDINGS_PER_ITEM} registered bindings"
+                    )));
+                }
+            }
+        } else if let Some(element) = node.element_data() {
             if element.has_attr(local_name!("id")) {
                 return Err(invalid_declaration(
                     context,

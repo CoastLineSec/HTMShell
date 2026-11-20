@@ -1,0 +1,38 @@
+{
+  "version": 2,
+  "package": {
+    "id": "dev.coastlinesec.htmshell.pipewire-channel-rows",
+    "kind": "shell",
+    "version": "1.0.0"
+  },
+  "components": [
+    {
+      "name": "channel-row",
+      "source": "channel-row.html",
+      "styles": ["channel-row.css"],
+      "inputs": [
+        { "name": "label", "type": "state-reference", "valueType": "string", "required": true },
+        { "name": "level", "type": "state-reference", "valueType": "number", "required": true },
+        { "name": "status", "type": "state-reference", "valueType": "token", "required": true }
+      ]
+    }
+  ],
+  "surfaces": [
+    {
+      "id": "panel",
+      "kind": "panel",
+      "document": "panel.html",
+      "outputs": "all",
+      "edge": "top",
+      "thickness": 48,
+      "reserveSpace": true
+    },
+    {
+      "id": "overlay",
+      "kind": "overlay",
+      "document": "index.html",
+      "outputs": "all",
+      "initiallyOpen": false
+    }
+  ]
+}

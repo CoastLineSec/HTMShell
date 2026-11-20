@@ -108,7 +108,7 @@ Pass values with `input-<name>`:
 </htm-use>
 ```
 
-`component` remains required. Every other attribute must be an `input-*` attribute matching one declared input. A resource-reference target accepts direct caller-owned `resource:name` assignment or static `input:name` forwarding. A scalar state-reference target accepts a surface-local `state:name` assignment at the root or static `input:name` forwarding in a component. A [component device row](../HTMShell.Elements/repeat.md#component-device-rows) may instead receive supported `item:` fields. An action-reference target accepts a surface-local `action:name` assignment at the root or static `input:name` forwarding in a component. Unprefixed inputs, undeclared inputs, duplicate attributes, presence-only booleans, `id`, `class`, `style`, `slot`, and arbitrary host attributes are invalid. One use supplies at most 64 input attributes and 16 KiB of literal attribute bytes.
+`component` remains required. Every other attribute must be an `input-*` attribute matching one declared input. A resource-reference target accepts direct caller-owned `resource:name` assignment or static `input:name` forwarding. A scalar state-reference target accepts a surface-local `state:name` assignment at the root or static `input:name` forwarding in a component. A [component device row](../HTMShell.Elements/repeat.md#component-device-rows) or [component channel row](../HTMShell.Elements/repeat.md#component-channel-rows) may instead receive supported `item:` fields. An action-reference target accepts a surface-local `action:name` assignment at the root or static `input:name` forwarding in a component. Unprefixed inputs, undeclared inputs, duplicate attributes, presence-only booleans, `id`, `class`, `style`, `slot`, and arbitrary host attributes are invalid. One use supplies at most 64 input attributes and 16 KiB of literal attribute bytes.
 
 Renderable invocation children are accepted only when they route to a declared default or named slot. Inputs and projection remain separate contracts. See [slots](Slot.md).
 
@@ -177,7 +177,7 @@ Action-reference values have one separate event consumer:
 
 It has no component-local `id` or `data-htm-target`. Primary pointer activation invokes one already-resolved action through the existing finite dispatcher. A component cannot name a root action or surface alias directly. See [action-reference inputs](ActionReferenceInput.md).
 
-Text nodes, ordinary attributes, and CSS are not scanned for placeholders. String substitution, interpolation, expressions, implicit input forwarding, component-local IDs, broader repeat integration, contextual item assignment, and hot reload are not supported. Component stylesheets are static and do not interpolate input values.
+Text nodes, ordinary attributes, and CSS are not scanned for placeholders. String substitution, interpolation, expressions, implicit input forwarding, component-local IDs, item assignments outside the documented row profiles, and hot reload are not supported. Component stylesheets are static and do not interpolate input values.
 
 ## Limits
 

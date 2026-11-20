@@ -1,0 +1,6 @@
+.channel-row { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; margin: 4px 0; padding: 8px 10px; border-radius: 7px; background: #25324a; }
+.channel-status { width: 10px; height: 10px; border-radius: 50%; background: #9ba9bd; }
+.channel-status[data-htm-state="ready"] { background: #88e0b0; }
+.channel-status[data-htm-state="unavailable"] { background: #ffbc73; }
+.channel-name { overflow-wrap: anywhere; }
+.channel-level { font-weight: 650; }

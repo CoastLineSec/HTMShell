@@ -372,7 +372,114 @@ impl RepeatSelectorScopes {
                 "a repeat row selector scope requires a detached element root".into(),
             ));
         }
+        Self::scope_row(document, root, scope)
+    }
 
+    /// A deep-cloned outer repeat drops selector metadata, including the
+    /// ownership of the inert component prototype under its nested marker.
+    pub(crate) fn attach_inert_row(
+        &self,
+        document: &mut HtmlDocument,
+        root: usize,
+        definition: &ComponentDefinitionId,
+    ) -> Result<(), RuntimeError> {
+        let Some(definitions) = &self.definitions else {
+            return Ok(());
+        };
+        let scope = definitions
+            .get(&StylesheetOwnerId::ComponentDefinition(definition.clone()))
+            .ok_or_else(|| {
+                RuntimeError::InvalidPackage(format!(
+                    "repeat row definition `{}` has no selector scope",
+                    definition.deterministic_string()
+                ))
+            })?;
+        if !document.get_node(root).is_some_and(|node| {
+            node.is_element()
+                && node
+                    .parent
+                    .and_then(|parent| document.get_node(parent))
+                    .and_then(|parent| parent.element_data())
+                    .is_some_and(|element| element.name.local.as_ref() == "template")
+        }) {
+            return Err(RuntimeError::InvalidPackage(
+                "an inert row selector scope requires a component root under a template".into(),
+            ));
+        }
+        Self::scope_row(document, root, scope)
+    }
+
+    /// The inserted rows are outside the root selector tree. The raw DOM
+    /// sibling fallback stops at the first differently scoped element, so
+    /// preserve the affected root sibling edges while the outer clone is
+    /// detached. Markers that insert ordinary root-owned rows cannot share
+    /// these parents.
+    pub(crate) fn preserve_contextual_marker_neighbors(
+        &self,
+        document: &mut HtmlDocument,
+        markers: &BTreeSet<usize>,
+    ) -> Result<(), RuntimeError> {
+        if self.definitions.is_none() {
+            return Ok(());
+        }
+        let mut parents = BTreeSet::new();
+        for &marker in markers {
+            let parent = document
+                .get_node(marker)
+                .and_then(|node| node.parent)
+                .ok_or_else(|| {
+                    RuntimeError::InvalidPackage("a contextual marker has no element parent".into())
+                })?;
+            parents.insert(parent);
+        }
+        let element_children = |document: &HtmlDocument, slot| {
+            document
+                .get_node(slot)
+                .into_iter()
+                .flat_map(|node| node.children.iter().copied())
+                .filter(|&child| {
+                    document
+                        .get_node(child)
+                        .is_some_and(|node| node.is_element())
+                })
+                .collect::<Vec<_>>()
+        };
+        for parent in parents {
+            let siblings = element_children(document, parent);
+            for (index, &slot) in siblings.iter().enumerate() {
+                let marker = markers.contains(&slot);
+                let next = siblings.get(index + 1).copied();
+                if marker || next.is_some_and(|next| markers.contains(&next)) {
+                    // A marker's only element child is the inert, scoped row.
+                    let first_child = if marker {
+                        None
+                    } else {
+                        element_children(document, slot).first().copied()
+                    };
+                    document
+                        .set_node_selector_relations(
+                            slot,
+                            SelectorRelations {
+                                parent: Some(parent),
+                                previous_sibling: index
+                                    .checked_sub(1)
+                                    .map(|before| siblings[before]),
+                                next_sibling: next,
+                                first_child,
+                            },
+                        )
+                        .map_err(selector_scope_error)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn scope_row(
+        document: &mut HtmlDocument,
+        root: usize,
+        scope: &SelectorScope,
+    ) -> Result<(), RuntimeError> {
         let mut pending = vec![(
             root,
             SelectorRelations {
@@ -1556,6 +1663,116 @@ mod tests {
         check(document, &[first]);
         let replacement = insert(document);
         check(document, &[first, replacement]);
+    }
+
+    #[test]
+    fn contextual_row_scopes_preserve_parent_clone_selector_neighbors() {
+        let fixture = repeated_scope_fixture(1);
+        fixture.write(
+            "index.html",
+            r#"<!doctype html><html><body>
+              <template data-case="outer-marker"><article data-case="outer-prototype">
+                <span class="before"></span>
+                <template></template>
+                <span class="after"></span>
+              </article></template>
+              <htm-use component="scope-item"></htm-use>
+            </body></html>"#,
+        );
+        fixture.write(
+            "components/item.html",
+            r#"<!doctype html><template data-htm-component="scope-item">
+              <div class="row" data-case="component-prototype"><span class="inside"></span></div>
+            </template>"#,
+        );
+        let mut instantiated = instantiate(&fixture, 188);
+        let definition = definition(&instantiated.instances, "scope-item");
+        let styles = OwnedAuthorStyles::new(vec![
+            association(
+                StylesheetOwnerId::RootDocument,
+                0,
+                source(
+                    "context-root",
+                    ".before,.after,.inside { display:block; width:20px; height:20px; }\n\
+                     .before { background:rgb(64,64,32); }\n\
+                     .before:last-child { background:red; }\n\
+                     .before + template + .after { background:rgb(64,128,192); }\n\
+                     .inside { background:rgb(255,0,0) !important; }",
+                ),
+            ),
+            association(
+                StylesheetOwnerId::ComponentDefinition(definition.clone()),
+                0,
+                source(
+                    "context-component",
+                    ".row > .inside { display:block; width:20px; height:20px; background:rgb(0,0,255); }",
+                ),
+            ),
+        ])
+        .unwrap();
+        let document = &mut instantiated.document;
+        let (_, scopes) = activate_style_ownership_with_repeat_scopes(
+            document,
+            &instantiated.style_ownership,
+            &StyleActivationMode::OwnershipAware(styles),
+        )
+        .unwrap();
+        let original = case_slot(document, "outer-prototype");
+        let outer_marker = case_slot(document, "outer-marker");
+        let row = case_slot(document, "component-prototype");
+        let parent = document.mutate().deep_clone_node(original);
+        let children = |document: &HtmlDocument, slot| {
+            document
+                .get_node(slot)
+                .unwrap()
+                .children
+                .iter()
+                .copied()
+                .filter(|&child| document.get_node(child).unwrap().is_element())
+                .collect::<Vec<_>>()
+        };
+        let [before, marker, after] = children(document, parent).as_slice().try_into().unwrap();
+        let inert = document.mutate().deep_clone_node(row);
+        document.mutate().append_children(marker, &[inert]);
+        scopes
+            .attach_inert_row(document, inert, &definition)
+            .unwrap();
+        scopes
+            .preserve_contextual_marker_neighbors(document, &BTreeSet::from([marker]))
+            .unwrap();
+        document
+            .mutate()
+            .insert_nodes_before(outer_marker, &[parent]);
+        let insert = |document: &mut HtmlDocument| {
+            let clone = document.mutate().deep_clone_node(inert);
+            scopes.attach_row(document, clone, &definition).unwrap();
+            document.mutate().insert_nodes_before(marker, &[clone]);
+            clone
+        };
+        let check = |document: &mut HtmlDocument, visible_rows: &[usize]| {
+            document.resolve(0.0);
+            let pixels = render(document);
+            assert_eq!(pixel(document, &pixels, before), [64, 64, 32, 255]);
+            assert_eq!(pixel(document, &pixels, after), [64, 128, 192, 255]);
+            for &row in visible_rows {
+                assert_eq!(
+                    pixel(document, &pixels, children(document, row)[0]),
+                    [0, 0, 255, 255]
+                );
+            }
+        };
+        check(document, &[]);
+        let left = insert(document);
+        let right = insert(document);
+        check(document, &[left, right]);
+        assert!(center(document, left).1 < center(document, right).1);
+        document.mutate().insert_nodes_before(marker, &[left]);
+        check(document, &[left, right]);
+        assert!(center(document, right).1 < center(document, left).1);
+        document.mutate().remove_and_drop_node(left);
+        check(document, &[right]);
+        document.mutate().remove_and_drop_node(right);
+        check(document, &[]);
     }
 
     #[test]

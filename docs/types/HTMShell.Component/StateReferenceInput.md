@@ -2,7 +2,7 @@
 
 **Kind:** Required live read-only component value | **Status:** Experimental
 
-A state-reference input lets a surface pass one finite state projection into a reusable component. The source is an authorized scalar or an explicitly assigned field in a [component device row](../HTMShell.Elements/repeat.md#component-device-rows). The candidate fixes the source route before publication. Its value can then change without rebinding the input.
+A state-reference input lets a surface pass one finite state projection into a reusable component. The source is an authorized scalar or an explicitly assigned field in a [component device row](../HTMShell.Elements/repeat.md#component-device-rows) or [component channel row](../HTMShell.Elements/repeat.md#component-channel-rows). The candidate fixes the source route before publication. Its value can then change without rebinding the input.
 
 The component receives no state registry, service registry, provider object, mutable setter, query interface, or authority to discover another source.
 
@@ -74,6 +74,11 @@ A component cannot directly resolve `state:`. It may forward a received value:
 
 Both declarations must be state-reference inputs with exactly the same `valueType`. Each hop creates distinct bounded provenance, retains the original authorization and source, performs no registry lookup, and adds no provider demand by itself. Forwarding depth is bounded by the component nesting limit of 32.
 
+The documented repeat row profiles use direct `item:` assignments instead of
+surface aliases. Each field belongs to the row's current item. These profiles
+do not support forwarding, traversal to the parent item, or access to the
+collection from inside the component.
+
 ## Consumers
 
 The existing finite state consumers accept `input.<name>` only in these combinations:
@@ -85,11 +90,11 @@ The existing finite state consumers accept `input.<name>` only in these combinat
 | `<data data-htm-element="state-value" data-htm-bind="input.name">` | `number` |
 | `<button data-htm-enabled-bind="input.name">` | `boolean` |
 
-The numeric consumer uses the existing raw numeric format. A device row consuming `item:percentage` may also use `data-htm-format="percent"`. The Boolean consumer applies the existing enabled/disabled projection to an ordinary component-owned button and does not add action authority. `clock-text` keeps its authored format and time-zone contract and does not consume a state-reference input.
+The numeric consumer uses the existing raw numeric format. A device row consuming `item:percentage` or a channel row consuming `item:volume` may also use `data-htm-format="percent"`, with the source's existing percentage or ratio semantics. The Boolean consumer applies the existing enabled/disabled projection to an ordinary component-owned button and does not add action authority. `clock-text` keeps its authored format and time-zone contract and does not consume a state-reference input.
 
 The binding is valid only in component-owned or fallback markup. Projected caller nodes retain caller scope. Siblings cannot inspect one another's inputs, and nested components require explicit forwarding. One state input may feed several compatible consumers.
 
-The `input.<name>` form is not a general expression, string interpolation, ordinary attribute binding, CSS value, repeat context, range value, channel or link context, or peak-monitor binding.
+The `input.<name>` form is not a general expression, string interpolation, ordinary attribute binding, CSS value, range value, or peak-monitor binding. It reads the passed projection, without granting access to a repeat's context.
 
 ## Eligible scalar sources
 
@@ -241,6 +246,6 @@ Declarations, surface aliases, direct assignments, forwarding compatibility, con
 
 Counters use checked arithmetic. Exact supported boundaries pass and one over rejects without truncation.
 
-State-reference inputs are read-only. [Action-reference inputs](ActionReferenceInput.md) are a separate capability: observing a Boolean enabled value does not grant invocation authority. Mutable setters, component-local state, optional or default references, generic expressions, conditionals, item input forwarding, contextual item assignment, dynamic source selection, runtime rebinding, resource-valued state, and runtime image state are not supported.
+State-reference inputs are read-only. [Action-reference inputs](ActionReferenceInput.md) are a separate capability: observing a Boolean enabled value does not grant invocation authority. Mutable setters, component-local state, optional or default references, generic expressions, conditionals, item input forwarding, item assignments outside the documented row profiles, dynamic source selection, runtime rebinding, resource-valued state, and runtime image state are not supported.
 
 See [component inputs](Input.md), [components](README.md), [local packages](../../guide/packages.md), [live state](../../guide/state-and-actions.md), and [`ShellManifest`](../HTMShell/ShellManifest.md).
