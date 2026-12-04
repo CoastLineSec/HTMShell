@@ -32,9 +32,11 @@ The host admits the panel and overlay as a pair for each output. If document
 preparation or initial role creation fails, or the pair would exceed a provider
 limit, neither instance is kept and existing outputs continue running. An
 eligible output can be tried again on a later output event, such as disconnecting
-and reconnecting it.
-This does not recover a lost Wayland connection or retry a failed output on a
-timer.
+and reconnecting it. If the host rejects a layer-shell configure or a preferred
+fractional scale, it also retires both instances on that output and leaves
+other outputs running. HTMShell needs concrete dimensions and does not use
+the layer-shell hint that asks the client to choose a dimension. Recovery
+does not reconnect after losing the Wayland connection or retry on a timer.
 
 Manifest dimensions are logical pixels. When fractional-scale and viewporter are available, the compositor supplies a preferred scale and HTMShell renders a scaled physical buffer. Layout, input coordinates, and input regions remain logical. Scale 1 is the fallback when the complete protocol pair is unavailable.
 

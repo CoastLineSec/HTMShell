@@ -2209,6 +2209,22 @@ impl State {
         self.last_output_teardown_us = elapsed_us(started);
     }
 
+    fn reject_surface_configuration(&mut self, index: usize, reason: String) {
+        if matches!(self.options, SessionOptions::Manifest(_)) {
+            let surface = &self.surfaces[index];
+            let key = surface.output_key;
+            eprintln!(
+                "htmshell-live: output {} (generation {}) retired after surface {} rejected configuration: {reason}",
+                key.global_name, key.generation, surface.owner
+            );
+            // Like a compositor-closed role, a rejected role must not leave
+            // an incomplete output pair or a live document behind.
+            self.destroy_output_instance(key);
+        } else {
+            self.fail(reason);
+        }
+    }
+
     fn runtime_provider_demand(&self) -> RuntimeProviderDemand {
         RuntimeProviderDemand::from_documents(
             self.surfaces
@@ -5857,19 +5873,28 @@ impl Dispatch<ZwlrLayerSurfaceV1, LayerData> for State {
                 height,
             } => {
                 if width == 0 || height == 0 {
-                    state.fail("layer-shell configure returned a zero dimension".into());
+                    state.reject_surface_configuration(
+                        index,
+                        "client-chosen layer-shell dimensions are not supported".into(),
+                    );
                     return;
                 }
                 let surface = &mut state.surfaces[index];
                 if let Err(error) = surface.lifecycle.configure(serial, width, height) {
-                    state.fail(format!("layer-shell configure rejected: {error}"));
+                    state.reject_surface_configuration(
+                        index,
+                        format!("layer-shell configure rejected: {error}"),
+                    );
+                    return;
+                }
+                if let Err(error) = surface.lifecycle.acknowledge(serial) {
+                    state.reject_surface_configuration(
+                        index,
+                        format!("layer-shell acknowledgement rejected: {error}"),
+                    );
                     return;
                 }
                 layer_surface.ack_configure(serial);
-                if let Err(error) = surface.lifecycle.acknowledge(serial) {
-                    state.fail(format!("layer-shell acknowledgement rejected: {error}"));
-                    return;
-                }
                 surface.configures.receive(width, height);
                 surface.scale_state.set_logical_size(width, height);
                 surface.map_state.configured(surface.desired_mapped);
@@ -5953,19 +5978,8 @@ impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, ScaleData> for State 
                 }
             }
             Ok(false) => {}
-            Err(error) => {
-                if matches!(state.options, SessionOptions::Manifest(_)) {
-                    let surface = &mut state.surfaces[index];
-                    surface.presentation_failed = true;
-                    surface.scheduler.stop_scheduling();
-                    eprintln!(
-                        "htmshell-live: surface instance {} rejected preferred scale: {error}",
-                        data.owner
-                    );
-                } else {
-                    state.fail(format!("preferred scale rejected: {error}"));
-                }
-            }
+            Err(error) => state
+                .reject_surface_configuration(index, format!("preferred scale rejected: {error}")),
         }
     }
 }
@@ -6147,6 +6161,263 @@ mod tests {
         surface.lifecycle.initial_bufferless_commit().unwrap();
         surface.role_generation = 1;
         Ok(true)
+    }
+
+    // The private socket gives the client real proxy identities. Tests feed
+    // typed events into Dispatch without connecting to a compositor.
+    struct LayerEventFixture {
+        connection: Connection,
+        queue: wayland_client::EventQueue<State>,
+        registry: wl_registry::WlRegistry,
+        _peer: std::os::unix::net::UnixStream,
+    }
+
+    impl LayerEventFixture {
+        fn new(state: &mut State) -> Self {
+            let (client, peer) = std::os::unix::net::UnixStream::pair().unwrap();
+            let connection = Connection::from_socket(client).unwrap();
+            let queue = connection.new_event_queue();
+            let qh = queue.handle();
+            let registry = connection.display().get_registry(&qh, ());
+            state.compositor = Some(registry.bind(1, 6, &qh, ()));
+            state.layer_shell = Some(registry.bind(2, 5, &qh, ()));
+            state.viewporter = Some(registry.bind(3, 1, &qh, ()));
+            state.fractional_scale_manager = Some(registry.bind(4, 1, &qh, ()));
+            state.queue_handle = Some(qh);
+            state.initial_discovery_complete = true;
+            Self {
+                connection,
+                queue,
+                registry,
+                _peer: peer,
+            }
+        }
+
+        fn registry_event(&self, state: &mut State, event: wl_registry::Event) {
+            <State as Dispatch<wl_registry::WlRegistry, ()>>::event(
+                state,
+                &self.registry,
+                event,
+                &(),
+                &self.connection,
+                &self.queue.handle(),
+            );
+        }
+
+        fn advertise(&self, state: &mut State, name: u32) -> OutputKey {
+            self.registry_event(
+                state,
+                wl_registry::Event::Global {
+                    name,
+                    interface: "wl_output".into(),
+                    version: 4,
+                },
+            );
+            let key = state.output_catalog.key_for_global(name).unwrap();
+            let output = state.output_proxy(key).unwrap();
+            <State as Dispatch<wl_output::WlOutput, OutputData>>::event(
+                state,
+                &output,
+                wl_output::Event::Done,
+                &OutputData { key },
+                &self.connection,
+                &self.queue.handle(),
+            );
+            key
+        }
+
+        fn configure(
+            &self,
+            state: &mut State,
+            role: &ZwlrLayerSurfaceV1,
+            serial: u32,
+            width: u32,
+            height: u32,
+        ) {
+            <State as Dispatch<ZwlrLayerSurfaceV1, LayerData>>::event(
+                state,
+                role,
+                zwlr_layer_surface_v1::Event::Configure {
+                    serial,
+                    width,
+                    height,
+                },
+                role.data::<LayerData>().unwrap(),
+                &self.connection,
+                &self.queue.handle(),
+            );
+        }
+
+        fn preferred_scale(
+            &self,
+            state: &mut State,
+            role: &wp_fractional_scale_v1::WpFractionalScaleV1,
+            scale: u32,
+        ) {
+            <State as Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, ScaleData>>::event(
+                state,
+                role,
+                wp_fractional_scale_v1::Event::PreferredScale { scale },
+                role.data::<ScaleData>().unwrap(),
+                &self.connection,
+                &self.queue.handle(),
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_rejected_configure_retires_only_its_output_and_allows_replug() {
+        let (_fixture, mut state) = recovery_fixture(true, 1, 1);
+        let events = LayerEventFixture::new(&mut state);
+        let healthy = events.advertise(&mut state, 42);
+        let rejected = events.advertise(&mut state, 43);
+        assert_eq!(state.output_additions, 2);
+        assert_eq!(state.clock.subscriber_count(), 4);
+        let healthy_owner = state.output_instances[0].panel_owner;
+        let rejected_panel = state.output_instances[1].panel_owner;
+        let overlay = state.output_instances[1].overlay_owner;
+        let index = state.surface_index_by_owner(healthy_owner).unwrap();
+        let healthy_role = state.surfaces[index].layer_surface.clone().unwrap();
+        events.configure(&mut state, &healthy_role, 10, 1280, 40);
+        let panel = &mut state.surfaces[index];
+        let healthy_document = panel.runtime.as_ref().unwrap().document_identity();
+        let snapshot = Arc::clone(panel.package_snapshot.as_ref().unwrap());
+        assert!(panel.lifecycle.can_attach_buffer());
+        assert!(panel.scheduler.dirty());
+        panel.scheduler.frame_committed();
+
+        let index = state.surface_index_by_owner(overlay).unwrap();
+        let old_role = state.surfaces[index].layer_surface.clone().unwrap();
+        let old_scale = state.surfaces[index].fractional_scale.clone().unwrap();
+        state.close_manifest_overlay(1, "Test close").unwrap();
+        assert_eq!(state.clock.subscriber_count(), 4);
+        state.open_manifest_overlay(1, "Test reopen").unwrap();
+        let current_role = state.surfaces[index].layer_surface.clone().unwrap();
+        assert_ne!(old_role.id(), current_role.id());
+
+        // The overlay owner survived its close/reopen. A queued Configure
+        // from the retired proxy still must not affect the replacement.
+        events.configure(&mut state, &old_role, 11, 0, 600);
+        events.preferred_scale(&mut state, &old_scale, 0);
+        assert_eq!(state.output_instances.len(), 2);
+        assert_eq!(state.stale_scale_events_contained, 1);
+        assert_eq!(state.surfaces[index].summary.configure_count, 0);
+        assert!(!state.surfaces[index].lifecycle.can_attach_buffer());
+        events.configure(&mut state, &current_role, 12, 800, 600);
+        assert_eq!(state.surfaces[index].summary.configure_count, 1);
+        events.configure(&mut state, &current_role, 13, 800, 0);
+        assert!(state.running && state.failure.is_none());
+        assert_eq!(state.output_instances.len(), 1);
+        assert_eq!(state.output_instances[0].key, healthy);
+        assert!(state.surface_index_by_owner(rejected_panel).is_none());
+        assert!(state.surface_index_by_owner(overlay).is_none());
+        assert_eq!(state.clock.subscriber_count(), 2);
+        assert!(state.output_catalog.get(rejected).is_some());
+        assert_eq!(state.output_removals, 0);
+        assert_eq!(state.output_additions, 2);
+        let panel = &state.surfaces[state.surface_index_by_owner(healthy_owner).unwrap()];
+        assert!(panel.scheduler.frame_callback_outstanding());
+        assert_eq!(
+            panel.runtime.as_ref().unwrap().document_identity(),
+            healthy_document
+        );
+        assert_eq!(
+            panel.scale_state.effective_numerator(),
+            LIVE_SCALE_DENOMINATOR
+        );
+
+        events.registry_event(
+            &mut state,
+            wl_registry::Event::GlobalRemove {
+                name: rejected.global_name,
+            },
+        );
+        let retried = events.advertise(&mut state, rejected.global_name);
+        assert_ne!(retried, rejected);
+        assert_eq!(state.output_additions, 3);
+        assert_eq!(state.output_removals, 1);
+        assert_eq!(state.clock.subscriber_count(), 4);
+        let retried_panel = state.output_instances[1].panel_owner;
+        assert_ne!(retried_panel, rejected_panel);
+        let index = state.surface_index_by_owner(retried_panel).unwrap();
+        let retried_role = state.surfaces[index].layer_surface.clone().unwrap();
+        let scale = state.surfaces[index].fractional_scale.clone().unwrap();
+        events.configure(&mut state, &retried_role, 14, 101, 51);
+        events.preferred_scale(&mut state, &scale, 180);
+        events.configure(&mut state, &retried_role, 15, 103, 53);
+        let surface = &state.surfaces[index];
+        assert!(Arc::ptr_eq(
+            surface.package_snapshot.as_ref().unwrap(),
+            &snapshot
+        ));
+        assert_ne!(
+            surface.runtime.as_ref().unwrap().document_identity(),
+            healthy_document
+        );
+        assert_eq!(surface.configures.latest(), Some((103, 53)));
+        let request = surface.scale_state.render_request().unwrap().unwrap();
+        assert_eq!((request.buffer_width, request.buffer_height), (155, 80));
+        let panel = &state.surfaces[state.surface_index_by_owner(healthy_owner).unwrap()];
+        assert_eq!(panel.configures.latest(), Some((1280, 40)));
+        assert_eq!(
+            panel.scale_state.effective_numerator(),
+            LIVE_SCALE_DENOMINATOR
+        );
+        state.on_frame_done(healthy_owner, 1);
+        let panel = &state.surfaces[state.surface_index_by_owner(healthy_owner).unwrap()];
+        assert_eq!(panel.summary.frame_callbacks, 1);
+        assert!(!panel.scheduler.frame_callback_outstanding());
+        state.destroy_output_instance(retried);
+        state.destroy_output_instance(healthy);
+        assert_eq!(state.clock.subscriber_count(), 0);
+        assert!(state.clock.poll_fd().is_none());
+    }
+
+    #[test]
+    fn manifest_rejected_preferred_scale_retires_only_its_output() {
+        let (_fixture, mut state) = recovery_fixture(false, 1, 1);
+        let events = LayerEventFixture::new(&mut state);
+        let healthy = events.advertise(&mut state, 42);
+        let rejected = events.advertise(&mut state, 43);
+        let owner = state.output_instances[1].panel_owner;
+        let index = state.surface_index_by_owner(owner).unwrap();
+        let scale = state.surfaces[index].fractional_scale.clone().unwrap();
+        events.preferred_scale(&mut state, &scale, 0);
+        assert!(state.running && state.failure.is_none());
+        assert_eq!(state.output_instances.len(), 1);
+        assert_eq!(state.output_instances[0].key, healthy);
+        assert_eq!(state.surfaces.len(), 2);
+        assert_eq!(state.clock.subscriber_count(), 2);
+        assert!(state.output_catalog.get(rejected).is_some());
+        events.preferred_scale(&mut state, &scale, 180);
+        assert_eq!(state.stale_scale_events_contained, 1);
+        state.destroy_output_instance(healthy);
+        assert_eq!(state.clock.subscriber_count(), 0);
+        assert!(state.clock.poll_fd().is_none());
+    }
+
+    #[test]
+    fn legacy_rejected_configure_remains_fatal() {
+        let mut state = modeled_provider_state(PathBuf::new());
+        let events = LayerEventFixture::new(&mut state);
+        state.selected_output = Some(events.advertise(&mut state, 42));
+        state
+            .create_surface(
+                &events.queue.handle(),
+                SurfaceKind::Panel,
+                PathBuf::new(),
+                true,
+                40,
+            )
+            .unwrap();
+        let panel = &state.surfaces[0];
+        let role = panel.layer_surface.clone().unwrap();
+        events.configure(&mut state, &role, 1, 0, 40);
+        assert!(!state.running);
+        assert!(state.failure.as_ref().unwrap().contains("client-chosen"));
+        assert_eq!(state.surfaces[0].summary.configure_count, 0);
+        assert!(!state.surfaces[0].lifecycle.can_attach_buffer());
+        state.remove_surface_owner(SurfaceKind::Panel.owner());
     }
 
     #[test]
