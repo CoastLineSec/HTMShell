@@ -141,6 +141,10 @@ See [`HTMShell.Package`](../HTMShell.Package/README.md) for dependency fields an
 
 The manifest is limited to 256 KiB. Document paths cannot be absolute, remote, or escape the package directory through parent components or symbolic links. Validation completes before the Wayland connection.
 
+Manifest validation and assigning the panel and overlay to a live output are
+separate steps. A rejected output pair does not replace the validated package
+snapshot or remove instances on other outputs. See the [surfaces guide](../../guide/surfaces.md#outputs-and-scaling).
+
 Dimensions are logical pixels. Scale is compositor-provided and cannot be selected by the manifest. Output names are not manifest selectors.
 
 Manifest hot reload, optional or dynamic reference inputs, parameterized or component-local actions, dynamic state rebinding, contextual state forwarding, host and slotted selectors, package-global library styles, advanced or subresource-bearing component SVG, CSS URL assets, fonts, persistent output selection, scale overrides, additional surface kinds, and more than one panel or overlay template are unavailable. Component exports may declare up to 32 default or named slots, 16 scoped stylesheet paths, and 32 static image resources.

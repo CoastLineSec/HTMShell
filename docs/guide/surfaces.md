@@ -28,6 +28,14 @@ An overlay state alias table has the same isolation. A live final consumer may r
 
 New outputs receive fresh panel and overlay instances. Removing an output destroys only its instances. The process remains idle if no eligible output exists.
 
+The host admits the panel and overlay as a pair for each output. If document
+preparation or initial role creation fails, or the pair would exceed a provider
+limit, neither instance is kept and existing outputs continue running. An
+eligible output can be tried again on a later output event, such as disconnecting
+and reconnecting it.
+This does not recover a lost Wayland connection or retry a failed output on a
+timer.
+
 Manifest dimensions are logical pixels. When fractional-scale and viewporter are available, the compositor supplies a preferred scale and HTMShell renders a scaled physical buffer. Layout, input coordinates, and input regions remain logical. Scale 1 is the fallback when the complete protocol pair is unavailable.
 
 See [`ShellManifest`](../types/HTMShell/ShellManifest.md), [`PanelSurface`](../types/HTMShell/PanelSurface.md), [`OverlaySurface`](../types/HTMShell/OverlaySurface.md), [resource-reference inputs](../types/HTMShell.Component/ResourceReferenceInput.md), and [state-reference inputs](../types/HTMShell.Component/StateReferenceInput.md).

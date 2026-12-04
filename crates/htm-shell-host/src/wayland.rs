@@ -1129,7 +1129,7 @@ impl State {
                 )?;
                 self.create_surface(qh, SurfaceKind::Overlay, options.package, false, 0)?;
             }
-            SessionOptions::Manifest(_) => self.reconcile_all_outputs(qh),
+            SessionOptions::Manifest(_) => self.reconcile_all_outputs(),
         }
         Ok(())
     }
@@ -1168,9 +1168,10 @@ impl State {
             SurfaceKind::SingleOverlay => SINGLE_NAMESPACE,
             SurfaceKind::Overlay => OVERLAY_NAMESPACE,
         };
-        self.create_surface_for_output(
+        let owner = kind.owner();
+        self.stage_surface_for_output(
             kind,
-            kind.owner(),
+            owner,
             output_key,
             package,
             None,
@@ -1180,11 +1181,16 @@ impl State {
             desired_mapped,
             panel_height,
             true,
-        )
+        );
+        if desired_mapped && let Err(error) = self.ensure_surface_role(owner) {
+            self.remove_surface_owner(owner);
+            return Err(error);
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn create_surface_for_output(
+    fn stage_surface_for_output(
         &mut self,
         kind: SurfaceKind,
         owner: u64,
@@ -1197,7 +1203,7 @@ impl State {
         desired_mapped: bool,
         panel_height: u32,
         reserve_space: bool,
-    ) -> Result<(), ShellHostError> {
+    ) -> &mut ShellSurfaceState {
         self.surfaces.push(ShellSurfaceState {
             owner,
             output_key,
@@ -1271,17 +1277,13 @@ impl State {
             #[cfg(feature = "gpu-renderer")]
             gpu_consecutive_timeouts: 0,
         });
+        let state = self.surfaces.last_mut().expect("surface pushed above");
         #[cfg(feature = "gpu-renderer")]
         {
-            let state = self.surfaces.last_mut().expect("surface pushed above");
             state.summary.gpu.requested = self.gpu_requested;
             state.summary.gpu.presenter_state = "uninitialized".into();
         }
-        if desired_mapped && let Err(error) = self.ensure_surface_role(owner) {
-            self.surfaces.retain(|surface| surface.owner != owner);
-            return Err(error);
-        }
-        Ok(())
+        state
     }
 
     fn ensure_surface_role(&mut self, owner: u64) -> Result<bool, ShellHostError> {
@@ -1912,7 +1914,7 @@ impl State {
         }
     }
 
-    fn reconcile_all_outputs(&mut self, qh: &QueueHandle<Self>) {
+    fn reconcile_all_outputs(&mut self) {
         let keys: Vec<_> = self
             .output_catalog
             .present()
@@ -1920,14 +1922,22 @@ impl State {
             .map(|record| record.key)
             .collect();
         for key in keys {
-            self.reconcile_output(key, qh);
+            self.reconcile_output(key);
         }
         if self.output_instances.is_empty() {
             eprintln!("htmshell-live: no eligible output is currently present");
         }
     }
 
-    fn reconcile_output(&mut self, key: OutputKey, qh: &QueueHandle<Self>) {
+    fn reconcile_output(&mut self, key: OutputKey) {
+        self.reconcile_output_with_role_creation(key, Self::ensure_surface_role);
+    }
+
+    fn reconcile_output_with_role_creation(
+        &mut self,
+        key: OutputKey,
+        create_role: impl FnMut(&mut Self, u64) -> Result<bool, ShellHostError>,
+    ) {
         if !matches!(self.options, SessionOptions::Manifest(_)) {
             return;
         }
@@ -1945,7 +1955,7 @@ impl State {
                 OutputEligibility::EligibleScale1 | OutputEligibility::EligibleFractional(_),
                 false,
             ) => {
-                if let Err(error) = self.create_manifest_output(key, qh) {
+                if let Err(error) = self.create_manifest_output(key, create_role) {
                     eprintln!(
                         "htmshell-live: output {} could not be instantiated: {error}",
                         key.global_name
@@ -1975,7 +1985,7 @@ impl State {
     fn create_manifest_output(
         &mut self,
         key: OutputKey,
-        _qh: &QueueHandle<Self>,
+        mut create_role: impl FnMut(&mut Self, u64) -> Result<bool, ShellHostError>,
     ) -> Result<(), ShellHostError> {
         let options = match &self.options {
             SessionOptions::Manifest(options) => options.clone(),
@@ -2079,7 +2089,7 @@ impl State {
             0,
             "Ready",
         )?;
-        self.create_surface_for_output(
+        self.stage_surface_for_output(
             SurfaceKind::Panel,
             panel_owner,
             key,
@@ -2091,13 +2101,9 @@ impl State {
             true,
             panel_preset.thickness,
             panel_preset.reserve_space,
-        )?;
-        if let Some(index) = self.surface_index_by_owner(panel_owner) {
-            self.surfaces[index].instance_generation = panel_generation;
-            self.surfaces[index].runtime = Some(panel_runtime);
-            self.surfaces[index].package_snapshot = Some(Arc::clone(options.manifest.snapshot()));
-        }
-        if let Err(error) = self.create_surface_for_output(
+        )
+        .instance_generation = panel_generation;
+        self.stage_surface_for_output(
             SurfaceKind::Overlay,
             overlay_owner,
             key,
@@ -2109,14 +2115,38 @@ impl State {
             overlay_initially_open,
             0,
             false,
-        ) {
-            self.destroy_surface_owner(panel_owner);
+        )
+        .instance_generation = overlay_generation;
+
+        // Stage the roles without installing either document. An initial
+        // bufferless commit cannot present a frame, and a failed stage must
+        // not reconcile provider demand for documents that never went live.
+        let roles = create_role(self, panel_owner).and_then(|_| {
+            if overlay_initially_open {
+                create_role(self, overlay_owner)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = roles {
+            self.remove_surface_owner(overlay_owner);
+            self.remove_surface_owner(panel_owner);
             return Err(error);
         }
-        if let Some(index) = self.surface_index_by_owner(overlay_owner) {
-            self.surfaces[index].instance_generation = overlay_generation;
-            self.surfaces[index].runtime = Some(overlay_runtime);
+        for (owner, runtime) in [
+            (panel_owner, panel_runtime),
+            (overlay_owner, overlay_runtime),
+        ] {
+            let index = self
+                .surface_index_by_owner(owner)
+                .expect("staged surface must exist");
+            self.surfaces[index].runtime = Some(runtime);
             self.surfaces[index].package_snapshot = Some(Arc::clone(options.manifest.snapshot()));
+        }
+        if let Err(error) = self.reconcile_runtime_providers() {
+            self.remove_surface_owner(overlay_owner);
+            self.remove_surface_owner(panel_owner);
+            self.reconcile_after_surface_removal();
+            return Err(error);
         }
         self.output_instances.push(OutputShellInstance {
             key,
@@ -2141,10 +2171,6 @@ impl State {
         self.peak_runtime_documents = self
             .peak_runtime_documents
             .max(self.output_instances.len().saturating_mul(2));
-        if let Err(error) = self.reconcile_runtime_providers() {
-            self.destroy_output_instance(key);
-            return Err(error);
-        }
         self.maybe_stop_after_output_events();
         Ok(())
     }
@@ -2177,8 +2203,9 @@ impl State {
             return;
         };
         let instance = self.output_instances.remove(index);
-        self.destroy_surface_owner(instance.overlay_owner);
-        self.destroy_surface_owner(instance.panel_owner);
+        self.remove_surface_owner(instance.overlay_owner);
+        self.remove_surface_owner(instance.panel_owner);
+        self.reconcile_after_surface_removal();
         self.last_output_teardown_us = elapsed_us(started);
     }
 
@@ -2191,12 +2218,15 @@ impl State {
     }
 
     fn reconcile_runtime_providers(&mut self) -> Result<(), ShellHostError> {
+        // Validate the complete PipeWire demand before updating any provider.
+        let pipewire = self.aggregate_pipewire_demand()?;
         let demand = self.runtime_provider_demand();
         let upower = demand.upower_subscribers;
         let profiles = demand.profile_subscribers;
         self.reconcile_clock_demand(demand)?;
         self.reconcile_battery_subscribers(upower, profiles);
-        self.reconcile_pipewire_demand()
+        self.apply_pipewire_demand(pipewire);
+        Ok(())
     }
 
     fn reconcile_clock_subscribers(&mut self) -> Result<(), ShellHostError> {
@@ -2291,6 +2321,11 @@ impl State {
 
     fn reconcile_pipewire_demand(&mut self) -> Result<(), ShellHostError> {
         let demand = self.aggregate_pipewire_demand()?;
+        self.apply_pipewire_demand(demand);
+        Ok(())
+    }
+
+    fn apply_pipewire_demand(&mut self, demand: PipeWireDemand) {
         let demand_changed = self.pipewire.set_demand(demand.clone());
         let documents = self
             .surfaces
@@ -2308,7 +2343,6 @@ impl State {
             let snapshot = self.pipewire.snapshot().clone();
             self.fanout_pipewire_snapshot(&snapshot, &demand);
         }
-        Ok(())
     }
 
     fn fanout_current_pipewire_snapshot(&mut self) {
@@ -2695,7 +2729,7 @@ impl State {
         }
     }
 
-    fn destroy_surface_owner(&mut self, owner: u64) {
+    fn remove_surface_owner(&mut self, owner: u64) {
         let Some(index) = self.surface_index_by_owner(owner) else {
             return;
         };
@@ -2712,6 +2746,9 @@ impl State {
         surface.map_state.close();
         surface.pool.destroy_all();
         Self::destroy_surface_protocol_objects(&mut surface);
+    }
+
+    fn reconcile_after_surface_removal(&mut self) {
         if let Err(error) = self.reconcile_runtime_providers() {
             self.fail(format!("provider subscription teardown failed: {error}"));
         }
@@ -5637,13 +5674,13 @@ impl Dispatch<wl_output::WlOutput, OutputData> for State {
         event: wl_output::Event,
         data: &OutputData,
         _: &Connection,
-        qh: &QueueHandle<Self>,
+        _: &QueueHandle<Self>,
     ) {
         match event {
             wl_output::Event::Scale { factor } if factor > 0 => {
                 let changed = state.output_catalog.set_scale(data.key, factor);
                 if changed && state.initial_discovery_complete {
-                    state.reconcile_output(data.key, qh);
+                    state.reconcile_output(data.key);
                 }
             }
             wl_output::Event::Name { name } => {
@@ -5656,7 +5693,7 @@ impl Dispatch<wl_output::WlOutput, OutputData> for State {
                 if state.output_catalog.mark_ready(data.key)
                     && state.initial_discovery_complete =>
             {
-                state.reconcile_output(data.key, qh);
+                state.reconcile_output(data.key);
             }
             _ => {}
         }
@@ -5940,14 +5977,14 @@ impl Dispatch<wl_callback::WlCallback, CallbackData> for State {
         event: wl_callback::Event,
         data: &CallbackData,
         _: &Connection,
-        qh: &QueueHandle<Self>,
+        _: &QueueHandle<Self>,
     ) {
         if matches!(event, wl_callback::Event::Done { .. }) {
             match *data {
                 CallbackData::Frame { owner, generation } => state.on_frame_done(owner, generation),
                 CallbackData::OutputReady(key) => {
                     state.output_catalog.mark_ready(key);
-                    state.reconcile_output(key, qh);
+                    state.reconcile_output(key);
                 }
             }
         }
@@ -6017,27 +6054,260 @@ mod tests {
     }
     use super::*;
 
+    struct TestPackage(PathBuf);
+
+    impl TestPackage {
+        fn new(label: &str) -> Self {
+            (0..1_000)
+                .find_map(|ordinal| {
+                    let path = std::env::temp_dir()
+                        .join(format!("htmshell-{label}-{}-{ordinal}", std::process::id()));
+                    match std::fs::create_dir(&path) {
+                        Ok(()) => Some(Self(path)),
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                        Err(error) => panic!("create test package: {error}"),
+                    }
+                })
+                .expect("unique test package directory")
+        }
+    }
+
+    impl Drop for TestPackage {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn recovery_fixture(
+        initially_open: bool,
+        panel_clocks: usize,
+        overlay_clocks: usize,
+    ) -> (TestPackage, State) {
+        let fixture = TestPackage::new("output-recovery");
+        let manifest_path = fixture.0.join("shell.json");
+        let manifest = serde_json::json!({
+            "version": 2, "package": {"id": "test.htmshell.recovery", "kind": "shell"},
+            "surfaces": [
+                {"id": "panel", "kind": "panel", "document": "panel.html", "outputs": "all",
+                    "edge": "top", "thickness": 40, "reserveSpace": true},
+                {"id": "overlay", "kind": "overlay", "document": "overlay.html", "outputs": "all",
+                    "initiallyOpen": initially_open}
+            ]
+        });
+        std::fs::write(&manifest_path, manifest.to_string()).unwrap();
+        for (name, count) in [("panel", panel_clocks), ("overlay", overlay_clocks)] {
+            let mut document = String::from("<!doctype html><html><body>");
+            document.push_str(if name == "panel" {
+                r#"<main id="panel-root"><button id="overlay-toggle" data-htm-element="action-button" data-htm-action="overlay.toggle">Details</button>"#
+            } else {
+                r#"<main id="overlay-card">
+                    <span id="overlay-status" data-htm-element="state-text" data-htm-bind="overlay.status"></span>
+                    <button id="overlay-close" data-htm-element="action-button" data-htm-action="overlay.close">Close</button>
+                    <button id="overlay-action" data-htm-element="action-button" data-htm-action="overlay.activate">Update</button>"#
+            });
+            for ordinal in 0..count {
+                document.push_str(&format!(
+                    r#"<time id="clock-{ordinal}" data-htm-element="clock-text" data-htm-format="%H:%M" data-htm-time-zone="UTC"></time>"#
+                ));
+            }
+            document.push_str("</main></body></html>");
+            std::fs::write(fixture.0.join(format!("{name}.html")), document).unwrap();
+        }
+        let state = State::new(
+            SessionOptions::Manifest(ManifestHostOptions {
+                manifest: ValidatedManifest::load(&manifest_path).unwrap(),
+                exit_after_initial_frames: false,
+                exit_after_output_events: None,
+                exit_after_actions: None,
+                exit_after_scale_changes: None,
+                exit_after_clock_updates: None,
+                exit_after_battery_updates: None,
+            }),
+            Instant::now(),
+            0,
+        );
+        (fixture, state)
+    }
+
+    fn add_test_output(state: &mut State, global_name: u32) -> OutputKey {
+        let key = state.output_catalog.add(global_name, 4).unwrap();
+        state.output_catalog.set_name(key, "same-label".into());
+        state.output_catalog.mark_ready(key);
+        key
+    }
+
+    // Test only the synchronous host transaction, with no compositor socket.
+    fn model_role_creation(state: &mut State, owner: u64) -> Result<bool, ShellHostError> {
+        let index = state.surface_index_by_owner(owner).unwrap();
+        let surface = &mut state.surfaces[index];
+        assert!(surface.desired_mapped);
+        assert!(surface.runtime.is_none());
+        assert!(surface.package_snapshot.is_none());
+        surface.lifecycle.assign_role().unwrap();
+        surface.lifecycle.initial_bufferless_commit().unwrap();
+        surface.role_generation = 1;
+        Ok(true)
+    }
+
+    #[test]
+    fn manifest_overlay_role_failure_rolls_back_only_the_new_output() {
+        let (_fixture, mut state) = recovery_fixture(true, 1, 1);
+        let healthy = add_test_output(&mut state, 42);
+        let candidate = add_test_output(&mut state, 50);
+        state.reconcile_output_with_role_creation(healthy, model_role_creation);
+        let group = state.output_instances[0].clone();
+        let index = state.surface_index_by_owner(group.panel_owner).unwrap();
+        let panel = &mut state.surfaces[index];
+        let runtime = panel.runtime.as_ref().unwrap();
+        let document = runtime.document_identity();
+        let snapshot = Arc::clone(panel.package_snapshot.as_ref().unwrap());
+        panel.scheduler.frame_committed();
+        let mut staged = Vec::new();
+        state.reconcile_output_with_role_creation(candidate, |state, owner| {
+            assert_eq!(state.output_instances.len(), 1);
+            assert_eq!(state.runtime_provider_demand().clock_subscribers, 2);
+            let surface = &state.surfaces[state.surface_index_by_owner(owner).unwrap()];
+            assert_eq!(surface.output_key, candidate);
+            staged.push((owner, surface.instance_generation, surface.kind));
+            if surface.kind == SurfaceKind::Overlay {
+                assert_eq!(staged.len(), 2);
+                let panel = &state.surfaces[state.surface_index_by_owner(staged[0].0).unwrap()];
+                assert_eq!(panel.role_generation, 1);
+                assert!(panel.runtime.is_none());
+                return Err(ShellHostError::Wayland("modeled overlay role error".into()));
+            }
+            model_role_creation(state, owner)
+        });
+        assert_eq!(staged.len(), 2);
+        assert_eq!(staged[0].2, SurfaceKind::Panel);
+        assert_eq!(staged[1].2, SurfaceKind::Overlay);
+        assert!(state.running && state.failure.is_none());
+        assert_eq!(state.output_additions, 1);
+        assert_eq!(state.output_instances.len(), 1);
+        assert_eq!(state.surfaces.len(), 2);
+        assert_eq!(state.clock.subscriber_count(), 2);
+        assert_eq!(state.clock.summary().maximum_subscribers, 2);
+        assert!(
+            staged
+                .iter()
+                .all(|(owner, _, _)| state.surface_index_by_owner(*owner).is_none())
+        );
+
+        // Re-advertising the same global and diagnostic name creates fresh
+        // identities while callbacks from discarded owners stay stale.
+        assert_eq!(
+            state
+                .output_catalog
+                .remove(candidate.global_name)
+                .unwrap()
+                .key,
+            candidate
+        );
+        let retry = add_test_output(&mut state, candidate.global_name);
+        assert_ne!(retry, candidate);
+        state.reconcile_output_with_role_creation(retry, model_role_creation);
+        let retried = &state.output_instances[1];
+        assert_eq!(retried.key, retry);
+        for (owner, (failed_owner, failed_generation, _)) in
+            [retried.panel_owner, retried.overlay_owner]
+                .into_iter()
+                .zip(&staged)
+        {
+            let surface = &state.surfaces[state.surface_index_by_owner(owner).unwrap()];
+            assert!(owner > *failed_owner && surface.instance_generation > *failed_generation);
+            assert_ne!(
+                surface.runtime.as_ref().unwrap().document_identity(),
+                document
+            );
+            assert!(Arc::ptr_eq(
+                surface.package_snapshot.as_ref().unwrap(),
+                &snapshot
+            ));
+        }
+        state.on_frame_done(staged[0].0, 1);
+        state.on_buffer_release(staged[0].0, 1);
+        assert_eq!(state.stale_callbacks_contained, 1);
+        assert_eq!(state.stale_releases_contained, 1);
+        assert_eq!(state.output_additions, 2);
+        assert_eq!(state.clock.subscriber_count(), 4);
+
+        let panel = &state.surfaces[state.surface_index_by_owner(group.panel_owner).unwrap()];
+        assert_eq!(
+            panel.runtime.as_ref().unwrap().document_identity(),
+            document
+        );
+        assert_eq!(panel.summary.frame_callbacks, 0);
+        assert!(panel.scheduler.frame_callback_outstanding());
+        state.on_frame_done(group.panel_owner, 1);
+        let panel = &state.surfaces[state.surface_index_by_owner(group.panel_owner).unwrap()];
+        assert_eq!(panel.summary.frame_callbacks, 1);
+        assert!(!panel.scheduler.frame_callback_outstanding());
+        state.destroy_output_instance(retry);
+        assert_eq!(state.clock.subscriber_count(), 2);
+        state.destroy_output_instance(healthy);
+        assert!(state.surfaces.is_empty() && state.output_instances.is_empty());
+        assert_eq!(state.clock.subscriber_count(), 0);
+        assert!(state.clock.poll_fd().is_none());
+    }
+
+    #[test]
+    fn manifest_provider_limit_rolls_back_pair_before_reconciling() {
+        let (_fixture, mut state) = recovery_fixture(false, 64, 40);
+        let first = add_test_output(&mut state, 42);
+        let second = add_test_output(&mut state, 43);
+        let candidate = add_test_output(&mut state, 44);
+        for key in [first, second] {
+            state.reconcile_output_with_role_creation(key, model_role_creation);
+        }
+        let healthy_owners: Vec<_> = state.surfaces.iter().map(|surface| surface.owner).collect();
+        assert_eq!(state.clock.declaration_count(), 208);
+
+        // Removing only the staged overlay would still leave 272 clocks,
+        // beyond the process limit of 256. Remove the pair before reconciling.
+        let error = state
+            .create_manifest_output(candidate, model_role_creation)
+            .unwrap_err();
+        assert!(
+            matches!(error, ShellHostError::Clock(ref message) if message.contains("process limit"))
+        );
+        assert!(state.running && state.failure.is_none());
+        assert_eq!(state.output_additions, 2);
+        assert_eq!(state.peak_output_instances, 2);
+        assert_eq!(state.peak_runtime_documents, 4);
+        assert_eq!(state.output_instances.len(), 2);
+        assert_eq!(state.clock.subscriber_count(), 4);
+        assert_eq!(state.clock.declaration_count(), 208);
+        assert_eq!(
+            state
+                .surfaces
+                .iter()
+                .map(|surface| surface.owner)
+                .collect::<Vec<_>>(),
+            healthy_owners
+        );
+
+        state.destroy_output_instance(second);
+        state.reconcile_output_with_role_creation(candidate, model_role_creation);
+        assert_eq!(state.output_instances.len(), 2);
+        assert_eq!(state.output_additions, 3);
+        assert_eq!(state.clock.declaration_count(), 208);
+        let overlay_owner = state.output_instances[1].overlay_owner;
+        let overlay = &state.surfaces[state.surface_index_by_owner(overlay_owner).unwrap()];
+        assert!(!overlay.desired_mapped);
+        assert!(!overlay.scheduler.dirty() && !overlay.scheduler.frame_callback_outstanding());
+        assert_eq!(overlay.role_generation, 0);
+        assert_eq!(overlay.summary.frames_committed, 0);
+        assert!(overlay.runtime.is_some());
+        state.destroy_output_instance(candidate);
+        state.destroy_output_instance(first);
+        assert!(state.running && state.failure.is_none());
+        assert_eq!(state.clock.declaration_count(), 0);
+        assert!(state.clock.poll_fd().is_none());
+    }
+
     #[test]
     fn legacy_runtime_installation_activates_clock_without_an_action() {
-        struct Fixture(PathBuf);
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let fixture = (0..1_000)
-            .find_map(|ordinal| {
-                let path = std::env::temp_dir().join(format!(
-                    "htmshell-legacy-provider-activation-{}-{ordinal}",
-                    std::process::id()
-                ));
-                match std::fs::create_dir(&path) {
-                    Ok(()) => Some(Fixture(path)),
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
-                    Err(error) => panic!("create provider test fixture: {error}"),
-                }
-            })
-            .expect("unique provider test fixture directory");
+        let fixture = TestPackage::new("legacy-provider-activation");
         std::fs::write(
             fixture.0.join("index.html"),
             r#"<!doctype html><html><body><main id="shell-card"><section id="panel-root">
@@ -6075,24 +6345,22 @@ mod tests {
             } else {
                 SurfaceKind::Panel
             };
-            state
-                .create_surface_for_output(
-                    kind,
-                    kind.owner(),
-                    OutputKey {
-                        global_name: 42,
-                        generation: 1,
-                    },
-                    fixture.0.clone(),
-                    Some("index.html".into()),
-                    "test",
-                    "test",
-                    None,
-                    false,
-                    40,
-                    false,
-                )
-                .unwrap();
+            state.stage_surface_for_output(
+                kind,
+                kind.owner(),
+                OutputKey {
+                    global_name: 42,
+                    generation: 1,
+                },
+                fixture.0.clone(),
+                Some("index.html".into()),
+                "test",
+                "test",
+                None,
+                false,
+                40,
+                false,
+            );
             // This is the real lazy-installation helper, without Wayland
             // objects or rendering. Installing the runtime activates demand.
             state.initialize_surface_runtime(0, 800, 80, None).unwrap();
@@ -6106,7 +6374,8 @@ mod tests {
             assert_eq!(surface.summary.frames_committed, 0);
             assert_eq!(surface.summary.frame_callbacks, 0);
             assert!(!surface.scheduler.dirty());
-            state.destroy_surface_owner(kind.owner());
+            state.remove_surface_owner(kind.owner());
+            state.reconcile_after_surface_removal();
             assert!(state.surfaces.is_empty());
             assert_eq!(state.clock.subscriber_count(), 0);
             assert_eq!(state.clock.declaration_count(), 0);
@@ -6187,24 +6456,22 @@ mod tests {
         let package =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/formatted-clock");
         let mut state = modeled_provider_state(package.clone());
-        state
-            .create_surface_for_output(
-                SurfaceKind::Panel,
-                101,
-                OutputKey {
-                    global_name: 42,
-                    generation: 1,
-                },
-                package,
-                Some("panel.html".into()),
-                "panel",
-                "test",
-                None,
-                false,
-                40,
-                false,
-            )
-            .unwrap();
+        state.stage_surface_for_output(
+            SurfaceKind::Panel,
+            101,
+            OutputKey {
+                global_name: 42,
+                generation: 1,
+            },
+            package,
+            Some("panel.html".into()),
+            "panel",
+            "test",
+            None,
+            false,
+            40,
+            false,
+        );
         state.initialize_surface_runtime(0, 1280, 40, None).unwrap();
         let declarations = state.surfaces[0]
             .runtime
@@ -6258,7 +6525,8 @@ mod tests {
         assert!(!state.surfaces[0].scheduler.dirty());
         state.surfaces[0].scheduler.frame_callback_done();
         assert!(!state.surfaces[0].scheduler.frame_callback_outstanding());
-        state.destroy_surface_owner(101);
+        state.remove_surface_owner(101);
+        state.reconcile_after_surface_removal();
         state.clock.shutdown().unwrap();
     }
 
@@ -6269,24 +6537,22 @@ mod tests {
             LiveDocument::load_surface(&package, LiveDocumentKind::TransientOverlay, 800, 600)
                 .unwrap();
         let mut state = modeled_provider_state(package.clone());
-        state
-            .create_surface_for_output(
-                SurfaceKind::Overlay,
-                102,
-                OutputKey {
-                    global_name: 42,
-                    generation: 1,
-                },
-                package,
-                Some("overlay.html".into()),
-                "overlay",
-                "test",
-                None,
-                false,
-                0,
-                false,
-            )
-            .unwrap();
+        state.stage_surface_for_output(
+            SurfaceKind::Overlay,
+            102,
+            OutputKey {
+                global_name: 42,
+                generation: 1,
+            },
+            package,
+            Some("overlay.html".into()),
+            "overlay",
+            "test",
+            None,
+            false,
+            0,
+            false,
+        );
         // Keep provider activation out of this pure fanout test. This uses the
         // existing snapshot projector, not a real bus connection or action.
         state.surfaces[0].runtime = Some(runtime);
@@ -6327,7 +6593,8 @@ mod tests {
             before + 1
         );
         assert_eq!(state.battery.summary().closed_surface_frames_suppressed, 1);
-        state.destroy_surface_owner(102);
+        state.remove_surface_owner(102);
+        state.reconcile_after_surface_removal();
     }
 
     #[test]
