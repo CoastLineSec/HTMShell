@@ -2,8 +2,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -12,6 +11,7 @@ use crate::component_action::{
     COMPONENT_ACTION_REFERENCE_ACTIONS, ComponentActionTarget, SurfaceActionReferenceAuthorization,
     SurfaceActionReferenceOwner,
 };
+use crate::local_file::{SecureReadError, read_regular_file};
 
 use crate::component::{
     ComponentCatalog, ComponentExport, ComponentInputDeclaration, ComponentInputName,
@@ -2645,26 +2645,6 @@ trait ReadOnlyPackageFileSystem: fmt::Debug + Send + Sync {
 }
 
 #[derive(Debug)]
-enum SecureReadError {
-    Missing(io::Error),
-    Symlink,
-    Special,
-    TooLarge,
-    Mutation,
-    Io(io::Error),
-}
-
-impl SecureReadError {
-    fn from_io(error: io::Error) -> Self {
-        if error.kind() == io::ErrorKind::NotFound {
-            Self::Missing(error)
-        } else {
-            Self::Io(error)
-        }
-    }
-}
-
-#[derive(Debug)]
 struct LocalPackageFileSystem;
 
 impl ReadOnlyPackageFileSystem for LocalPackageFileSystem {
@@ -2691,11 +2671,7 @@ impl ReadOnlyPackageFileSystem for LocalPackageFileSystem {
     }
 
     fn read_bounded(&self, path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
-        let file = File::open(path)?;
-        let mut bytes = Vec::new();
-        file.take(max_bytes.saturating_add(1))
-            .read_to_end(&mut bytes)?;
-        Ok(bytes)
+        read_regular_file(path, max_bytes).map_err(SecureReadError::into_io)
     }
 
     fn read_regular_nofollow(
@@ -2704,83 +2680,11 @@ impl ReadOnlyPackageFileSystem for LocalPackageFileSystem {
         logical_path: &str,
         max_bytes: u64,
     ) -> Result<Vec<u8>, SecureReadError> {
-        use rustix::fs::{FileType, Mode, OFlags, fstat, open, openat};
-
-        let directory_flags =
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-        let mut directory =
-            open(package_root, directory_flags, Mode::empty()).map_err(secure_open_error)?;
-        let mut components = logical_path.split('/').peekable();
-        let mut diagnostic_path = package_root.to_path_buf();
-        while let Some(component) = components.next() {
-            diagnostic_path.push(component);
-            let observed =
-                std::fs::symlink_metadata(&diagnostic_path).map_err(SecureReadError::from_io)?;
-            if observed.file_type().is_symlink() {
-                return Err(SecureReadError::Symlink);
-            }
-            if components.peek().is_some() {
-                if !observed.is_dir() {
-                    return Err(SecureReadError::Special);
-                }
-                directory = openat(&directory, component, directory_flags, Mode::empty())
-                    .map_err(secure_open_error)?;
-                continue;
-            }
-            if !observed.is_file() {
-                return Err(SecureReadError::Special);
-            }
-            let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
-            let descriptor =
-                openat(&directory, component, flags, Mode::empty()).map_err(secure_open_error)?;
-            let before = fstat(&descriptor).map_err(secure_stat_error)?;
-            if !FileType::from_raw_mode(before.st_mode).is_file() {
-                return Err(SecureReadError::Special);
-            }
-            let length = u64::try_from(before.st_size).map_err(|_| SecureReadError::TooLarge)?;
-            if length > max_bytes {
-                return Err(SecureReadError::TooLarge);
-            }
-            let file = File::from(descriptor);
-            let mut bytes = Vec::new();
-            (&file)
-                .take(max_bytes.saturating_add(1))
-                .read_to_end(&mut bytes)
-                .map_err(SecureReadError::from_io)?;
-            if bytes.len() as u64 > max_bytes {
-                return Err(SecureReadError::TooLarge);
-            }
-            let after = fstat(&file).map_err(secure_stat_error)?;
-            let stable = before.st_dev == after.st_dev
-                && before.st_ino == after.st_ino
-                && before.st_size == after.st_size
-                && before.st_mtime == after.st_mtime
-                && before.st_mtime_nsec == after.st_mtime_nsec
-                && before.st_ctime == after.st_ctime
-                && before.st_ctime_nsec == after.st_ctime_nsec
-                && length == bytes.len() as u64;
-            if !stable {
-                return Err(SecureReadError::Mutation);
-            }
-            return Ok(bytes);
+        if Path::new(logical_path).is_absolute() {
+            return Err(SecureReadError::Special);
         }
-        Err(SecureReadError::Missing(io::Error::new(
-            io::ErrorKind::NotFound,
-            "empty secure package path",
-        )))
+        read_regular_file(&package_root.join(logical_path), max_bytes)
     }
-}
-
-fn secure_open_error(error: rustix::io::Errno) -> SecureReadError {
-    if error == rustix::io::Errno::LOOP {
-        SecureReadError::Symlink
-    } else {
-        SecureReadError::from_io(io::Error::from_raw_os_error(error.raw_os_error()))
-    }
-}
-
-fn secure_stat_error(error: rustix::io::Errno) -> SecureReadError {
-    SecureReadError::from_io(io::Error::from_raw_os_error(error.raw_os_error()))
 }
 
 #[derive(Debug)]

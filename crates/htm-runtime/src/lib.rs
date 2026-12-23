@@ -15,6 +15,7 @@ mod hit;
 mod identity;
 mod incremental;
 mod live;
+mod local_file;
 mod model;
 mod mutation;
 mod package;

@@ -184,50 +184,21 @@ impl NetProvider for LocalOnlyResourceProvider {
             }
         };
 
-        let metadata = match path.metadata() {
-            Ok(metadata) if metadata.is_file() => metadata,
-            Ok(_) => {
-                self.reject(
-                    &url,
-                    resource_kind,
-                    "rejected",
-                    "resource is not a regular file",
-                    handler,
-                );
-                return;
-            }
-            Err(error) => {
-                self.reject(
-                    &url,
-                    resource_kind,
-                    "missing",
-                    format!("could not inspect local resource: {error}"),
-                    handler,
-                );
-                return;
-            }
-        };
-        if metadata.len() > MAX_RESOURCE_BYTES {
-            self.reject(
-                &url,
-                resource_kind,
-                "rejected",
-                format!("resource exceeds {MAX_RESOURCE_BYTES} bytes"),
-                handler,
-            );
-            return;
-        }
-
-        let bytes = match std::fs::read(&path) {
+        use crate::local_file::{SecureReadError, read_regular_file};
+        let bytes = match read_regular_file(&path, MAX_RESOURCE_BYTES) {
             Ok(bytes) => bytes,
             Err(error) => {
-                self.reject(
-                    &url,
-                    resource_kind,
-                    "missing",
-                    format!("could not read local resource: {error}"),
-                    handler,
-                );
+                let (decision, detail) = match error {
+                    SecureReadError::TooLarge => (
+                        "rejected",
+                        format!("resource exceeds {MAX_RESOURCE_BYTES} bytes"),
+                    ),
+                    SecureReadError::Missing(e) | SecureReadError::Io(e) => {
+                        ("missing", format!("could not read local resource: {e}"))
+                    }
+                    _ => ("rejected", error.into_io().to_string()),
+                };
+                self.reject(&url, resource_kind, decision, detail, handler);
                 return;
             }
         };

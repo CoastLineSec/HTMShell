@@ -140,8 +140,11 @@ pub(crate) fn load_candidate_css(
             metadata.len()
         )));
     }
-    std::fs::read_to_string(&canonical)
-        .map_err(|error| RuntimeError::io("read replacement stylesheet as UTF-8", canonical, error))
+    crate::local_file::read_text(
+        &canonical,
+        MAX_STYLESHEET_BYTES,
+        "read replacement stylesheet as UTF-8",
+    )
 }
 
 /// Parses a complete author sheet without attaching it to the live document.

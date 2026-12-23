@@ -149,6 +149,20 @@ surface and exact target rules, forwarding, guards, and event bindings validate
 atomically before publication. Unused aliases create no invocation or demand.
 See [action-reference inputs](../types/HTMShell.Component/ActionReferenceInput.md).
 
+## Ordinary root files
+
+For panel and overlay HTML, write local asset links relative to the shell
+package root, even if the HTML file is in a subdirectory. Root documents use
+a virtual `index.html` at that root. For example, in `views/panel.html`, use
+`<img src="assets/logo.png" alt="">` for `assets/logo.png` in the package.
+This is separate from the `resource:` syntax for component images.
+
+An ordinary root URL may resolve through an alias inside that root but may
+not leave it. Each file fetched by the root provider must be a regular file
+of at most 8 MiB. The loader checks the file it opens and bounds the read.
+These per-file checks are not a guarantee that every file in a running
+document came from the same instant on disk.
+
 ## Root SVG resources
 
 Root documents may load self-contained SVG files through the legacy document-relative resource provider. This is separate from the stricter geometry-only component SVG catalog. The root provider retains its own image lookup, caching, font, and symlink policies.

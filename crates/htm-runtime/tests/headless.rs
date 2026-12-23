@@ -277,6 +277,35 @@ fn local_stylesheet_and_svg_are_loaded() {
 }
 
 #[test]
+fn root_assets_allow_in_tree_aliases_but_reject_special_and_oversized_files() {
+    use std::os::unix::fs::symlink;
+    let fixture = TempFixture::new(
+        &basic_document(r#"<img src="alias/icon.svg"><img src="assets"><img src="large.png">"#),
+        Some("body { color: white; }"),
+    );
+    fixture.write_text("assets/icon.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>"#);
+    symlink("assets", fixture.root.join("alias")).unwrap();
+    std::fs::File::create(fixture.root.join("large.png"))
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    let run = run_package_with_options(&fixture.root, options(false, false)).unwrap();
+    let resources = &report_for(&run, Phase::Initial).resources;
+    for (name, decision) in [
+        ("/alias/icon.svg", "loaded"),
+        ("/assets", "rejected"),
+        ("/large.png", "rejected"),
+    ] {
+        assert!(
+            resources
+                .iter()
+                .any(|r| r.url.ends_with(name) && r.decision == decision),
+            "{name}: {resources:?}"
+        );
+    }
+}
+
+#[test]
 fn missing_stylesheet_and_image_are_diagnostics_not_panics() {
     let fixture = TempFixture::new(
         "<!doctype html><html><head><link rel=stylesheet href=missing.css></head><body><img src=assets/missing.svg></body></html>",

@@ -1171,17 +1171,8 @@ impl LiveDocument {
                 "live document resolves outside the package directory".into(),
             ));
         }
-        let metadata = source
-            .metadata()
-            .map_err(|error| RuntimeError::io("inspect live document", &source, error))?;
-        if metadata.len() > MAX_HTML_BYTES {
-            return Err(RuntimeError::LimitExceeded(format!(
-                "index.html is {} bytes; limit is {MAX_HTML_BYTES}",
-                metadata.len()
-            )));
-        }
-        let html = std::fs::read_to_string(&source)
-            .map_err(|error| RuntimeError::io("read live document as UTF-8", &source, error))?;
+        let html =
+            crate::local_file::read_text(&source, MAX_HTML_BYTES, "read live document as UTF-8")?;
         let package_read_ms = elapsed_ms(read_started);
 
         Self::load_prepared(
