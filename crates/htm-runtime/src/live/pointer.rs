@@ -1,0 +1,542 @@
+//! Pointer capture, hit selection and range reconciliation on the owning live document.
+//! The host consumes the resulting intent; no input handler talks to a provider.
+
+use blitz_dom::{Document, LocalName};
+use blitz_traits::events::{
+    BlitzPointerEvent, BlitzPointerId, MouseEventButton, MouseEventButtons, Point, PointerCoords,
+    PointerDetails, UiEvent,
+};
+
+use super::{
+    LiveAction, LiveDocument, PendingActivation, PendingRange, PipeWireAudioOperation,
+    PipeWireAudioTarget, PipeWireControlIdentity, PipeWireControlLocator, PipeWireControlRequest,
+    PipeWireControlState, PipeWireDefaultControlRequest, PipeWireDefaultRole,
+    PipeWireDefaultTarget, PipeWireDesiredVolume, PipeWirePeakActionRequest, PipeWirePeakOperation,
+    pipewire_audio_target, pipewire_mute_operation, required_selector,
+};
+use crate::builtin::{BuiltInElementKind, STATE_ATTRIBUTE, ShellAction};
+use crate::{ExperimentalNodeIdentity, NumericValue, RepeatSource, RuntimeError, StateValueFormat};
+
+impl LiveDocument {
+    pub fn pointer_move(&mut self, x: f64, y: f64) -> Result<bool, RuntimeError> {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(RuntimeError::InvalidMutationTarget(
+                "pointer coordinates must be finite".into(),
+            ));
+        }
+        if x < 0.0 || y < 0.0 {
+            return Ok(self.pointer_leave());
+        }
+        let point = checked_point(x, y)?;
+        self.last_pointer = Some(point);
+        if self.pressed_range.is_some() {
+            return self.update_pressed_range(point);
+        }
+        let changed = self.document.set_hover_to(point.x, point.y);
+        if changed {
+            self.resolve();
+        }
+        Ok(changed)
+    }
+
+    pub fn pointer_leave(&mut self) -> bool {
+        let mut changed = self.document.clear_hover();
+        if let Some(range) = self.pressed_range.take()
+            && self
+                .apply_attribute_to_node(range.node, "value", range.authoritative_value.as_deref())
+                .unwrap_or(false)
+        {
+            changed = true;
+        }
+        if self.pressed_action.is_some() {
+            let point = self.last_pointer.unwrap_or_default();
+            self.document
+                .handle_ui_event(UiEvent::PointerUp(pointer_event(point.x, point.y, false)));
+            self.pressed_action = None;
+            changed = true;
+        }
+        self.last_pointer = None;
+        if changed {
+            self.resolve();
+        }
+        changed
+    }
+
+    pub fn pointer_primary(&mut self, pressed: bool) -> Result<bool, RuntimeError> {
+        let Some(point) = self.last_pointer else {
+            return Ok(false);
+        };
+        match pressed {
+            true if self.pressed_action.is_none() && self.pressed_range.is_none() => {
+                if let Some(range) = self.range_at(point.x, point.y)? {
+                    self.document
+                        .handle_ui_event(UiEvent::PointerDown(pointer_event(
+                            point.x, point.y, true,
+                        )));
+                    self.pressed_range = Some(range);
+                    self.update_pressed_range(point)?;
+                    self.resolve();
+                    return Ok(true);
+                }
+                let Some(action) = self.action_at(point.x, point.y)? else {
+                    return Ok(false);
+                };
+                self.document
+                    .handle_ui_event(UiEvent::PointerDown(pointer_event(point.x, point.y, true)));
+                self.pressed_action = Some(action);
+                self.resolve();
+                Ok(true)
+            }
+            false if self.pressed_action.is_some() => {
+                let pressed_action = self.pressed_action.take().expect("checked above");
+                self.document
+                    .handle_ui_event(UiEvent::PointerUp(pointer_event(point.x, point.y, false)));
+                let released_action = self.action_at(point.x, point.y)?;
+                if released_action
+                    .as_ref()
+                    .is_some_and(|released| released.id == pressed_action.id)
+                {
+                    self.click_count = self.click_count.saturating_add(1);
+                    let action = pressed_action.action.clone();
+                    if action == LiveAction::SingleOverlayActivate {
+                        self.apply_click_mutation()?;
+                    }
+                    self.pending_action = Some(action);
+                }
+                self.resolve();
+                Ok(true)
+            }
+            false if self.pressed_range.is_some() => {
+                self.update_pressed_range(point)?;
+                self.document
+                    .handle_ui_event(UiEvent::PointerUp(pointer_event(point.x, point.y, false)));
+                self.pressed_range = None;
+                self.resolve();
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn action_at(&self, x: f32, y: f32) -> Result<Option<PendingActivation>, RuntimeError> {
+        let hit_path = crate::hit::control_hit_path(&self.document, x, y);
+        if !self.builtins.is_empty() {
+            for monitor in self.peak_monitors.values().chain(
+                self.repeats
+                    .values()
+                    .flat_map(|repeat| repeat.items.values())
+                    .flat_map(|item| item.peak_monitors.values()),
+            ) {
+                for element in monitor.elements.iter().rev() {
+                    let Some(action) = element.declaration.action else {
+                        continue;
+                    };
+                    if self.node_is_disabled(element.node)? {
+                        continue;
+                    }
+                    if !self.control_is_hit(element.node.slot, &hit_path) {
+                        continue;
+                    }
+                    let Some(operation) = PipeWirePeakOperation::from_action(action) else {
+                        continue;
+                    };
+                    let control = PipeWireControlIdentity {
+                        document_generation: self.document_identity,
+                        locator: PipeWireControlLocator::Peak {
+                            monitor: monitor.identity.locator.clone(),
+                            local_id: element.declaration.local_id.clone(),
+                        },
+                    };
+                    return Ok(Some(PendingActivation {
+                        id: format!(
+                            "peak:{:?}:{}",
+                            monitor.identity.locator, element.declaration.local_id
+                        ),
+                        action: LiveAction::PipeWirePeak(PipeWirePeakActionRequest {
+                            control,
+                            monitor: monitor.identity.clone(),
+                            operation,
+                        }),
+                    }));
+                }
+            }
+            for (repeat_id, repeat) in &self.repeats {
+                if repeat.declaration.source != RepeatSource::PipeWireNodes {
+                    continue;
+                }
+                for item_key in repeat.order.iter().rev() {
+                    let item = &repeat.items[item_key];
+                    for element in item.elements.iter().rev() {
+                        let Some(action) = element.declaration.action else {
+                            continue;
+                        };
+                        if element.declaration.kind != BuiltInElementKind::ActionButton
+                            || self.node_is_disabled(element.node)?
+                        {
+                            continue;
+                        }
+                        if self.control_is_hit(element.node.slot, &hit_path) {
+                            let control = PipeWireControlIdentity {
+                                document_generation: self.document_identity,
+                                locator: PipeWireControlLocator::Repeated {
+                                    repeat_id: repeat_id.clone(),
+                                    item_key: item_key.clone(),
+                                    local_id: element.declaration.local_id.clone(),
+                                },
+                            };
+                            let emitted = match action {
+                                ShellAction::PipeWireDefaultsSetPreferredSink => {
+                                    LiveAction::PipeWireDefault(PipeWireDefaultControlRequest {
+                                        control,
+                                        role: PipeWireDefaultRole::Sink,
+                                        target: PipeWireDefaultTarget::NodeItem {
+                                            source_generation: repeat.source_generation,
+                                            item_key: item_key.clone(),
+                                        },
+                                    })
+                                }
+                                ShellAction::PipeWireDefaultsSetPreferredSource => {
+                                    LiveAction::PipeWireDefault(PipeWireDefaultControlRequest {
+                                        control,
+                                        role: PipeWireDefaultRole::Source,
+                                        target: PipeWireDefaultTarget::NodeItem {
+                                            source_generation: repeat.source_generation,
+                                            item_key: item_key.clone(),
+                                        },
+                                    })
+                                }
+                                _ => LiveAction::PipeWireAudio(PipeWireControlRequest {
+                                    control,
+                                    target: PipeWireAudioTarget::NodeItem {
+                                        source_generation: repeat.source_generation,
+                                        item_key: item_key.clone(),
+                                    },
+                                    operation: pipewire_mute_operation(action)?,
+                                    volume: None,
+                                }),
+                            };
+                            return Ok(Some(PendingActivation {
+                                id: format!(
+                                    "{repeat_id}:{}:{}",
+                                    item_key, element.declaration.local_id
+                                ),
+                                action: emitted,
+                            }));
+                        }
+                    }
+                }
+            }
+            for html_id in self.builtins.action_candidates() {
+                let Some(target) =
+                    self.builtins
+                        .action_target(html_id, &self.document, &self.identities)?
+                else {
+                    continue;
+                };
+                let slot = self.identities.resolve(&self.document, target.node)?;
+                if self.control_is_hit(slot, &hit_path) {
+                    let control = PipeWireControlIdentity {
+                        document_generation: self.document_identity,
+                        locator: PipeWireControlLocator::Element(target.id.html_id.clone()),
+                    };
+                    return Ok(Some(PendingActivation {
+                        id: target.id.html_id.clone(),
+                        action: LiveAction::from_registered(
+                            target.action,
+                            target.target,
+                            target.pipewire_target,
+                            control,
+                        )?,
+                    }));
+                }
+            }
+            return Ok(None);
+        }
+        for (selector, action) in self.kind.actions() {
+            let slot = required_selector(&self.document, selector)?;
+            if self.control_is_hit(slot, &hit_path)
+                && !self.document.get_node(slot).is_some_and(|node| {
+                    node.element_data()
+                        .is_some_and(|element| element.attr(LocalName::from("disabled")).is_some())
+                })
+            {
+                return Ok(Some(PendingActivation {
+                    id: (*selector).to_owned(),
+                    action: action.clone(),
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn range_at(&self, x: f32, y: f32) -> Result<Option<PendingRange>, RuntimeError> {
+        let hit_path = crate::hit::control_hit_path(&self.document, x, y);
+        for (repeat_id, repeat) in &self.repeats {
+            if repeat.declaration.source != RepeatSource::PipeWireNodes {
+                continue;
+            }
+            for item_key in repeat.order.iter().rev() {
+                let item = &repeat.items[item_key];
+                for (contextual_id, contextual) in &item.contextual_repeats {
+                    for channel_item_key in contextual.order.iter().rev() {
+                        let channel = &contextual.items[channel_item_key];
+                        for element in channel.elements.iter().rev() {
+                            let Some(range) = element.declaration.range else {
+                                continue;
+                            };
+                            if self.node_is_disabled(element.node)? {
+                                continue;
+                            }
+                            if self.control_is_hit(element.node.slot, &hit_path) {
+                                return Ok(Some(PendingRange {
+                                    control: PipeWireControlIdentity {
+                                        document_generation: self.document_identity,
+                                        locator: PipeWireControlLocator::Contextual {
+                                            repeat_id: repeat_id.clone(),
+                                            node_item_key: item_key.clone(),
+                                            contextual_id: contextual_id.clone(),
+                                            channel_item_key: channel_item_key.clone(),
+                                            local_id: element.declaration.local_id.clone(),
+                                        },
+                                    },
+                                    target: PipeWireAudioTarget::ChannelItem {
+                                        source_generation: repeat.source_generation,
+                                        node_item_key: item_key.clone(),
+                                        layout_generation: contextual.source_generation,
+                                        channel_item_key: channel_item_key.clone(),
+                                    },
+                                    operation: PipeWireAudioOperation::SetChannelVolume,
+                                    node: element.node,
+                                    range,
+                                    authoritative_value: self
+                                        .node_attribute(element.node, "value")?,
+                                    last_desired: None,
+                                }));
+                            }
+                        }
+                    }
+                }
+                for element in item.elements.iter().rev() {
+                    let Some(range) = element.declaration.range else {
+                        continue;
+                    };
+                    if self.node_is_disabled(element.node)? {
+                        continue;
+                    }
+                    if self.control_is_hit(element.node.slot, &hit_path) {
+                        return Ok(Some(PendingRange {
+                            control: PipeWireControlIdentity {
+                                document_generation: self.document_identity,
+                                locator: PipeWireControlLocator::Repeated {
+                                    repeat_id: repeat_id.clone(),
+                                    item_key: item_key.clone(),
+                                    local_id: element.declaration.local_id.clone(),
+                                },
+                            },
+                            target: PipeWireAudioTarget::NodeItem {
+                                source_generation: repeat.source_generation,
+                                item_key: item_key.clone(),
+                            },
+                            operation: PipeWireAudioOperation::SetVolume,
+                            node: element.node,
+                            range,
+                            authoritative_value: self.node_attribute(element.node, "value")?,
+                            last_desired: None,
+                        }));
+                    }
+                }
+            }
+        }
+        for declaration in self.builtins.declarations() {
+            let Some(range) = declaration.range else {
+                continue;
+            };
+            let node = self
+                .builtins
+                .indexed_node(&declaration.id.html_id)
+                .ok_or_else(|| {
+                    RuntimeError::InvalidMutationTarget(format!(
+                        "range control `#{}` disappeared",
+                        declaration.id.html_id
+                    ))
+                })?;
+            if self.node_is_disabled(node)? {
+                continue;
+            }
+            if self.control_is_hit(node.slot, &hit_path) {
+                return Ok(Some(PendingRange {
+                    control: PipeWireControlIdentity {
+                        document_generation: self.document_identity,
+                        locator: PipeWireControlLocator::Element(declaration.id.html_id.clone()),
+                    },
+                    target: pipewire_audio_target(range.target)?,
+                    operation: PipeWireAudioOperation::SetVolume,
+                    node,
+                    range,
+                    authoritative_value: self.node_attribute(node, "value")?,
+                    last_desired: None,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    fn node_is_disabled(&self, identity: ExperimentalNodeIdentity) -> Result<bool, RuntimeError> {
+        Ok(self.node_attribute(identity, "disabled")?.is_some())
+    }
+
+    fn control_is_hit(&self, slot: usize, hit_path: &[usize]) -> bool {
+        let nearest_control = hit_path.iter().find(|candidate| {
+            self.document.get_node(**candidate).is_some_and(|node| {
+                node.element_data().is_some_and(|element| {
+                    matches!(
+                        element.attr(LocalName::from("data-htm-element")),
+                        Some("action-button" | "range-control")
+                    )
+                })
+            })
+        });
+        nearest_control.map_or_else(|| hit_path.contains(&slot), |hit| *hit == slot)
+            && self
+                .document
+                .get_node(slot)
+                .is_some_and(crate::hit::control_accepts_pointer)
+    }
+
+    fn update_pressed_range(&mut self, point: Point<f32>) -> Result<bool, RuntimeError> {
+        let Some(mut pending) = self.pressed_range.take() else {
+            return Ok(false);
+        };
+        let bounds = self.bounds_for_identity(pending.node)?;
+        let Some(local_x) =
+            crate::hit::captured_control_x(&self.document, pending.node.slot, point.x, point.y)
+        else {
+            // A style change can make the transform singular mid-drag.
+            // Preserve capture for pointer-up, but issue no volume request.
+            self.pressed_range = Some(pending);
+            return Ok(false);
+        };
+        let span = f64::from(bounds.width.max(1.0));
+        let position = (f64::from(local_x) / span).clamp(0.0, 1.0);
+        let minimum = pending.range.minimum.get();
+        let maximum = pending.range.maximum.get();
+        let step = pending.range.step.get();
+        let raw = minimum + position * (maximum - minimum);
+        let steps = ((raw - minimum) / step).round();
+        let desired = (minimum + steps * step).clamp(minimum, maximum);
+        let desired = PipeWireDesiredVolume::new(desired).ok_or_else(|| {
+            RuntimeError::InvalidMutationTarget("range produced an invalid volume".into())
+        })?;
+        let changed = pending.last_desired != Some(desired);
+        if changed {
+            let value = NumericValue::Decimal(desired.get())
+                .format(StateValueFormat::Raw)
+                .map_err(|error| {
+                    RuntimeError::InvalidMutationTarget(format!(
+                        "range value could not be formatted: {error}"
+                    ))
+                })?
+                .value;
+            self.apply_attribute_to_node(pending.node, "value", value.as_deref())?;
+            self.apply_attribute_to_node(
+                pending.node,
+                STATE_ATTRIBUTE,
+                Some(PipeWireControlState::Pending.as_str()),
+            )?;
+            self.pending_action = Some(LiveAction::PipeWireAudio(PipeWireControlRequest {
+                control: pending.control.clone(),
+                target: pending.target.clone(),
+                operation: pending.operation,
+                volume: Some(desired),
+            }));
+            pending.last_desired = Some(desired);
+            self.resolve();
+        }
+        self.pressed_range = Some(pending);
+        Ok(changed)
+    }
+
+    pub(super) fn record_range_authoritative(
+        &mut self,
+        node: ExperimentalNodeIdentity,
+        value: Option<String>,
+    ) {
+        if let Some(pending) = self
+            .pressed_range
+            .as_mut()
+            .filter(|pending| pending.node == node)
+        {
+            pending.authoritative_value = value;
+        }
+    }
+
+    // A removed row no longer has a control to restore.
+    pub(super) fn cancel_range_in_removed_slots(&mut self, slots: &[usize]) {
+        if self
+            .pressed_range
+            .as_ref()
+            .is_some_and(|range| slots.contains(&range.node.slot))
+        {
+            self.pressed_range = None;
+            self.pending_action = None;
+        }
+    }
+
+    // A disabled control still exists. Restore its last confirmed value and
+    // discard only a pending request for this same control.
+    pub(super) fn cancel_disabled_range(
+        &mut self,
+        identity: ExperimentalNodeIdentity,
+    ) -> Result<bool, RuntimeError> {
+        let Some(range) = self.pressed_range.take_if(|range| range.node == identity) else {
+            return Ok(false);
+        };
+        if matches!(
+            self.pending_action.as_ref(),
+            Some(LiveAction::PipeWireAudio(request)) if request.control == range.control
+        ) {
+            self.pending_action = None;
+        }
+        self.apply_attribute_to_node(identity, "value", range.authoritative_value.as_deref())
+    }
+}
+
+fn checked_point(x: f64, y: f64) -> Result<Point<f32>, RuntimeError> {
+    if !x.is_finite() || !y.is_finite() {
+        return Err(RuntimeError::InvalidMutationTarget(
+            "pointer coordinates must be finite".into(),
+        ));
+    }
+    Ok(Point {
+        x: x as f32,
+        y: y as f32,
+    })
+}
+
+fn pointer_event(x: f32, y: f32, pressed: bool) -> BlitzPointerEvent {
+    BlitzPointerEvent {
+        id: BlitzPointerId::Mouse,
+        is_primary: true,
+        coords: PointerCoords {
+            page_x: x,
+            page_y: y,
+            client_x: x,
+            client_y: y,
+            screen_x: x,
+            screen_y: y,
+        },
+        button: MouseEventButton::Main,
+        buttons: if pressed {
+            MouseEventButtons::Primary
+        } else {
+            MouseEventButtons::None
+        },
+        mods: Default::default(),
+        details: PointerDetails {
+            pressure: if pressed { 0.5 } else { 0.0 },
+            ..Default::default()
+        },
+        element: Point { x, y },
+        active_pointers: Default::default(),
+    }
+}
