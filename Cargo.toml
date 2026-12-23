@@ -38,7 +38,8 @@ skrifa = "=0.42.1"
 stylo = { version = "=0.19.0", package = "stylo" }
 stylo_traits = "=0.19.0"
 svgtypes = "=0.16.1"
-usvg = { version = "=0.46.0", default-features = false }
+# component_svg installs a rejecting FontResolver and an empty font database.
+usvg = { version = "=0.46.0", default-features = false, features = ["text"] }
 url = "=2.5.9"
 vello = { version = "=0.9.0", default-features = false, features = ["wgpu_default"] }
 wayland-client = { version = "=0.31.14" }

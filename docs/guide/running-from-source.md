@@ -4,15 +4,30 @@ HTMShell currently runs from its Cargo workspace. There is no packaged installat
 
 ## Requirements
 
-- Rust 1.99.0 and Cargo for the pinned validation toolchain
-- A C linker and `pkg-config`
-- Development files for the system `libdbus-1` library
-- Development headers and libraries for `libpipewire-0.3` and `libspa-0.2`
-- Clang and `libclang`, used to generate the PipeWire and SPA Rust bindings
-- DejaVu Sans fonts for the reference pixel tests
+For all Linux builds, install Rust 1.99.0 with Cargo, a C toolchain
+(compiler and linker), `pkg-config`, and the Fontconfig development files
+(`fontconfig`). Install DejaVu Sans for the reference pixel tests.
 
-These are build-time requirements, including for a CPU-only build. PipeWire is a
-host build dependency even when no audio service is used at runtime.
+The full workspace and `htmshell-live` also need these build dependencies,
+even for CPU rendering or manifest validation without a running audio service:
+
+- D-Bus development files (`dbus-1`)
+- PipeWire and SPA headers and libraries (`libpipewire-0.3` and `libspa-0.2`)
+- Clang and `libclang` to generate the PipeWire and SPA Rust bindings
+
+Check that `pkg-config` can find the libraries for a full build:
+
+```sh
+pkg-config --modversion fontconfig dbus-1 libpipewire-0.3 libspa-0.2
+```
+
+If you only need local document rendering, build the standalone headless
+tool instead. It uses Fontconfig but does not build the host, D-Bus or
+PipeWire bindings, or require a Wayland session:
+
+```sh
+cargo build -p htm-headless --locked
+```
 
 Running native surfaces additionally requires a Wayland compositor with layer
 shell, an ARGB8888 shared-memory buffer format and a seat with a pointer.
