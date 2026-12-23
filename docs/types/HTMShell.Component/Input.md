@@ -134,7 +134,7 @@ input.<name>
 
 This namespace is instance-local and does not exist in root documents. A nested component receives only explicitly assigned values. It does not inherit or discover parent or sibling inputs. A component may statically forward a resource-reference value when the parent accepted-kind set is a subset of the child set. It may statically forward a state-reference value when both declarations use the exact same `valueType`, or an action-reference value when both declarations are action references.
 
-Three existing display declarations can consume compatible local values:
+Three existing display declarations can consume compatible literal inputs:
 
 | Consumer | Compatible input types |
 | --- | --- |
@@ -148,7 +148,7 @@ State-reference inputs use a narrower exact compatibility table:
 | --- | --- |
 | `state-text` with `data-htm-bind="input.name"` | `string` |
 | `state-token` with `data-htm-bind="input.name"` | `token` |
-| `state-value` with `data-htm-bind="input.name"` | `number` |
+| `state-value` with `data-htm-bind="input.name"` | `number`, raw or [source-compatible percent](StateReferenceInput.md#percentage-format) |
 | Component-owned `button` with `data-htm-enabled-bind="input.name"` | `boolean` |
 
 Example:

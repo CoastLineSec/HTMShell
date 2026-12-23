@@ -90,11 +90,28 @@ The existing finite state consumers accept `input.<name>` only in these combinat
 | `data` | `data-htm-element="state-value" data-htm-bind="input.name"` | `number` |
 | `button` | `data-htm-enabled-bind="input.name"` | `boolean` |
 
-The numeric consumer uses the existing raw numeric format. A device row consuming `item:percentage` or a channel row consuming `item:volume` may also use `data-htm-format="percent"`, with the source's existing percentage or ratio semantics. The Boolean consumer applies the existing enabled/disabled projection to an ordinary component-owned button and does not add action authority. `clock-text` keeps its authored format and time-zone contract and does not consume a state-reference input.
+Numeric consumers default to `raw`. See [percentage format](#percentage-format) for the other supported display option. The Boolean consumer applies the existing enabled/disabled projection to an ordinary component-owned button and does not add action authority. `clock-text` keeps its authored format and time-zone contract and does not consume a state-reference input.
 
 The binding is valid only in component-owned or fallback markup. Projected caller nodes retain caller scope. Siblings cannot inspect one another's inputs, and nested components require explicit forwarding. One state input may feed several compatible consumers.
 
 The `input.<name>` form is not a general expression, string interpolation, ordinary attribute binding, CSS value, range value, or peak-monitor binding. It reads the passed projection, without granting access to a repeat's context.
+
+## Percentage format
+
+A numeric `state-value` can set `data-htm-format="percent"` for these sources:
+
+| Units | Surface alias sources | Repeat row assignment |
+| --- | --- | --- |
+| Percentage points, `75` displays as `75%` | `battery.percentage`, `battery.health_percentage` | `item:percentage` |
+| Volume ratio, `0.75` displays as `75%` | `pipewire.default_sink.volume`, `pipewire.default_source.volume`, `pipewire.configured_sink.volume`, `pipewire.configured_source.volume` | `item:volume` |
+
+The display rounds to a whole percent without clamping amplified volume.
+The `data` element's `value` stays in the source's original units. Unknown
+readings show a dash and have no `value`. Each consumer uses its own format.
+
+Preparation checks each resolved source, including forwarded scalar references.
+One incompatible assignment rejects the candidate. A numeric type alone is
+not enough. See the [reusable percentage widget](../../guide/components.md#reusable-percentage-widget).
 
 ## Eligible scalar sources
 

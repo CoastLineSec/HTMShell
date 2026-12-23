@@ -2421,7 +2421,7 @@ impl BuiltInElementIndex {
                         Some(binding),
                         Some(StateValueKind::Value),
                         None,
-                        Some(StateValueFormat::Raw),
+                        Some(consumer.value_format()),
                     ),
                     ComponentInputConsumerKind::BooleanEnabled => (
                         BuiltInElementKind::StateText,
@@ -5016,7 +5016,7 @@ fn subtree_node_count(document: &HtmlDocument, root: usize) -> Result<usize, Run
     Ok(count)
 }
 
-fn item_value_formats(binding: ItemBindingKey) -> &'static [StateValueFormat] {
+pub(crate) fn item_value_formats(binding: ItemBindingKey) -> &'static [StateValueFormat] {
     match binding {
         ItemBindingKey::Energy | ItemBindingKey::EnergyCapacity => {
             &[StateValueFormat::Raw, StateValueFormat::Energy]

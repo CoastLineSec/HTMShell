@@ -1,7 +1,8 @@
 use htm_runtime::{
     ComponentInputType, ComponentStateValueType, LiveDocument, LiveDocumentKind,
     MAX_STATE_REFERENCE_VALUES_PER_PREPARED_ROOT, MAX_SURFACE_STATE_REFERENCES, NumericValue,
-    PackageErrorKind, PackageSnapshotLoader, StateBindingKey, StateToken,
+    PackageErrorKind, PackageSnapshotLoader, ProviderUpdateBatch, StateBindingKey, StateToken,
+    StateValueFormat,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -399,6 +400,150 @@ fn all_four_state_projections_use_the_existing_finite_consumers() {
             .changed_elements,
         1
     );
+}
+
+fn percentage_widgets(fixture: &Fixture, direct: StateBindingKey, forwarded: StateBindingKey) {
+    let inputs = format!("[{}]", state_input("amount", "number"));
+    fixture.package(
+        &format!("[{},{}]", export("percent-label", &inputs), export("label-wrapper", &inputs)),
+        r#"
+          <template data-htm-component="percent-label">
+            <data data-htm-element="state-value" data-htm-bind="input.amount"></data>
+            <data data-htm-element="state-value" data-htm-bind="input.amount" data-htm-format="percent"></data>
+          </template>
+          <template data-htm-component="label-wrapper">
+            <htm-use component="percent-label" input-amount="input:amount"></htm-use>
+          </template>
+        "#,
+        &format!(r#"[
+          {{"name":"first","source":"{}","valueType":"number"}},
+          {{"name":"second","source":"{}","valueType":"number"}}
+        ]"#, direct.as_str(), forwarded.as_str()),
+        "[]",
+        r#"
+          <htm-use component="percent-label" input-amount="state:first"></htm-use>
+          <htm-use component="label-wrapper" input-amount="state:second"></htm-use>
+        "#,
+    );
+}
+
+#[test]
+fn component_percent_preserves_source_units_through_forwarding_and_recovery() {
+    use StateBindingKey::*;
+    let fixture = Fixture::new();
+    for (battery, volume) in [
+        (BatteryPercentage, PipeWireDefaultSinkVolume),
+        (BatteryHealthPercentage, PipeWireDefaultSourceVolume),
+        (BatteryPercentage, PipeWireConfiguredSinkVolume),
+        (BatteryHealthPercentage, PipeWireConfiguredSourceVolume),
+    ] {
+        if battery == BatteryPercentage {
+            percentage_widgets(&fixture, battery, volume);
+        } else {
+            percentage_widgets(&fixture, volume, battery);
+        }
+        let snapshot = PackageSnapshotLoader::new()
+            .load_manifest(fixture.root.join("shell.json"))
+            .unwrap();
+        let panel = snapshot
+            .root_manifest()
+            .unwrap()
+            .surfaces
+            .iter()
+            .find(|surface| surface.id() == "panel")
+            .unwrap();
+        let mut live = LiveDocument::load_surface_snapshot(
+            Arc::clone(&snapshot),
+            panel,
+            LiveDocumentKind::Panel,
+            480,
+            96,
+        )
+        .unwrap();
+        let declarations = live.built_in_declarations();
+        let text = |live: &LiveDocument, key, format| {
+            let target = declarations
+                .iter()
+                .find(|d| d.binding == Some(key) && d.value_format == Some(format))
+                .unwrap();
+            live.element_text(&target.id.html_id).unwrap()
+        };
+        for key in [battery, volume] {
+            assert_eq!(live.value_binding_target_count(key), 2);
+        }
+        let values = [
+            (battery, NumericValue::Integer(75)),
+            (volume, NumericValue::Decimal(0.75)),
+        ];
+        let batch = || ProviderUpdateBatch {
+            values: &values,
+            ..Default::default()
+        };
+        let before = live.measurements().resolve_count;
+        assert_eq!(
+            live.apply_provider_batch(batch()).unwrap().changed_elements,
+            4
+        );
+        assert_eq!(
+            live.apply_provider_batch(batch()).unwrap().changed_elements,
+            0
+        );
+        assert_eq!(live.measurements().resolve_count, before + 1);
+        assert_eq!(text(&live, battery, StateValueFormat::Raw), "75");
+        assert_eq!(text(&live, volume, StateValueFormat::Raw), "0.75");
+        // The text still rounds to 75%, but both consumers' numeric values change.
+        let change = live
+            .apply_bound_values(&[(volume, NumericValue::Decimal(0.751))])
+            .unwrap();
+        assert_eq!(change.changed_elements, 2);
+        for key in [battery, volume] {
+            assert_eq!(text(&live, key, StateValueFormat::Percent), "75%");
+            live.apply_bound_values(&[(key, NumericValue::Unknown)])
+                .unwrap();
+            assert_eq!(text(&live, key, StateValueFormat::Percent), "\u{2014}");
+        }
+        live.apply_bound_values(&[
+            (battery, NumericValue::Decimal(82.7)),
+            (volume, NumericValue::Decimal(1.25)),
+        ])
+        .unwrap();
+        assert_eq!(text(&live, battery, StateValueFormat::Percent), "83%");
+        assert_eq!(text(&live, volume, StateValueFormat::Percent), "125%");
+        // A bad battery percentage rejects the batch before applying the volume change.
+        let invalid = ProviderUpdateBatch {
+            values: &[
+                (volume, NumericValue::Decimal(0.25)),
+                (battery, NumericValue::Integer(125)),
+            ],
+            ..Default::default()
+        };
+        assert!(live.apply_provider_batch(invalid).is_err());
+        assert_eq!(text(&live, volume, StateValueFormat::Percent), "125%");
+    }
+}
+
+#[test]
+fn component_percent_rejects_each_incompatible_assignment_before_publication() {
+    use StateBindingKey::*;
+    let fixture = Fixture::new();
+    let mut loader = PackageSnapshotLoader::new();
+    let path = fixture.root.join("shell.json");
+    percentage_widgets(&fixture, BatteryPercentage, PipeWireDefaultSinkVolume);
+    let first = loader.load_manifest(&path).unwrap();
+    for (direct, forwarded, invalid) in [
+        (UPowerDeviceCount, BatteryPercentage, UPowerDeviceCount),
+        (BatteryPercentage, UPowerDeviceCount, UPowerDeviceCount),
+        (BatteryPercentage, BatteryEnergy, BatteryEnergy),
+    ] {
+        percentage_widgets(&fixture, direct, forwarded);
+        let error = loader.load_manifest(&path).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            PackageErrorKind::ComponentInputConsumerTypeMismatch
+        );
+        assert!(error.to_string().contains(invalid.as_str()), "{error}");
+        assert!(Arc::ptr_eq(loader.current().unwrap(), &first));
+    }
 }
 
 #[test]

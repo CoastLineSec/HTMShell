@@ -178,7 +178,7 @@ shared across instances and outputs. Instance and consumer ownership remain
 local. Concrete resource-, state-, and action-reference values are specialized separately
 for each document and are not shared as literal maps.
 
-Components consume a value only through their nearest host's `input.<name>` namespace. `state-text` can display the canonical value of all six types, `state-token` accepts `token` and `boolean`, and `state-value` accepts `number` with raw formatting. These local consumers create no global state key, subscription, action lookup, or native-service demand:
+Components consume a literal value only through their nearest host's `input.<name>` namespace. `state-text` can display the canonical value of all six types, `state-token` accepts `token` and `boolean`, and `state-value` accepts `number` with raw formatting. These local consumers create no global state key, subscription, action lookup, or native-service demand:
 
 ```html
 <template data-htm-component="status-card">
@@ -288,6 +288,60 @@ Component-owned and fallback nodes consume a received value through the existing
 Candidate preparation resolves authorization, assignment, forwarding, and consumer plans without activating subscriptions. Live bindings activate after publication and reuse the existing provider snapshots, demand accounting, equal-value suppression, batching, and output-local frame scheduling. Temporary provider unavailability preserves the binding and uses the source's existing typed unavailable projection. Closed retained overlays may retain demand and update retained DOM state but present no frames while closed.
 
 See the [state-reference input reference](../types/HTMShell.Component/StateReferenceInput.md) for the eligible source table, exact consumer compatibility, identities, lifecycle, and limits.
+
+### Reusable percentage widget
+
+One widget can show both battery charge and audio volume. The surface chooses
+the source, and the widget chooses how to display it. Add this entry to the
+`components` array of a schema version 2 shell:
+
+```json
+{
+  "name": "percent-label",
+  "source": "components/percent-label.html",
+  "inputs": [
+    {"name": "amount", "type": "state-reference", "valueType": "number", "required": true}
+  ],
+  "slots": [], "styles": [], "resources": []
+}
+```
+
+In `components/percent-label.html`, request a percentage on the numeric consumer:
+
+```html
+<template data-htm-component="percent-label">
+  <data data-htm-element="state-value"
+        data-htm-bind="input.amount"
+        data-htm-format="percent"></data>
+</template>
+```
+
+### Use the percentage widget
+
+Set the panel's `stateReferences` array to:
+
+```json
+[
+  {"name": "charge", "source": "battery.percentage", "valueType": "number"},
+  {"name": "volume", "source": "pipewire.default_sink.volume", "valueType": "number"}
+]
+```
+
+Place both instances inside the panel root:
+
+```html
+Battery: <htm-use component="percent-label" input-amount="state:charge"></htm-use>
+Volume: <htm-use component="percent-label" input-amount="state:volume"></htm-use>
+```
+
+Battery `75` and volume `0.75` both display `75%`. Amplified volume `1.25`
+displays `125%`. An unavailable reading shows a dash. Omit `data-htm-format`
+for the raw number. Each consumer makes this choice independently.
+
+Forwarding with `input:amount` preserves the original units. Every use must
+resolve to a [percentage-compatible source](../types/HTMShell.Component/StateReferenceInput.md#percentage-format).
+Passing a count such as `upower.device_count` rejects the package before
+publication, even if another instance uses a valid source.
 
 ## Action-reference inputs
 

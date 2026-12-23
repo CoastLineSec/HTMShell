@@ -237,6 +237,12 @@ relationships expose the node chosen by current policy. Configured
 relationships expose the metadata preference, including when policy has not
 made it actual.
 
+To display a default volume in a [reusable percentage widget](components.md#reusable-percentage-widget),
+authorize the default or configured sink or source's `.volume` key on the surface.
+Pass it as a numeric state reference and use `data-htm-format="percent"` on
+the component's `state-value`. A volume of `0.75` displays as `75%` and `1.25`
+as `125%`. The widget receives no volume control authority.
+
 ## Preferred defaults
 
 Inside `pipewire.nodes`, eligible nodes expose

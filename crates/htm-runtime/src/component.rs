@@ -2370,7 +2370,8 @@ pub struct ComponentInputConsumerRecord {
     input: ComponentInputName,
     state_reference: Option<Arc<ComponentStateReferenceValue>>,
     state_binding_id: Option<Arc<str>>,
-    item_state_binding: Option<(ItemBindingKey, StateValueFormat)>,
+    item_state_key: Option<ItemBindingKey>,
+    value_format: StateValueFormat,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2438,7 +2439,14 @@ impl ComponentInputConsumerRecord {
     }
 
     pub const fn item_state_binding(&self) -> Option<(ItemBindingKey, StateValueFormat)> {
-        self.item_state_binding
+        match self.item_state_key {
+            Some(key) => Some((key, self.value_format)),
+            None => None,
+        }
+    }
+
+    pub(crate) const fn value_format(&self) -> StateValueFormat {
+        self.value_format
     }
 
     pub(crate) fn clone_item_row(
@@ -4462,7 +4470,7 @@ fn validate_component_input_consumer(
             if kind == ComponentInputConsumerKind::StateValue
                 && declaration.input_type() == ComponentInputType::StateReference =>
         {
-            // The prepared invocation must prove an item:percentage source.
+            // Only the prepared invocation knows the source behind a forwarded input.
             StateValueFormat::Percent
         }
         Some(value) => {
@@ -4470,7 +4478,7 @@ fn validate_component_input_consumer(
                 PackageErrorKind::ComponentInputConsumerTypeMismatch,
                 owner,
                 logical_source,
-                format!("component state-value supports only raw format, not `{value}`"),
+                format!("unsupported format `{value}` for component input `{input}`"),
             ));
         }
     };
@@ -6405,19 +6413,27 @@ fn validate_prepared_expansion(
                     ..
                 } => {
                     let assigned = current_inputs.get(input);
-                    if *value_format == StateValueFormat::Percent
-                        && !matches!(
-                            assigned,
-                            Some(ValidationInputValue::ItemState(
-                                ComponentRepeatItemField::Percentage
-                                    | ComponentRepeatItemField::Volume
-                            ))
-                        )
-                    {
-                        return Err(PackageLoadError::new(
-                            PackageErrorKind::ComponentInputConsumerTypeMismatch,
-                            "component percent format requires an `item:percentage` or `item:volume` assignment",
-                        ));
+                    if *value_format != StateValueFormat::Raw {
+                        let (source, allowed) = match assigned {
+                            Some(ValidationInputValue::State(auth)) => (
+                                auth.source().as_str(),
+                                auth.source().allowed_value_formats(),
+                            ),
+                            Some(ValidationInputValue::ItemState(field)) => (
+                                field.assignment(),
+                                crate::builtin::item_value_formats(field.binding_key()),
+                            ),
+                            _ => ("unresolved", &[][..]),
+                        };
+                        if !allowed.contains(value_format) {
+                            return Err(PackageLoadError::new(
+                                PackageErrorKind::ComponentInputConsumerTypeMismatch,
+                                format!(
+                                    "component input `{input}` cannot use format `{}` with source `{source}`",
+                                    value_format.as_str()
+                                ),
+                            ));
+                        }
                     }
                     let live_type = match assigned {
                         Some(ValidationInputValue::State(authorization)) => {
@@ -6734,7 +6750,8 @@ fn instantiate_nodes(
                             source_ordinal
                         ))),
                         state_reference: Some(reference),
-                        item_state_binding: None,
+                        item_state_key: None,
+                        value_format: StateValueFormat::Raw,
                     });
                 }
                 created.push(slot);
@@ -6933,13 +6950,11 @@ fn instantiate_nodes(
                     ComponentInputValue::StateReference(value) => Some(Arc::clone(value)),
                     _ => None,
                 };
-                let item_state_binding = match value {
-                    ComponentInputValue::ItemStateReference(field) => {
-                        Some((field.binding_key(), *value_format))
-                    }
+                let item_state_key = match value {
+                    ComponentInputValue::ItemStateReference(field) => Some(field.binding_key()),
                     _ => None,
                 };
-                let materialized = if state_reference.is_none() && item_state_binding.is_none() {
+                let materialized = if state_reference.is_none() && item_state_key.is_none() {
                     Some(materialize_component_input(
                         *consumer_kind,
                         value,
@@ -6983,7 +6998,7 @@ fn instantiate_nodes(
                         source_ordinal
                     ))
                 });
-                if state_reference.is_some() || item_state_binding.is_some() {
+                if state_reference.is_some() || item_state_key.is_some() {
                     increment_state_consumer_binding_count(&mut state.state_consumer_bindings)?;
                 }
                 state.input_consumers.push(ComponentInputConsumerRecord {
@@ -6994,7 +7009,8 @@ fn instantiate_nodes(
                     input: input.clone(),
                     state_reference,
                     state_binding_id,
-                    item_state_binding,
+                    item_state_key,
+                    value_format: *value_format,
                 });
                 created.push(slot);
             }

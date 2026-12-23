@@ -19,6 +19,10 @@ The aggregate display device provides the `battery.*` keys. `upower.on_battery` 
 A desktop without a battery reports `No battery`. Missing UPower reports `Battery unavailable`. Neither state stops the shell.
 In both cases `battery.percentage` displays a dash as text and reports an unknown numeric value. A present battery can report a fractional numeric percentage even when the text rounds to a whole percent.
 
+For a [reusable percentage widget](components.md#reusable-percentage-widget),
+pass `battery.percentage` or `battery.health_percentage` as a numeric state
+reference. Both are already in percentage points: `75` displays as `75%`.
+
 ## Devices
 
 Use a standard inert `template` to render every connected UPower device:

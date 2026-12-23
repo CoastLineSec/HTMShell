@@ -230,17 +230,35 @@ fn first_shell_and_component_walkthroughs_render_as_written() {
     let definitions: serde_json::Value =
         serde_json::from_str(snippet(&reference, "Component definition", "json")).unwrap();
     let first: serde_json::Value = serde_json::from_str(json).unwrap();
+    let percentage = "Reusable percentage widget";
+    let usage = "Use the percentage widget";
+    let widget: serde_json::Value =
+        serde_json::from_str(snippet(&guide, percentage, "json")).unwrap();
+    fs::write(
+        path.join("components/percent-label.html"),
+        snippet(&guide, percentage, "html"),
+    )
+    .unwrap();
     let mut shell = serde_json::json!({
         "version": 2, "package": {"id":"org.example.demo", "kind":"shell"},
         "dependencies": [{"id":"org.example.controls","alias":"controls","path":"controls"}],
         "surfaces": first["surfaces"], "components": definitions["components"]
     });
+    shell["components"].as_array_mut().unwrap().push(widget);
+    let panel_entry = shell["surfaces"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|surface| surface["kind"] == "panel")
+        .unwrap();
+    panel_entry["stateReferences"] = serde_json::from_str(snippet(&guide, usage, "json")).unwrap();
     fs::write(&manifest, shell.to_string()).unwrap();
     let uses = format!(
-        "{}{}{}",
+        "{}{}{}{}",
         snippet(&guide, "Instantiate a component", "html"),
         snippet(&guide, "Use a library component", "html"),
-        snippet(&reference, "Component use", "html")
+        snippet(&reference, "Component use", "html"),
+        snippet(&guide, usage, "html")
     );
     let (main, tail) = panel
         .split_once("</main>")
@@ -860,7 +878,23 @@ fn component_documentation_matches_the_composition_contract() {
     for action in COMPONENT_ACTION_REFERENCE_ACTIONS {
         assert!(action_input_reference.contains(&format!("`{}`", action.as_str())));
     }
+    let percent = state_input_reference
+        .split_once("## Percentage format\n")
+        .unwrap()
+        .1
+        .split_once("\n## ")
+        .unwrap()
+        .0;
     for key in StateBindingKey::ALL {
+        assert_eq!(
+            percent
+                .lines()
+                .any(|row| row.starts_with('|') && row.contains(&format!("`{}`", key.as_str()))),
+            key.allowed_value_formats()
+                .contains(&StateValueFormat::Percent),
+            "percentage sources disagree for {}",
+            key.as_str()
+        );
         let accepted = [
             (StateValueKind::Text, "string"),
             (StateValueKind::Value, "number"),
