@@ -1,6 +1,7 @@
 # Running from source
 
-HTMShell currently runs from its Cargo workspace. There is no packaged installation.
+Build HTMShell from its Cargo workspace. You can run it there or
+[keep a local copy](#local-install-and-rollback). There is no distribution package.
 
 ## Requirements
 
@@ -75,6 +76,62 @@ From the repository root:
 ```sh
 cargo build --workspace --locked
 ```
+
+## Local install and rollback
+
+Start at the root of a fresh checkout with the pinned compiler and the
+requirements above. Fetch the locked dependencies once, then build the CPU
+release and test it without opening windows:
+
+```sh
+cargo fetch --locked
+cargo build -p htmshell-live --release --locked --offline --target-dir target
+scripts/smoke-local-install.sh target/release/htmshell-live
+```
+
+The [smoke test](../../scripts/smoke-local-install.sh) needs Bash, GNU
+coreutils, awk, grep and a temporary directory that permits execution.
+It installs a disposable copy, assembles the [first tutorial](first-shell.md)
+from its snippets and PNG, and checks it from an empty working directory.
+It then validates the [package graph](../../examples/package-graph/shell.json),
+checks that an update missing the nested library manifest fails with
+`DependencyMissing`, and validates the previous copy again. Look for
+`local install and rollback passed`. The test removes its own temporary tree.
+
+To keep a copy, run this from the same checkout. Each run creates a new
+directory under your home directory, leaving earlier copies untouched:
+
+```sh
+(
+  set -eu
+  release="$(mktemp -d -- "$HOME/htmshell.XXXXXXXX")"
+  printf 'Release directory: %s\n' "$release"
+  install -Dm755 target/release/htmshell-live "$release/bin/htmshell-live"
+  cp -R examples/package-graph "$release/shell"
+  cd /
+  "$release/bin/htmshell-live" manifest "$release/shell/shell.json" --validate-live
+)
+```
+
+Expect `manifest_validation=live`, `package_count=3` and `surface_templates=2`.
+Copy the whole shell directory, including HTML, CSS, assets and both
+[local libraries](packages.md#local-resolution). Do not symlink the package
+root or its dependencies. The paths inside the package stay relative.
+Running the copy needs the host's runtime libraries, but not Cargo or the
+checkout. Moving it to another machine requires a compatible Linux system.
+
+Save the printed path for each working release. To check one again from
+any directory, set `release` to that absolute path and run:
+
+```sh
+"$release/bin/htmshell-live" manifest "$release/shell/shell.json" --validate-live
+```
+
+If a new copy fails, leave the old one in use. To roll back after a switch,
+stop the new process and select the previous directory for **both** the
+executable and the shell. Repeat the check above. Only remove
+`--validate-live` to [launch native surfaces](#run-an-example) in a Wayland
+session. This is a manual restart, not an automatic update or live reload.
 
 ## Validate a manifest
 

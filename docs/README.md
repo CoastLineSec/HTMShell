@@ -9,6 +9,7 @@ Follow the [step-by-step guide](guide/README.md) or go directly to a topic:
 - [Introduction](guide/introduction.md)
 - [Building a shell if you know Quickshell](guide/from-quickshell.md)
 - [Running from source](guide/running-from-source.md)
+- [Local install and rollback](guide/running-from-source.md#local-install-and-rollback)
 - [Create the first shell](guide/first-shell.md)
 - [Lay out a panel and an overlay](guide/layout.md)
 - [Local packages](guide/packages.md)

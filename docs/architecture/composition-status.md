@@ -30,6 +30,10 @@ Only schema 2 exposes component definitions and local libraries. Neither
 schema enables dynamic input rebinding. Replacement preserves compatible
 host state, not document identities. See [the edit and recovery walkthrough](../guide/reload-a-shell.md).
 
+An [installed local copy](../guide/running-from-source.md#local-install-and-rollback)
+uses the same manifest entry points. Validating it from outside the checkout
+checks the copied package, not native presentation or desktop integration.
+
 ## What needs live verification
 
 Required typed state-reference inputs are implemented and experimental. The
@@ -47,8 +51,10 @@ closed. Live output reconnect and scale changes still require direct checks
 on the target compositor.
 
 Required parameterless action-reference inputs provide surface-local aliases,
-explicit assignment, static forwarding, and component-owned primary-pointer
-`action-button` consumers for 14 existing finite actions. Their source and exact
+explicit assignment, static forwarding, and component-owned `action-button`
+consumers for 14 existing finite actions. A primary click or
+[opted-in overlay keyboard activation](../guide/surfaces.md#keyboard-navigation)
+uses the same resolved action. Their source and exact
 target authority remain with the host or provider. Native visible action
 acceptance requires direct user verification; the presence of syntax or an
 example does not establish it.

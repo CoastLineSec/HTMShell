@@ -80,3 +80,10 @@ during development, use [`--watch`](docs/guide/running-from-source.md#watch-pack
 Ordinary runs do not watch files. See
 [composition status](docs/architecture/composition-status.md) for the limits
 of current support and live testing.
+
+## Run locally
+
+[Build from source](docs/guide/running-from-source.md) and try the
+[first shell](docs/guide/first-shell.md). To run outside the checkout,
+[keep the executable and its shell package together](docs/guide/running-from-source.md#local-install-and-rollback).
+You can validate a new copy before replacing a working one.
