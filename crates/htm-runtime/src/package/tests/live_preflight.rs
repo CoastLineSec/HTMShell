@@ -424,3 +424,62 @@ fn legacy_host_mutations_need_direct_text_and_id_buttons_in_each_document() {
     fs::write(fixture.root.join("overlay.html"), overlay).unwrap();
     publish(&mut loader, &fixture).unwrap();
 }
+
+#[test]
+fn overlay_keyboard_is_explicit_and_requires_restart_in_both_schemas() {
+    use crate::OverlayKeyboard;
+    let fixture = fixture();
+    for source in [v1("demo"), v2_shell("org.example.live", None, "[]")] {
+        let with_policy = |value: &str| {
+            source.replace(
+                r#""initiallyOpen""#,
+                &format!(r#""keyboardInteractivity":{value},"initiallyOpen""#),
+            )
+        };
+        let policy = |manifest: &ValidatedManifest| {
+            manifest
+                .manifest()
+                .surfaces
+                .iter()
+                .find_map(|s| s.overlay())
+                .unwrap()
+                .keyboard_interactivity
+        };
+        fs::write(fixture.manifest(), &source).unwrap();
+        let original = ValidatedManifest::load_live(fixture.manifest()).unwrap();
+        assert_eq!(policy(&original), OverlayKeyboard::None);
+        fs::write(fixture.manifest(), with_policy(r#""none""#)).unwrap();
+        assert_eq!(
+            policy(&original.prepare_replacement().unwrap()),
+            OverlayKeyboard::None
+        );
+        fs::write(fixture.manifest(), with_policy(r#""on-demand""#)).unwrap();
+        let opted = ValidatedManifest::load_live(fixture.manifest()).unwrap();
+        assert_eq!(policy(&opted), OverlayKeyboard::OnDemand);
+        assert!(
+            original
+                .prepare_replacement()
+                .unwrap_err()
+                .to_string()
+                .contains("restart")
+        );
+        fs::write(fixture.manifest(), &source).unwrap();
+        assert!(opted.prepare_replacement().is_err());
+        for value in [
+            "true",
+            "null",
+            r#""exclusive""#,
+            r#""onDemand""#,
+            r#"{"on-demand":null}"#,
+        ] {
+            fs::write(fixture.manifest(), with_policy(value)).unwrap();
+            assert!(
+                ValidatedManifest::load(fixture.manifest()).is_err(),
+                "{value}"
+            );
+        }
+        let panel = source.replace(r#""edge""#, r#""keyboardInteractivity":"on-demand","edge""#);
+        fs::write(fixture.manifest(), panel).unwrap();
+        assert!(ValidatedManifest::load(fixture.manifest()).is_err());
+    }
+}

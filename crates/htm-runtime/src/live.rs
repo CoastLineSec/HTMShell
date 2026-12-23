@@ -42,6 +42,7 @@ use std::time::Instant;
 mod input_region;
 #[cfg(test)]
 mod input_region_tests;
+mod keyboard;
 #[cfg(test)]
 mod legacy_tests;
 mod markup;
@@ -259,7 +260,7 @@ pub enum LiveAction {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingActivation {
-    id: String,
+    node: ExperimentalNodeIdentity,
     action: LiveAction,
 }
 
@@ -706,6 +707,7 @@ pub struct LiveDocument {
     kind: LiveDocumentKind,
     last_pointer: Option<Point<f32>>,
     scrolled_nodes: BTreeSet<ExperimentalNodeIdentity>,
+    keyboard_focus: Option<ExperimentalNodeIdentity>,
     pressed_action: Option<PendingActivation>,
     pressed_range: Option<PendingRange>,
     default_range_sink_key: Option<String>,
@@ -1618,6 +1620,7 @@ impl LiveDocument {
             kind,
             last_pointer: None,
             scrolled_nodes: BTreeSet::new(),
+            keyboard_focus: None,
             pressed_action: None,
             pressed_range: None,
             default_range_sink_key: None,
@@ -1962,11 +1965,12 @@ impl LiveDocument {
             LiveDocumentKind::Panel => vec![self.bounds_for(selector)?],
             LiveDocumentKind::SingleOverlay | LiveDocumentKind::TransientOverlay => {
                 let slot = required_selector(&self.document, selector)?;
-                input_region::overlay_card(
+                input_region::viewport_box(
                     &self.document,
                     slot,
                     plan.logical_width,
                     plan.logical_height,
+                    false,
                 )
                 .into_iter()
                 .collect()
@@ -4896,7 +4900,7 @@ impl LiveDocument {
             return Ok(());
         };
         let slots = self.identities.subtree_slots(&self.document, item.root)?;
-        self.cancel_range_in_removed_slots(&slots);
+        self.cancel_input_in_removed_slots(&slots);
         let root = self.identities.resolve(&self.document, item.root)?;
         self.document.mutate().remove_and_drop_node(root);
         self.identities.retire_removed(&self.document, &slots)?;
@@ -5406,7 +5410,7 @@ impl LiveDocument {
             return Ok(());
         };
         let slots = self.identities.subtree_slots(&self.document, item.root)?;
-        self.cancel_range_in_removed_slots(&slots);
+        self.cancel_input_in_removed_slots(&slots);
         let root = self.identities.resolve(&self.document, item.root)?;
         self.document.mutate().remove_and_drop_node(root);
         self.identities.retire_removed(&self.document, &slots)?;
@@ -5671,9 +5675,12 @@ impl LiveDocument {
         let started = Instant::now();
         let time = self.started.elapsed().as_secs_f64();
         self.resolve_layout(time);
-        if self.clamp_scrolled_nodes() {
+        let scrolled = self.clamp_scrolled_nodes();
+        let blurred = self.reconcile_keyboard_focus();
+        if scrolled || blurred {
             // A shorter list can expose a different hover target and move
-            // hoisted paint children. Allow one follow-up, not a layout loop.
+            // hoisted paint children. A hidden or disabled button loses focus.
+            // Allow one follow-up for style changes, not a layout loop.
             self.resolve_layout(time);
             self.clamp_scrolled_nodes();
         }
@@ -9163,6 +9170,46 @@ mod tests {
             .apply_bound_booleans(&[(StateBindingKey::PipeWireDefaultSinkCanSetVolume, Some(true))])
             .unwrap();
         overlay
+    }
+
+    #[test]
+    fn keyboard_close_during_drag_clears_the_retained_overlays_pointer_state() {
+        let mut overlay = enabled_output_range();
+        let bounds = selector_bounds(&overlay, "#default-output-range");
+        let x = f64::from(bounds.x + bounds.width * 0.75);
+        let y = f64::from(bounds.y + bounds.height * 0.5);
+        overlay.pointer_move(x, y).unwrap();
+        assert!(overlay.pointer_primary(true).unwrap());
+        let active = overlay.document.get_hover_node_id().unwrap();
+        assert!(overlay.document.get_node(active).unwrap().is_active());
+        assert!(!overlay.keyboard_traverse(false).unwrap());
+
+        // Escape unmaps without a pointer release. Simulate the host's
+        // cleanup and a later pointer enter on the same document.
+        overlay.keyboard_blur();
+        assert!(overlay.pointer_leave());
+        assert!(!overlay.document.get_node(active).unwrap().is_active());
+        assert!(!overlay.document.unactive_node());
+        assert_eq!(overlay.document.get_hover_node_id(), None);
+        assert!(overlay.pressed_range.is_none());
+        assert!(overlay.take_action().is_none());
+        assert_eq!(
+            overlay
+                .registered_attribute("default-output-range", "value")
+                .unwrap()
+                .as_deref(),
+            Some("0.5")
+        );
+        overlay.pointer_move(x, y).unwrap();
+        assert!(!overlay.pointer_primary(false).unwrap());
+        assert!(overlay.take_action().is_none());
+        assert!(overlay.pointer_primary(true).unwrap());
+        assert!(overlay.pointer_primary(false).unwrap());
+        assert!(!overlay.document.unactive_node());
+        assert!(matches!(
+            overlay.take_action(),
+            Some(LiveAction::PipeWireAudio(_))
+        ));
     }
 
     #[test]

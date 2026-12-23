@@ -31,6 +31,9 @@ cargo build -p htm-headless --locked
 
 Running native surfaces additionally requires a Wayland compositor with layer
 shell, an ARGB8888 shared-memory buffer format and a seat with a pointer.
+Install the libxkbcommon runtime for [overlay keyboard navigation](surfaces.md#keyboard-navigation)
+and the full workspace tests. The host loads it dynamically for opted-in
+overlays. A pointer-only session does not need it.
 See [output eligibility](surfaces.md#outputs-and-scaling) if a display is missing.
 The GPU renderer requires a compatible Vulkan or OpenGL ES driver; a
 Wayland session is not needed for manifest validation or ordinary unit tests.

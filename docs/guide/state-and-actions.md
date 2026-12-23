@@ -92,7 +92,8 @@ action with `input-activate="input:activate"`. Its final component-owned button
 uses `data-htm-element="action-button"` and `data-htm-action="input:activate"`,
 without a public ID or target attribute.
 
-Primary pointer activation invokes that one resolved action. The component
+Primary pointer activation or [keyboard activation](surfaces.md#keyboard-navigation)
+in an opted-in overlay invokes that one resolved action. The component
 cannot construct action names, enumerate services, choose a different target,
 write state, or execute a command. Optional Boolean state-reference enabled
 bindings remain separate read-only capabilities. Required PipeWire availability
@@ -103,7 +104,7 @@ validate before publication. No action is invoked during candidate construction
 or provider updates. Live activation reuses existing generation-safe dispatch,
 demand, confirmation, cancellation, and teardown. Temporary provider failure is
 a contained live invocation condition, not package invalidity. Closed overlays
-cannot receive pointer actions and do not present frames.
+cannot receive pointer or keyboard actions and do not present frames.
 
 See [action-reference inputs](../types/HTMShell.Component/ActionReferenceInput.md)
 for the 14 eligible actions, exact targets, limits, availability, and ownership.

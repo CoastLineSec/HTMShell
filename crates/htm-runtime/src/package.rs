@@ -646,9 +646,18 @@ pub enum PanelEdge {
     Bottom,
 }
 
+/// Whether the compositor may offer keyboard focus to a mapped overlay.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayKeyboard {
+    #[default]
+    None,
+    OnDemand,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlayTemplate {
     pub initially_open: bool,
+    pub keyboard_interactivity: OverlayKeyboard,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1457,6 +1466,8 @@ impl ValidatedManifest {
                 new.kind() == surface.kind()
                     && new.outputs() == surface.outputs()
                     && new.panel() == surface.panel()
+                    && new.overlay().map(|o| o.keyboard_interactivity)
+                        == surface.overlay().map(|o| o.keyboard_interactivity)
             }) {
                 return Err(incompatible(format!(
                     "replacement must preserve surface `{}` and its native settings; restart to change them",
@@ -1882,6 +1893,8 @@ struct RawOverlayTemplate {
     document: String,
     outputs: RawOutputScope,
     initially_open: bool,
+    #[serde(default, deserialize_with = "deserialize_overlay_keyboard")]
+    keyboard_interactivity: OverlayKeyboard,
     #[serde(default, deserialize_with = "deserialize_present")]
     resources: Option<Vec<RawComponentResource>>,
     #[serde(default, deserialize_with = "deserialize_present")]
@@ -1894,6 +1907,19 @@ struct RawOverlayTemplate {
 #[serde(rename_all = "lowercase")]
 enum RawOutputScope {
     All,
+}
+
+fn deserialize_overlay_keyboard<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<OverlayKeyboard, D::Error> {
+    match String::deserialize(deserializer)?.as_str() {
+        "none" => Ok(OverlayKeyboard::None),
+        "on-demand" => Ok(OverlayKeyboard::OnDemand),
+        value => Err(serde::de::Error::unknown_variant(
+            value,
+            &["none", "on-demand"],
+        )),
+    }
 }
 
 // The manifest accepts strings only, not Serde's externally tagged enum objects.
@@ -2333,6 +2359,7 @@ impl<'a> GraphBuilder<'a> {
                         output_scope(overlay.outputs),
                         SurfacePreset::Overlay(OverlayTemplate {
                             initially_open: overlay.initially_open,
+                            keyboard_interactivity: overlay.keyboard_interactivity,
                         }),
                         overlay.resources,
                         overlay.state_references,

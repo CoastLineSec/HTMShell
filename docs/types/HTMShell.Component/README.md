@@ -128,8 +128,9 @@ The existing `state-text`, `state-token`, and `state-value` declarations may con
 
 A component-owned or fallback `action-button` may invoke a required action
 reference with `data-htm-action="input:name"`. It has no public ID or target
-attribute, and no direct service or action-name lookup. Primary pointer activation
-uses one already-resolved bounded action. See [action-reference inputs](ActionReferenceInput.md).
+attribute, and no direct service or action-name lookup. Primary pointer and
+[overlay keyboard](../../guide/surfaces.md#keyboard-navigation) activation
+use one already-resolved bounded action. See [action-reference inputs](ActionReferenceInput.md).
 
 Up to 32 standard-like default or named `slot` insertion points are available when the manifest declares them. Caller children retain caller input, state, action, ID, resource, and CSS ownership. Fallback children belong to the callee. Internal slot boundaries create no box or paint. See [slots](Slot.md).
 

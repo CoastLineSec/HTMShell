@@ -38,6 +38,7 @@ An overlay is a transient, output-local layer-shell surface.
 | `document` | Selects the local HTML document. |
 | `outputs` | Must be `all`. |
 | `initiallyOpen` | Controls initial mapping. |
+| `keyboardInteractivity` | Optional in both schemas. `"none"` (default) or `"on-demand"` for [button navigation](../../guide/surfaces.md#keyboard-navigation). Restart to change. |
 | `resources` | Optional ordered strict raster or simple SVG catalog, at most 32 declarations. |
 | `stateReferences` | Optional ordered finite state aliases, at most 64 declarations. |
 | [`actionReferences`](../HTMShell.Component/ActionReferenceInput.md) | Up to 64 optional schema-v2 aliases. For example, authorize `overlay.close` as `dismiss` and assign `action:dismiss` from the overlay. |
@@ -48,7 +49,10 @@ For [plain legacy markup](../../guide/surfaces.md#required-live-markup),
 the host maintains `overlay-card` and `activated` on `#overlay-card`
 without removing other classes.
 
-The surface uses the overlay layer, all four anchors, no exclusive zone, and no keyboard interactivity. The compositor selects its full-output logical size.
+The surface uses the overlay layer, all four anchors and no exclusive zone.
+The compositor selects its full-output logical size. Only a mapped overlay
+with on-demand keyboard interactivity can accept compositor-granted keyboard
+focus. This requires layer shell v4 or newer. Exclusive focus is unavailable.
 
 The input region is one axis-aligned rectangle enclosing the transformed
 border box of `#overlay-card`, including ancestor transforms. It is clipped
@@ -62,7 +66,7 @@ Closing attaches a null buffer and removes the transient role after presentation
 
 Each output has an independent overlay document and open state. A panel action affects only the overlay on the same output.
 
-Scale 1 and compositor-preferred fractional presentation follow the same rules as panels. Multiple overlays, keyboard focus, and moving a live role between outputs are unavailable.
+Scale 1 and compositor-preferred fractional presentation follow the same rules as panels. Multiple overlays and moving a live role between outputs are unavailable.
 
 The surface catalog is visible only to resource-reference assignments made by this overlay root. It does not affect ordinary root image, CSS, or external SVG loading and is not visible to the panel or another overlay. See [resource-reference inputs](../HTMShell.Component/ResourceReferenceInput.md).
 

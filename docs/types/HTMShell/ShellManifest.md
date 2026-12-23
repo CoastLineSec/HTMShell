@@ -124,7 +124,9 @@ Shared surface fields (both versions unless marked otherwise):
 
 In both versions, a [panel](PanelSurface.md) requires `edge` (`"top"` or
 `"bottom"`), `thickness` and `reserveSpace`. An [overlay](OverlaySurface.md)
-requires `initiallyOpen` and does not accept panel fields.
+requires `initiallyOpen` and does not accept panel fields. Only the overlay
+accepts `keyboardInteractivity` (`"none"` by default, or `"on-demand"` for
+[keyboard navigation](../../guide/surfaces.md#keyboard-navigation)).
 
 ### Version 2 surface tables
 

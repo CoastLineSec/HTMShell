@@ -16,7 +16,8 @@
       "kind": "overlay",
       "document": "overlay.html",
       "outputs": "all",
-      "initiallyOpen": false
+      "initiallyOpen": false,
+      "keyboardInteractivity": "on-demand"
     }
   ]
 }

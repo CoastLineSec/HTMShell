@@ -42,7 +42,8 @@ Feature and documentation [parity with Quickshell](docs/guide/from-quickshell.md
 not run Quickshell configurations. The authoring API, runtime, and supported
 CSS profile are experimental. A shell defines one full-width panel and one
 overlay per eligible output. Choose the [top or bottom edge](docs/guide/surfaces.md#panels)
-for all panels.
+for all panels. An overlay can opt into [keyboard navigation](docs/guide/surfaces.md#keyboard-navigation)
+for its action buttons without taking exclusive focus.
 
 Rendering uses one retained renderer-neutral scene with a CPU reference path.
 An optional experimental Vello backend supports offscreen rendering, direct

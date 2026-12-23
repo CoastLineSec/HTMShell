@@ -123,13 +123,15 @@ action names, or surface aliases. Their internal generation-safe event binding
 already contains the resolved action. `input:activate` is not an expression,
 ordinary DOM binding, CSS value, state mutation, or arbitrary callback.
 
-Primary pointer activation is the supported event: a left-button press captures
+For primary pointer activation a left-button press captures
 the deepest enabled action button, and release dispatches once only when it
 resolves to the same live button. Child labels and images belong to that button's
 hit target. Release elsewhere, pointer leave or loss, unmapping, output removal,
-document replacement, and a stale binding cancel activation. Keyboard, secondary
-click, scroll, drag, hover-triggered invocation, and automatic invocation are not
-added by this profile.
+document replacement, and a stale binding cancel activation.
+In an [opted-in overlay](../../guide/surfaces.md#keyboard-navigation),
+Enter or Space can invoke the same focused button once per press.
+This grants no raw key binding or additional target. Secondary click, scroll,
+drag, hover and automatic invocation are unsupported.
 
 The HTML `disabled` attribute remains permanent. A component button may also use
 a passed Boolean state reference through `data-htm-enabled-bind="input.ready"`.
@@ -165,7 +167,7 @@ Identity contains no pointer, closure address, renderer handle, or GPU handle.
 
 Live dispatch checks the actual document, surface, output, and target generation.
 Removing one output retires only its bindings. Re-adding it creates fresh live
-bindings. Closed overlays cannot dispatch pointer actions and perform no
+bindings. Closed overlays cannot dispatch pointer or keyboard actions and perform no
 presentation. They may retain ordinary provider demand and retained DOM updates
 under the existing lifecycle policy. Process-scoped services can remain shared
 by other live outputs.

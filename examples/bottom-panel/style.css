@@ -49,6 +49,7 @@ button {
 #overlay-close { background: transparent; color: var(--accent); }
 button:hover, #overlay-close:hover { background: #b7f5e1; color: #102430; }
 button:active, #overlay-close:active { background: #66c1ab; }
+#overlay-card button:focus { outline: 3px solid #ffdc80; }
 
 #overlay-root {
   display: flex;

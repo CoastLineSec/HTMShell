@@ -384,7 +384,9 @@ A component-owned or fallback button consumes that input:
 
 No component-local ID or `data-htm-target` is allowed. A primary pointer press and
 release on the same live enabled button dispatch once through the existing finite
-dispatcher. Keyboard and raw pointer-phase bindings are not added. Passed Boolean
+dispatcher. [Overlay keyboard navigation](surfaces.md#keyboard-navigation)
+can activate that same button without granting another action. There are no
+raw key or pointer-phase bindings. Passed Boolean
 state can control `data-htm-enabled-bind="input.ready"`; PipeWire's required guards
 are derived from the resolved action and cannot be bypassed.
 

@@ -100,6 +100,47 @@ An overlay resource catalog is isolated from the panel and every other surface. 
 
 An overlay state alias table has the same isolation. A live final consumer may retain provider demand and update retained DOM state while the overlay is closed, but a closed overlay requests and presents no frames.
 
+## Keyboard navigation
+
+An overlay can accept focus when the compositor offers it. In either manifest
+version, add `"keyboardInteractivity": "on-demand"` to the **overlay** template.
+Omit it or use `"none"` for the default pointer-only behavior. Panels never
+take keyboard focus. Restart to change the setting.
+
+Try the [bottom panel example](../../examples/bottom-panel/shell.json).
+Click Details and, if necessary, click an empty part of the card to give it
+focus. No action button is selected at first.
+
+| Key | Result in the focused overlay |
+| --- | --- |
+| Tab | Select Close, then Update, then wrap to Close. |
+| Shift+Tab | Traverse in reverse, starting with Update. |
+| Enter, keypad Enter or Space | Invoke the selected enabled button once per press. Hold the key to check the count does not repeat. |
+| Escape | Close this output's overlay. The compositor decides where focus goes next. |
+
+Use meaningful button labels and a visible focus style. Style a component's
+own buttons in its own sheet. For example:
+
+```css
+button:focus { outline: 3px solid #ffdc80; }
+```
+
+Traversal follows expanded document order, not CSS position or positive
+`tabindex` numbers. It uses registered [action buttons](../types/HTMShell.Elements/action-button.md)
+or the two plain buttons in a legacy overlay. Disabled, hidden, inert,
+negative-tabindex and fully scrolled-out buttons are skipped. There is no
+automatic scrolling. Keep controls in view and avoid covering them with
+other content: navigation checks layout bounds, not pixel occlusion.
+Sliders and scrolling still require the pointer.
+
+Pointer control presses, focus loss, unmapping and document replacement
+clear the keyboard selection. A held key does not activate a new selection.
+Keyboard input needs layer shell version 4 or later, a seat with a keyboard,
+libxkbcommon and a usable compositor keymap. Without them, use the pointer.
+The host neither grabs exclusive focus nor registers shortcuts. This is
+button navigation only, not text entry, IME handling or an accessibility
+tree.
+
 ## Outputs and scaling
 
 `outputs: "all"` is the only current output policy. Output names are diagnostic labels, not persistent identifiers.

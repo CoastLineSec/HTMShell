@@ -6,12 +6,16 @@ use crate::model::LogicalRect;
 use blitz_dom::Node;
 use blitz_html::HtmlDocument;
 use kurbo::{Affine, Rect, Vec2};
+use stylo::values::computed::Overflow;
 
-pub(super) fn overlay_card(
+/// The role uses the card's full transformed rectangle. Keyboard traversal
+/// additionally excludes buttons wholly outside a scrolling ancestor.
+pub(super) fn viewport_box(
     document: &HtmlDocument,
     slot: usize,
     width: u32,
     height: u32,
+    clip_overflow: bool,
 ) -> Option<LogicalRect> {
     let root = document.try_root_element()?;
     let mut node = document.get_node(slot)?;
@@ -20,7 +24,7 @@ pub(super) fn overlay_card(
         return None;
     }
 
-    // Trace only the card's ancestors. Hoisted children are painted directly
+    // Trace only the target's ancestors. Hoisted children are painted directly
     // by their stacking context with a precomputed offset, not via every
     // intermediate layout box. Do not count those positions twice.
     let mut path: Vec<(&Node, Vec2)> = Vec::new();
@@ -53,13 +57,29 @@ pub(super) fn overlay_card(
     // scale 1; the buffer's fractional output scale is applied separately.
     let scroll = document.as_ref().viewport_scroll();
     let mut transform = Affine::translate((-scroll.x, -scroll.y));
+    let mut clip = Rect::new(0.0, 0.0, width.into(), height.into());
     for (node, offset) in path.into_iter().rev() {
         let location = node.final_layout.location;
         transform = transform.pre_translate(offset)
             * Affine::translate((f64::from(location.x), f64::from(location.y)))
             * node.transform.unwrap_or(Affine::IDENTITY);
-        // A scroll moves the contents, never the card's own border box.
+        // A scroll moves the contents, never the target's own border box.
         if node.id != slot {
+            if clip_overflow
+                && node.primary_styles().is_some_and(|style| {
+                    style.clone_overflow_x() != Overflow::Visible
+                        || style.clone_overflow_y() != Overflow::Visible
+                })
+            {
+                let size = node.final_layout.size;
+                let bounds = transform.transform_rect_bbox(Rect::new(
+                    0.0,
+                    0.0,
+                    size.width.into(),
+                    size.height.into(),
+                ));
+                clip = clip.intersect(bounds);
+            }
             transform =
                 transform.then_translate((-node.scroll_offset.x, -node.scroll_offset.y).into());
         }
@@ -73,7 +93,7 @@ pub(super) fn overlay_card(
     if !bounds.is_finite() {
         return None;
     }
-    let clipped = bounds.intersect(Rect::new(0.0, 0.0, width.into(), height.into()));
+    let clipped = bounds.intersect(clip);
     (clipped.width() > 0.0 && clipped.height() > 0.0).then_some(LogicalRect {
         x: clipped.x0 as f32,
         y: clipped.y0 as f32,

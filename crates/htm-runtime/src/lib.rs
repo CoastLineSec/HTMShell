@@ -157,13 +157,13 @@ pub use package::{
     MAX_CANDIDATE_BYTES, MAX_DEPENDENCY_DEPTH, MAX_DIRECT_DEPENDENCIES, MAX_PACKAGE_ALIAS_BYTES,
     MAX_PACKAGE_ID_BYTES, MAX_PACKAGE_MANIFEST_BYTES, MAX_PACKAGE_PATH_BYTES,
     MAX_PACKAGE_VERSION_BYTES, MAX_PACKAGES_PER_GRAPH, MAX_SURFACE_ACTION_REFERENCES,
-    MAX_SURFACE_STATE_REFERENCES, ManifestMeasurements, OutputScope, OverlayTemplate, PackageAlias,
-    PackageDependency, PackageEntryDocument, PackageErrorKind, PackageId, PackageKind,
-    PackageLoadError, PackageNodeIdentity, PackageSchemaSource, PackageSnapshot,
-    PackageSnapshotCandidate, PackageSnapshotGeneration, PackageSnapshotLoader, PackageSourceEntry,
-    PackageSourceRole, PackageVersion, PanelEdge, PanelTemplate, ResolvedPackage,
-    ResolvedPackageDependency, ShellManifest, SurfaceKind, SurfacePreset, SurfaceTemplate,
-    ValidatedManifest,
+    MAX_SURFACE_STATE_REFERENCES, ManifestMeasurements, OutputScope, OverlayKeyboard,
+    OverlayTemplate, PackageAlias, PackageDependency, PackageEntryDocument, PackageErrorKind,
+    PackageId, PackageKind, PackageLoadError, PackageNodeIdentity, PackageSchemaSource,
+    PackageSnapshot, PackageSnapshotCandidate, PackageSnapshotGeneration, PackageSnapshotLoader,
+    PackageSourceEntry, PackageSourceRole, PackageVersion, PanelEdge, PanelTemplate,
+    ResolvedPackage, ResolvedPackageDependency, ShellManifest, SurfaceKind, SurfacePreset,
+    SurfaceTemplate, ValidatedManifest,
 };
 #[cfg(feature = "gpu-renderer")]
 pub use render::{

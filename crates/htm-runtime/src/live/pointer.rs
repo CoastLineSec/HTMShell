@@ -48,25 +48,30 @@ impl LiveDocument {
 
     pub fn pointer_leave(&mut self) -> bool {
         let mut changed = self.document.clear_hover();
-        if let Some(range) = self.pressed_range.take()
-            && self
-                .apply_attribute_to_node(range.node, "value", range.authoritative_value.as_deref())
-                .unwrap_or(false)
-        {
-            changed = true;
+        if let Some(node) = self.pressed_range.as_ref().map(|range| range.node) {
+            changed |= self.cancel_range_capture(node).unwrap_or(false);
         }
-        if self.pressed_action.is_some() {
-            let point = self.last_pointer.unwrap_or_default();
-            self.document
-                .handle_ui_event(UiEvent::PointerUp(pointer_event(point.x, point.y, false)));
-            self.pressed_action = None;
-            changed = true;
+        if self.pressed_action.take().is_some() {
+            changed |= self.cancel_pointer_press();
         }
         self.last_pointer = None;
         if changed {
             self.resolve();
         }
         changed
+    }
+
+    // Unmap can retain the document without receiving a release. Drop both
+    // raw Blitz slots directly: PointerUp would re-hit and generate a click.
+    fn cancel_pointer_press(&mut self) -> bool {
+        self.document.set_mousedown_node_id(None);
+        self.document.unactive_node()
+    }
+
+    fn release_pointer_press(&mut self, point: Point<f32>) {
+        self.document
+            .handle_ui_event(UiEvent::PointerUp(pointer_event(point.x, point.y, false)));
+        self.document.set_mousedown_node_id(None);
     }
 
     pub fn pointer_primary(&mut self, pressed: bool) -> Result<bool, RuntimeError> {
@@ -76,6 +81,7 @@ impl LiveDocument {
         match pressed {
             true if self.pressed_action.is_none() && self.pressed_range.is_none() => {
                 if let Some(range) = self.range_at(point.x, point.y)? {
+                    self.clear_keyboard_focus();
                     self.document
                         .handle_ui_event(UiEvent::PointerDown(pointer_event(
                             point.x, point.y, true,
@@ -88,6 +94,7 @@ impl LiveDocument {
                 let Some(action) = self.action_at(point.x, point.y)? else {
                     return Ok(false);
                 };
+                self.clear_keyboard_focus();
                 self.document
                     .handle_ui_event(UiEvent::PointerDown(pointer_event(point.x, point.y, true)));
                 self.pressed_action = Some(action);
@@ -96,15 +103,11 @@ impl LiveDocument {
             }
             false if self.pressed_action.is_some() => {
                 let pressed_action = self.pressed_action.take().expect("checked above");
-                self.document
-                    .handle_ui_event(UiEvent::PointerUp(pointer_event(point.x, point.y, false)));
+                self.release_pointer_press(point);
                 let released_action = self.action_at(point.x, point.y)?;
-                if released_action
-                    .as_ref()
-                    .is_some_and(|released| released.id == pressed_action.id)
-                {
+                if released_action.as_ref() == Some(&pressed_action) {
                     self.click_count = self.click_count.saturating_add(1);
-                    let action = pressed_action.action.clone();
+                    let action = pressed_action.action;
                     if action == LiveAction::SingleOverlayActivate {
                         self.apply_click_mutation()?;
                     }
@@ -115,8 +118,7 @@ impl LiveDocument {
             }
             false if self.pressed_range.is_some() => {
                 self.update_pressed_range(point)?;
-                self.document
-                    .handle_ui_event(UiEvent::PointerUp(pointer_event(point.x, point.y, false)));
+                self.release_pointer_press(point);
                 self.pressed_range = None;
                 self.resolve();
                 Ok(true)
@@ -127,6 +129,15 @@ impl LiveDocument {
 
     fn action_at(&self, x: f32, y: f32) -> Result<Option<PendingActivation>, RuntimeError> {
         let hit_path = crate::hit::control_hit_path(&self.document, x, y);
+        self.find_enabled_action(|node| self.control_is_hit(node.slot, &hit_path))
+    }
+
+    // Both input paths use the same live guards and typed action targets.
+    // Only construct an intent when the caller selects a candidate.
+    pub(super) fn find_enabled_action(
+        &self,
+        mut select: impl FnMut(ExperimentalNodeIdentity) -> bool,
+    ) -> Result<Option<PendingActivation>, RuntimeError> {
         if !self.builtins.is_empty() {
             for monitor in self.peak_monitors.values().chain(
                 self.repeats
@@ -141,12 +152,12 @@ impl LiveDocument {
                     if self.node_is_disabled(element.node)? {
                         continue;
                     }
-                    if !self.control_is_hit(element.node.slot, &hit_path) {
-                        continue;
-                    }
                     let Some(operation) = PipeWirePeakOperation::from_action(action) else {
                         continue;
                     };
+                    if !select(element.node) {
+                        continue;
+                    }
                     let control = PipeWireControlIdentity {
                         document_generation: self.document_identity,
                         locator: PipeWireControlLocator::Peak {
@@ -155,10 +166,7 @@ impl LiveDocument {
                         },
                     };
                     return Ok(Some(PendingActivation {
-                        id: format!(
-                            "peak:{:?}:{}",
-                            monitor.identity.locator, element.declaration.local_id
-                        ),
+                        node: element.node,
                         action: LiveAction::PipeWirePeak(PipeWirePeakActionRequest {
                             control,
                             monitor: monitor.identity.clone(),
@@ -182,7 +190,7 @@ impl LiveDocument {
                         {
                             continue;
                         }
-                        if self.control_is_hit(element.node.slot, &hit_path) {
+                        if select(element.node) {
                             let control = PipeWireControlIdentity {
                                 document_generation: self.document_identity,
                                 locator: PipeWireControlLocator::Repeated {
@@ -223,10 +231,7 @@ impl LiveDocument {
                                 }),
                             };
                             return Ok(Some(PendingActivation {
-                                id: format!(
-                                    "{repeat_id}:{}:{}",
-                                    item_key, element.declaration.local_id
-                                ),
+                                node: element.node,
                                 action: emitted,
                             }));
                         }
@@ -240,14 +245,13 @@ impl LiveDocument {
                 else {
                     continue;
                 };
-                let slot = self.identities.resolve(&self.document, target.node)?;
-                if self.control_is_hit(slot, &hit_path) {
+                if select(target.node) {
                     let control = PipeWireControlIdentity {
                         document_generation: self.document_identity,
                         locator: PipeWireControlLocator::Element(target.id.html_id.clone()),
                     };
                     return Ok(Some(PendingActivation {
-                        id: target.id.html_id.clone(),
+                        node: target.node,
                         action: LiveAction::from_registered(
                             target.action,
                             target.target,
@@ -261,14 +265,10 @@ impl LiveDocument {
         }
         for (selector, action) in self.kind.actions() {
             let slot = required_selector(&self.document, selector)?;
-            if self.control_is_hit(slot, &hit_path)
-                && !self.document.get_node(slot).is_some_and(|node| {
-                    node.element_data()
-                        .is_some_and(|element| element.attr(LocalName::from("disabled")).is_some())
-                })
-            {
+            let node = self.identities.identity_for_slot(&self.document, slot)?;
+            if !self.node_is_disabled(node)? && select(node) {
                 return Ok(Some(PendingActivation {
-                    id: (*selector).to_owned(),
+                    node,
                     action: action.clone(),
                 }));
             }
@@ -477,8 +477,30 @@ impl LiveDocument {
         }
     }
 
-    // A removed row no longer has a control to restore.
-    pub(super) fn cancel_range_in_removed_slots(&mut self, slots: &[usize]) {
+    // Blitz stores raw slots for focus, hover and active state. Clear them
+    // before retiring a row, while its descendants still exist.
+    pub(super) fn cancel_input_in_removed_slots(&mut self, slots: &[usize]) {
+        if self
+            .keyboard_focus
+            .is_some_and(|node| slots.contains(&node.slot))
+        {
+            self.clear_keyboard_focus();
+        }
+        if self
+            .document
+            .get_hover_node_id()
+            .is_some_and(|slot| slots.contains(&slot))
+        {
+            self.document.clear_hover();
+        }
+        if self
+            .pressed_action
+            .as_ref()
+            .is_some_and(|action| slots.contains(&action.node.slot))
+        {
+            self.pressed_action = None;
+            self.cancel_pointer_press();
+        }
         if self
             .pressed_range
             .as_ref()
@@ -486,6 +508,7 @@ impl LiveDocument {
         {
             self.pressed_range = None;
             self.pending_action = None;
+            self.cancel_pointer_press();
         }
     }
 
@@ -542,7 +565,10 @@ impl LiveDocument {
         ) {
             self.pending_action = None;
         }
-        self.apply_attribute_to_node(identity, "value", range.authoritative_value.as_deref())
+        let changed = self.cancel_pointer_press();
+        let restored =
+            self.apply_attribute_to_node(identity, "value", range.authoritative_value.as_deref())?;
+        Ok(changed || restored)
     }
 }
 

@@ -283,11 +283,13 @@ watch startup or the proposed replacement; a notification descriptor failure
 stops watching and leaves the current shell running.
 
 The live replacement boundary keeps the shell package ID, surface IDs, roles,
-output policy, panel edge, thickness and reservation fixed. A replacement must
+output policy, panel edge, thickness, reservation and overlay
+[keyboard policy](surfaces.md#keyboard-navigation) fixed. A replacement must
 prepare both documents for every connected output before switching any of them.
 Existing outputs keep their overlay open state, activation count and last
 action. `initiallyOpen` seeds new outputs only. Documents, including unchanged
-controls, get fresh identities and initial settings. A press, drag or unsent
+controls, get fresh identities and initial settings. A focused overlay
+needs a new Tab selection. A press, drag or unsent
 control request cannot carry over. If the pointer stays on the same mapped
 surface, a fresh click uses the new layout without requiring a mouse move.
 A request already sent to a service may

@@ -1,3 +1,4 @@
+mod keyboard;
 mod replacement;
 mod scroll;
 mod surface_lifecycle;
@@ -529,6 +530,7 @@ enum DiagnosticRevisionInitiator {
     ComponentClockMutation,
     PointerMotion,
     PointerButton,
+    Keyboard,
     PointerScroll,
     ViewportChange,
     SurfaceMap,
@@ -546,6 +548,7 @@ impl DiagnosticRevisionInitiator {
             Self::ComponentClockMutation => "clock-state-fanout",
             Self::PointerMotion => "pointer-motion",
             Self::PointerButton => "pointer-button",
+            Self::Keyboard => "keyboard",
             Self::PointerScroll => "pointer-scroll",
             Self::ViewportChange => "viewport-update",
             Self::SurfaceMap => "surface-map",
@@ -908,6 +911,7 @@ struct State {
     selected_output: Option<OutputKey>,
     seat: Option<wl_seat::WlSeat>,
     seat_global_name: Option<u32>,
+    keyboard: keyboard::Keyboard,
     pointer: Option<wl_pointer::WlPointer>,
     pointer_focus: Option<u64>,
     pending_scroll: Option<scroll::AxisFrame>,
@@ -986,6 +990,7 @@ impl State {
             selected_output: None,
             seat: None,
             seat_global_name: None,
+            keyboard: keyboard::Keyboard::default(),
             pointer: None,
             pointer_focus: None,
             pending_scroll: None,
@@ -1323,8 +1328,9 @@ impl State {
         layer_surface.set_anchor(anchors);
         layer_surface.set_size(0, height);
         layer_surface.set_exclusive_zone(exclusive_zone);
-        layer_surface
-            .set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
+        layer_surface.set_keyboard_interactivity(
+            self.keyboard_mode(self.surfaces[index].kind, layer_surface.version()),
+        );
         let state = &mut self.surfaces[index];
         state.lifecycle = LayerLifecycle::default();
         state
@@ -2697,6 +2703,7 @@ impl State {
         if self.pointer_focus == Some(owner) {
             self.clear_pointer_focus();
         }
+        self.keyboard_unmap(owner);
         let mut surface = self.surfaces.swap_remove(index);
         surface.lifecycle.output_lost();
         surface.desired_mapped = false;
@@ -3780,29 +3787,37 @@ impl State {
                     .as_mut()
                     .and_then(LiveDocument::take_action);
                 if let Some(action) = action {
-                    self.surfaces[index].summary.action_count =
-                        self.surfaces[index].summary.action_count.saturating_add(1);
-                    if let Some(release_started) = release_started {
-                        self.surfaces[index]
-                            .summary
-                            .last_pointer_release_to_action_dispatch_us =
-                            elapsed_us(release_started);
-                    }
-                    let dispatch_started = Instant::now();
-                    if let Err(error) = self.handle_action(owner, action) {
-                        self.fail(format!("live action rejected: {error}"));
-                    } else if let Some(index) = self.surface_index_by_owner(owner) {
-                        self.surfaces[index]
-                            .summary
-                            .last_action_dispatch_to_state_mutation_us =
-                            elapsed_us(dispatch_started);
-                    }
+                    self.dispatch_action(index, action, release_started);
                 }
             }
             Some(Ok(false)) | None => {}
             Some(Err(error)) => {
                 self.fail(format!("pointer button rejected: {error}"));
             }
+        }
+    }
+
+    fn dispatch_action(
+        &mut self,
+        index: usize,
+        action: LiveAction,
+        release_started: Option<Instant>,
+    ) {
+        let owner = self.surfaces[index].owner;
+        self.surfaces[index].summary.action_count =
+            self.surfaces[index].summary.action_count.saturating_add(1);
+        if let Some(release_started) = release_started {
+            self.surfaces[index]
+                .summary
+                .last_pointer_release_to_action_dispatch_us = elapsed_us(release_started);
+        }
+        let dispatch_started = Instant::now();
+        if let Err(error) = self.handle_action(owner, action) {
+            self.fail(format!("live action rejected: {error}"));
+        } else if let Some(index) = self.surface_index_by_owner(owner) {
+            self.surfaces[index]
+                .summary
+                .last_action_dispatch_to_state_mutation_us = elapsed_us(dispatch_started);
         }
     }
 
@@ -4258,6 +4273,7 @@ impl State {
         let overlay_owner = instance.overlay_owner;
         let panel_owner = instance.panel_owner;
         let last_action = instance.shared.last_action.clone();
+        self.keyboard_unmap(overlay_owner);
         if self.pointer_focus == Some(overlay_owner) {
             self.clear_pointer_focus();
         }
@@ -4691,6 +4707,7 @@ impl State {
             self.fail(format!("clock shutdown failed: {error}"));
         }
         self.clear_pointer_focus();
+        self.release_keyboard();
         #[cfg(feature = "gpu-renderer")]
         for index in 0..self.surfaces.len() {
             self.release_gpu_surface(index, true);
@@ -5642,6 +5659,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     release_pointer(pointer);
                 }
                 state.clear_pointer_focus();
+                state.release_keyboard();
                 if let Some(seat) = state.seat.take() {
                     release_seat(seat);
                 }
@@ -5726,6 +5744,11 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
             capabilities,
             WEnum::Value(value) if value.contains(wl_seat::Capability::Pointer)
         );
+        let has_keyboard = matches!(
+            capabilities,
+            WEnum::Value(value) if value.contains(wl_seat::Capability::Keyboard)
+        );
+        state.keyboard_capability(seat, has_keyboard, qh);
         match (has_pointer, state.pointer.is_some()) {
             (true, false) => state.pointer = Some(seat.get_pointer(qh, ())),
             (false, true) => {
@@ -6062,6 +6085,7 @@ delegate_noop!(State: ignore wp_viewport::WpViewport);
 
 #[cfg(test)]
 mod tests {
+    mod keyboard;
     mod placement;
     mod replacement;
     mod scroll;

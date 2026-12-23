@@ -32,8 +32,8 @@ pub use htm_runtime::{
     PackageSnapshotLoader, PackageVersion,
 };
 pub use manifest::{
-    ManifestMeasurements, OutputScope, OverlayTemplate, PanelEdge, PanelTemplate, ShellManifest,
-    SurfaceKind, SurfacePreset, SurfaceTemplate, ValidatedManifest,
+    ManifestMeasurements, OutputScope, OverlayKeyboard, OverlayTemplate, PanelEdge, PanelTemplate,
+    ShellManifest, SurfaceKind, SurfacePreset, SurfaceTemplate, ValidatedManifest,
 };
 pub use output::{OutputCatalog, OutputEligibility, OutputKey, OutputRecord};
 pub use pipewire::{

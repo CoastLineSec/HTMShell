@@ -52,8 +52,10 @@ enabled reference must resolve to that same required finite source.
 
 A left-button press captures the deepest eligible action button under the logical pointer position. A release dispatches exactly once only when it resolves to the same live button.
 
-Only primary pointer activation dispatches the action. Keyboard input,
-secondary click, scrolling and pointer movement do not trigger it on their own.
+In an [opted-in overlay](../../guide/surfaces.md#keyboard-navigation),
+Tab or Shift+Tab selects a button. Enter or Space dispatches the same
+resolved action once per fresh press, with the same enabled checks.
+Secondary clicks, scrolling and pointer movement do not dispatch actions.
 
 Images, labels, and token elements nested inside the button resolve to their owning button. Releasing elsewhere does not dispatch.
 
