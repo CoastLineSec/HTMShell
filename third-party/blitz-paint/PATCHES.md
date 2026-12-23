@@ -11,6 +11,12 @@ Upstream source:
 All source files are copied from that revision. The only source changes are in
 `src/lib.rs`, `src/render.rs`, and `src/render/clip_path.rs`.
 
+## Scrolled inline content
+
+The content transform already subtracts the scroll offset. Keep the inline
+origin relative to that transform so text and markers move once, at the same
+rate as child boxes. The container background and clip remain stationary.
+
 ## Empty inset clips
 
 When the opposing edges of an `inset()` meet or overlap, the clip conversion

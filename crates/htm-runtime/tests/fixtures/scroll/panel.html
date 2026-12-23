@@ -1,0 +1,14 @@
+<!doctype html>
+<style>
+  html, body, button { margin: 0; padding: 0; border: 0; }
+  #box { width: 100px; height: 60px; overflow: auto; }
+  section { height: 320px; background: red; }
+  button { display: block; width: 100px; height: 40px; background: blue; }
+  button:hover { background: lime; }
+</style>
+<body id="panel-root">
+  <div id="box">
+    <section></section>
+    <button id="overlay-toggle" data-htm-element="action-button" data-htm-action="overlay.toggle"></button>
+  </div>
+</body>

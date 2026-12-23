@@ -69,17 +69,17 @@
 
 .passed-resource-showcase {
   display: flex;
-  gap: 8px;
+  gap: 0.5em;
   align-items: center;
-  padding: 8px;
+  padding: 0.5em;
   border: 1px solid rgba(177, 197, 255, 0.28);
   border-radius: 10px;
 }
 
 .passed-resource-showcase img,
 .passed-resource-fallback {
-  width: 44px;
-  height: 32px;
+  width: 2.75em;
+  height: 2em;
   border-radius: 7px;
   filter: brightness(1.04) drop-shadow(0 2px 5px rgba(4, 8, 18, 0.48));
 }

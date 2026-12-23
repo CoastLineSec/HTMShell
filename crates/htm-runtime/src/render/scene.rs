@@ -513,7 +513,10 @@ pub(crate) fn build_retained_scene_with_resources(
         }
         depths.insert(slot, depth);
 
-        let absolute = node.absolute_position(0.0, 0.0);
+        // Blitz subtracts every scroll offset, including this node's. Its
+        // own background and overflow clip stay fixed as its contents move.
+        let absolute =
+            node.absolute_position(node.scroll_offset.x as f32, node.scroll_offset.y as f32);
         let layout = safe_rect(
             absolute.x,
             absolute.y,

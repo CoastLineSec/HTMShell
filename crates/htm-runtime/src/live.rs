@@ -703,6 +703,7 @@ pub struct LiveDocument {
     diagnostic_component_clock_updates: u64,
     kind: LiveDocumentKind,
     last_pointer: Option<Point<f32>>,
+    scrolled_nodes: BTreeSet<ExperimentalNodeIdentity>,
     pressed_action: Option<PendingActivation>,
     pressed_range: Option<PendingRange>,
     default_range_sink_key: Option<String>,
@@ -1614,6 +1615,7 @@ impl LiveDocument {
             diagnostic_component_clock_updates: 0,
             kind,
             last_pointer: None,
+            scrolled_nodes: BTreeSet::new(),
             pressed_action: None,
             pressed_range: None,
             default_range_sink_key: None,
@@ -5639,6 +5641,18 @@ impl LiveDocument {
         }
         let started = Instant::now();
         let time = self.started.elapsed().as_secs_f64();
+        self.resolve_layout(time);
+        if self.clamp_scrolled_nodes() {
+            // A shorter list can expose a different hover target and move
+            // hoisted paint children. Allow one follow-up, not a layout loop.
+            self.resolve_layout(time);
+            self.clamp_scrolled_nodes();
+        }
+        self.measurements.resolve_count = self.measurements.resolve_count.saturating_add(1);
+        self.measurements.last_resolve_ms = elapsed_ms(started);
+    }
+
+    fn resolve_layout(&mut self, time: f64) {
         if self.package_snapshot.is_some() {
             crate::adapter::resolve_until_quiet(
                 &mut self.document,
@@ -5650,8 +5664,6 @@ impl LiveDocument {
         } else {
             self.document.resolve(time);
         }
-        self.measurements.resolve_count = self.measurements.resolve_count.saturating_add(1);
-        self.measurements.last_resolve_ms = elapsed_ms(started);
     }
 }
 
@@ -5972,7 +5984,8 @@ fn template_root_element(document: &HtmlDocument, template: usize) -> Result<usi
 }
 
 fn node_bounds(node: &blitz_dom::Node) -> LogicalRect {
-    let absolute = node.absolute_position(0.0, 0.0);
+    // The box itself moves with its ancestors, not with its own contents.
+    let absolute = node.absolute_position(node.scroll_offset.x as f32, node.scroll_offset.y as f32);
     LogicalRect {
         x: absolute.x,
         y: absolute.y,

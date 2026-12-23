@@ -68,6 +68,33 @@ reserves a rectangle, including the empty corners. See
 On a narrow output, check the card width as well as the panel. Use
 logical pixels; do not multiply CSS dimensions by the output scale.
 
+## Scroll a long list
+
+Give the list a limited height and keep primary controls outside it.
+For example, put the device rows in a section between a title and a footer:
+
+```css
+.device-list {
+  max-height: 50vh;
+  min-height: 0;
+  overflow-y: auto;
+}
+```
+
+In the live shell, use the mouse wheel or a vertical touchpad gesture over
+that section. The innermost box under the pointer with computed
+`overflow-y: auto` or `scroll` and extra content moves. A short list does
+not scroll. When a list reaches either end, extra movement does not pass
+to its parent. If rows disappear or the window grows, the offset is
+clamped to the remaining content. See the
+[audio inspector](../../examples/audio-inspector/overlay.html).
+
+Use an element inside the page, not the document viewport. Scrolling
+does not change volume or invoke an action. A held button or slider keeps
+its gesture. Horizontal scrolling, keyboard scrolling, draggable
+scrollbars and shell-generated inertia are not supported. Each surface
+has its own position; replacing the document resets it.
+
 ## Check the result
 
 Restart the example after editing. Check that the clock and labels fit, the

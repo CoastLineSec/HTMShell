@@ -59,6 +59,10 @@ box, clipped to the surface. Space outside that rectangle is click-through.
 Transparent pixels inside it are not holes in the input region. See
 [OverlaySurface](../types/HTMShell/OverlaySurface.md#notes) for details.
 
+For long content, [scroll a list inside the card](layout.md#scroll-a-long-list)
+and keep Close in a visible header. Only the focused, mapped surface
+receives wheel and touchpad movement.
+
 Overlay state is output-local. A panel action on one output does not open an overlay on another output. Closing an overlay unmaps its Wayland role while retaining the parsed document for a later reopen.
 
 An overlay resource catalog is isolated from the panel and every other surface. Passed sources remain surface-owned, while the receiving component image owns its usage.

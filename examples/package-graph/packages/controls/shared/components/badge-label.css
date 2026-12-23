@@ -10,7 +10,7 @@
 
 .package-badge {
   color: #b8c9ff;
-  font-size: 0.85rem;
+  font-size: 0.85em;
 }
 
 .package-badge-state {
@@ -19,8 +19,8 @@
 }
 
 .package-passed-image {
-  width: 44px;
-  height: 32px;
+  width: 2.75em;
+  height: 2em;
   border-radius: 7px;
 }
 

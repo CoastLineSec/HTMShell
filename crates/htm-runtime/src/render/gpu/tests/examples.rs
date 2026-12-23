@@ -3,6 +3,43 @@ use super::*;
 
 #[test]
 #[ignore = "requires a physical Vulkan or GLES adapter; run serially"]
+fn hardware_scroll_rehits_the_newly_visible_action_and_returns_to_idle() {
+    let mut renderer = VelloOffscreenRenderer::new(false).expect("physical GPU adapter");
+    assert_ne!(renderer.info().device_type, "Cpu");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scroll");
+    let mut live =
+        LiveDocument::load_surface_document(root, "panel.html", LiveDocumentKind::Panel, 200, 150)
+            .unwrap();
+    let request = crate::LiveRenderRequest::new(200, 150, 150).unwrap();
+    live.pointer_move(40.0, 40.0).unwrap();
+    let red = [255, 0, 0, 255];
+    let lime = [0, 255, 0, 255];
+    for (delta, color) in [(0.0, red), (300.0, lime), (-300.0, red)] {
+        if delta != 0.0 {
+            assert!(live.pointer_scroll_vertical(delta).unwrap());
+        }
+        let frame = live
+            .prepare_gpu_pending_for(request, 45, 1)
+            .unwrap()
+            .unwrap();
+        let pixels = render_gpu_frame(&mut renderer, &frame);
+        // Logical (40, 40) at 125% scale; the pointer never moved.
+        let i = ((50 * frame.buffer_width + 50) * 4) as usize;
+        assert_eq!(&pixels[i..i + 4], &color);
+        live.accept_gpu_frame(frame);
+        let outward = if delta > 0.0 { 1.0 } else { -1.0 };
+        assert!(!live.pointer_scroll_vertical(outward).unwrap());
+        assert!(
+            live.prepare_gpu_pending_for(request, 45, 1)
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(renderer.statistics().fallback_requests, 0);
+}
+
+#[test]
+#[ignore = "requires a physical Vulkan or GLES adapter; run serially"]
 fn hardware_empty_inset_clips_hide_and_restore_paint() {
     let mut renderer = VelloOffscreenRenderer::new(false).expect("physical GPU adapter");
     assert_ne!(renderer.info().device_type, "Cpu");

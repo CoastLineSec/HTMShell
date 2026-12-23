@@ -19,9 +19,33 @@ body {
   height: 100%;
   align-items: center;
   justify-content: space-between;
-  padding: 0 16px;
+  padding: 0 1vw;
+  font-size: clamp(12px, 1.25vw, 16px);
+  white-space: nowrap;
   border-bottom: 1px solid rgba(177, 197, 255, 0.4);
   background: rgba(16, 23, 40, 0.96);
+}
+
+.panel-badge {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.panel-context {
+  display: grid;
+}
+
+.panel-resources {
+  display: flex;
+  /* The two image strips use em units. Scale them independently of text. */
+  font-size: clamp(6px, 1.5vw - 6px, 16px);
+}
+
+#output-label {
+  max-width: 9em;
+  overflow: hidden;
+  color: #b8c9ff;
 }
 
 #overlay-root,
@@ -42,6 +66,29 @@ body {
   background: rgba(31, 41, 65, 0.96);
 }
 
+.card {
+  display: flex;
+  width: min(580px, 94%);
+  max-height: calc(100vh - 24px);
+}
+
+.card h1 {
+  margin: 0 0 16px;
+  font-size: 28px;
+}
+
+.card-content {
+  overflow: auto;
+  min-height: 0;
+}
+
+.card footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+}
+
 .projected-icon {
   color: #7cc4ff;
 }
@@ -51,8 +98,8 @@ body {
 }
 
 .projected-raster {
-  width: 36px;
-  height: 24px;
+  width: 2.25em;
+  height: 1.5em;
   border-radius: 6px;
 }
 

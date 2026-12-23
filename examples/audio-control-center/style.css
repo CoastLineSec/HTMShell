@@ -31,15 +31,18 @@ button:disabled, input:disabled { opacity: 0.45; }
 }
 #panel-sink { flex: 1; }
 #overlay-card {
+  display: flex;
+  flex-direction: column;
   width: min(1120px, calc(100% - 48px));
   max-height: calc(100vh - 56px);
   margin: 28px auto;
   padding: 24px;
-  overflow: auto;
   border: 1px solid #425875;
   border-radius: 18px;
   background: #101b2b;
 }
+#overlay-card > header, footer { flex-shrink: 0; }
+.audio-content { min-height: 0; overflow: auto; }
 #overlay-card > header,
 .section-heading,
 .node > header {
@@ -102,4 +105,11 @@ h1, h2, p { margin-top: 0; }
   background: #0d1827;
 }
 .channel input { grid-column: 1 / -1; width: 100%; accent-color: #79dfaa; }
-footer { margin-top: 22px; color: #91a9c8; }
+footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+footer > span:first-child { flex-basis: 100%; color: #91a9c8; }

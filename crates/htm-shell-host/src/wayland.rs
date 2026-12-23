@@ -1,4 +1,5 @@
 mod replacement;
+mod scroll;
 mod surface_lifecycle;
 mod watch;
 
@@ -526,6 +527,7 @@ enum DiagnosticRevisionInitiator {
     ComponentClockMutation,
     PointerMotion,
     PointerButton,
+    PointerScroll,
     ViewportChange,
     SurfaceMap,
     SurfaceStateMutation,
@@ -542,6 +544,7 @@ impl DiagnosticRevisionInitiator {
             Self::ComponentClockMutation => "clock-state-fanout",
             Self::PointerMotion => "pointer-motion",
             Self::PointerButton => "pointer-button",
+            Self::PointerScroll => "pointer-scroll",
             Self::ViewportChange => "viewport-update",
             Self::SurfaceMap => "surface-map",
             Self::SurfaceStateMutation => "surface-state-mutation",
@@ -880,6 +883,7 @@ struct State {
     seat_global_name: Option<u32>,
     pointer: Option<wl_pointer::WlPointer>,
     pointer_focus: Option<u64>,
+    pending_scroll: Option<scroll::AxisFrame>,
     cursor: Option<CursorSurface>,
     layer_shell: Option<ZwlrLayerShellV1>,
     viewporter: Option<wp_viewporter::WpViewporter>,
@@ -957,6 +961,7 @@ impl State {
             seat_global_name: None,
             pointer: None,
             pointer_focus: None,
+            pending_scroll: None,
             cursor: None,
             layer_shell: None,
             viewporter: None,
@@ -4482,6 +4487,7 @@ impl State {
     }
 
     fn clear_pointer_focus(&mut self) {
+        self.pending_scroll = None;
         if let Some(owner) = self.pointer_focus.take() {
             self.pointer_leave_owner(owner);
         }
@@ -5816,11 +5822,21 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
                     state.clear_pointer_focus();
                 }
             }
+            // Discrete steps and value120 describe the same motion as Axis.
+            // Only Axis carries the compositor's logical displacement.
+            wl_pointer::Event::Axis {
+                axis: WEnum::Value(wl_pointer::Axis::VerticalScroll),
+                value,
+                ..
+            } => state.vertical_axis(value, pointer.version()),
+            wl_pointer::Event::Frame => state.finish_axis_frame(),
             wl_pointer::Event::Button {
                 button,
                 state: button_state,
                 ..
             } if button == BTN_LEFT => {
+                // A buffered wheel gesture cannot cross a capture boundary.
+                state.pending_scroll = None;
                 if let Some(owner) = state.pointer_focus {
                     if let Some(index) = state.surface_index_by_owner(owner) {
                         state.surfaces[index].summary.pointer_buttons = state.surfaces[index]
@@ -6047,6 +6063,7 @@ delegate_noop!(State: ignore wp_viewport::WpViewport);
 #[cfg(test)]
 mod tests {
     mod replacement;
+    mod scroll;
     #[cfg(feature = "gpu-renderer")]
     #[test]
     fn callback_metadata_stays_with_its_surface_commit() {

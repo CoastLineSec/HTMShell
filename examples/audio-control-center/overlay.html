@@ -5,17 +5,17 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <main id="overlay-card">
-    <header>
-      <div>
-        <p class="eyebrow">Desktop audio</p>
-        <h1>Audio control center</h1>
-      </div>
-      <button id="overlay-close"
-              data-htm-element="action-button"
-              data-htm-action="overlay.close">Close</button>
-    </header>
-
+<main id="overlay-card">
+  <header>
+    <div>
+      <p class="eyebrow">Desktop audio</p>
+      <h1>Audio control center</h1>
+    </div>
+    <button id="overlay-close"
+            data-htm-element="action-button"
+            data-htm-action="overlay.close">Close</button>
+  </header>
+  <div class="audio-content">
     <section class="defaults">
       <article>
         <p class="eyebrow">Output</p>
@@ -213,19 +213,19 @@
         </template>
       </div>
     </section>
-
-    <footer>
-      <span>Configured preferences affect session policy. Existing streams are not moved.</span>
-      <button id="overlay-action"
-              data-htm-element="action-button"
-              data-htm-action="overlay.activate">Update counter</button>
-      <span id="overlay-status"
-            data-htm-element="state-text"
-            data-htm-bind="overlay.status"></span>
-      <span id="activation-count"
-            data-htm-element="state-text"
-            data-htm-bind="overlay.activation_count"></span>
-    </footer>
-  </main>
+  </div>
+  <footer>
+    <span>Configured preferences affect session policy. Existing streams are not moved.</span>
+    <button id="overlay-action"
+            data-htm-element="action-button"
+            data-htm-action="overlay.activate">Update counter</button>
+    <span id="overlay-status"
+          data-htm-element="state-text"
+          data-htm-bind="overlay.status"></span>
+    <span id="activation-count"
+          data-htm-element="state-text"
+          data-htm-bind="overlay.activation_count"></span>
+  </footer>
+</main>
 </body>
 </html>

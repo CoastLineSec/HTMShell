@@ -17,6 +17,8 @@ use super::{
 use crate::builtin::{BuiltInElementKind, STATE_ATTRIBUTE, ShellAction};
 use crate::{ExperimentalNodeIdentity, NumericValue, RepeatSource, RuntimeError, StateValueFormat};
 
+mod scroll;
+
 impl LiveDocument {
     /// The last surface-local point, without capture, target or activation state.
     pub fn pointer_position(&self) -> Option<(f64, f64)> {

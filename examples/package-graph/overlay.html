@@ -9,34 +9,37 @@
     <main id="overlay-root">
       <section id="overlay-card" class="card">
         <h1>Validated local dependencies</h1>
-        <htm-use
-          component="controls.status-card"
-          input-label="Overlay package snapshot"
-          input-count="2"
-          input-tone="active">
-          <p class="projected-status">Overlay-owned projected content.</p>
-        </htm-use>
-        <htm-use
-          component="controls.resource-showcase"
-          input-photo="resource:surface-photo"
-          input-symbol="resource:surface-symbol"></htm-use>
+        <div class="card-content">
+          <htm-use
+            component="controls.status-card"
+            input-label="Overlay package snapshot"
+            input-count="2"
+            input-tone="active">
+            <p class="projected-status">Overlay-owned projected content.</p>
+          </htm-use>
+          <htm-use
+            component="controls.resource-showcase"
+            input-photo="resource:surface-photo"
+            input-symbol="resource:surface-symbol"></htm-use>
+        </div>
         <htm-use
           component="controls.state-dashboard"
           input-time="state:current-time"></htm-use>
-        <p id="overlay-status" data-htm-element="state-text" data-htm-bind="overlay.status">Overlay</p>
-        <p class="overlay-update-count">
+        <footer>
+          <span id="overlay-status" data-htm-element="state-text" data-htm-bind="overlay.status">Overlay</span>
           <span id="overlay-update-count"
+                class="overlay-update-count"
                 data-htm-element="state-text"
                 data-htm-bind="overlay.activation_count">Activations: 0</span>
-        </p>
-        <htm-use
-          component="shared.action-control"
-          input-label="Update"
-          input-activate="action:details-update"></htm-use>
-        <htm-use
-          component="shared.action-control"
-          input-label="Close"
-          input-activate="action:details-close"></htm-use>
+          <htm-use
+            component="shared.action-control"
+            input-label="Update"
+            input-activate="action:details-update"></htm-use>
+          <htm-use
+            component="shared.action-control"
+            input-label="Close"
+            input-activate="action:details-close"></htm-use>
+        </footer>
       </section>
     </main>
   </body>
