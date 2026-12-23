@@ -29,7 +29,7 @@ Brightness, contrast, and saturation accept nonnegative numbers or percentages u
 
 Blur accepts a nonnegative CSS length in `px`, `in`, `cm`, `mm`, `q`, `pt`, `pc`, `em`, `rem`, `ex`, `ch`, `vw`, `vh`, `vmin`, or `vmax`. Stylo resolves the computed value to logical pixels before rendering. Percentages are invalid. The value is a Gaussian standard deviation with a maximum of 64 logical pixels. `blur(0)` is an identity, and repeated blur functions execute as separate stages.
 
-A filter list may contain at most 16 functions. Its canonical normalized semantics may contain at most 1,024 UTF-8 bytes. One document may contain at most 256 distinct normalized foreground-filter declarations, one surface may contain at most 256 active filtered elements, and filtered ancestry is limited to eight levels. Ordered spatial expansion is limited to 512 logical pixels on each side. An unknown function, URL filter, unsupported unit, second drop shadow, excessive value, or excessive list invalidates the complete declaration. No valid prefix is applied by itself.
+A filter list may contain at most 16 functions. Its canonical normalized semantics may contain at most 1,024 UTF-8 bytes. One document may contain at most 256 distinct normalized foreground-filter declarations, one surface may contain at most 256 active filtered elements, and the nesting limit is eight filtered levels, including the element itself. Ordered spatial expansion is limited to 512 logical pixels on each side. An unknown function, URL filter, unsupported unit, second drop shadow, excessive value, or excessive list invalidates the complete declaration. No valid prefix is applied by itself.
 
 ## Rendering model
 

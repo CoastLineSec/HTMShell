@@ -83,12 +83,12 @@ collection from inside the component.
 
 The existing finite state consumers accept `input.<name>` only in these combinations:
 
-| Consumer | Required `valueType` |
-| --- | --- |
-| `<span|p|output data-htm-element="state-text" data-htm-bind="input.name">` | `string` |
-| `<div|span|section data-htm-element="state-token" data-htm-bind="input.name">` | `token` |
-| `<data data-htm-element="state-value" data-htm-bind="input.name">` | `number` |
-| `<button data-htm-enabled-bind="input.name">` | `boolean` |
+| Allowed tag | Consumer attributes | Required `valueType` |
+| --- | --- | --- |
+| `span`, `p`, `output` | `data-htm-element="state-text" data-htm-bind="input.name"` | `string` |
+| `div`, `span`, `section` | `data-htm-element="state-token" data-htm-bind="input.name"` | `token` |
+| `data` | `data-htm-element="state-value" data-htm-bind="input.name"` | `number` |
+| `button` | `data-htm-enabled-bind="input.name"` | `boolean` |
 
 The numeric consumer uses the existing raw numeric format. A device row consuming `item:percentage` or a channel row consuming `item:volume` may also use `data-htm-format="percent"`, with the source's existing percentage or ratio semantics. The Boolean consumer applies the existing enabled/disabled projection to an ordinary component-owned button and does not add action authority. `clock-text` keeps its authored format and time-zone contract and does not consume a state-reference input.
 

@@ -445,7 +445,18 @@ Roots with no reachable styled component retain the legacy document-global casca
 
 Selector isolation does not change the rendered tree. Inherited properties and supported custom properties continue across rendered ancestry from root to component, parent to nested child, and callee containers to projected caller content. Non-inherited properties do not cross. Inline style keeps its existing priority and node ownership. Existing `:hover` and `:active` matching is instance-local; invalidation may conservatively inspect more of the document while preserving scoped results.
 
-Component sheets use the existing HTMShell CSS selector and property profile. `@import`, `@font-face`, any `url()` resource, `:host`, `::slotted()`, shadow-tree selectors, ID selectors, and unsupported CSS reject the complete candidate. No external asset is fetched. The scope is internal metadata: no public attribute, generated class, selector rewriting, layout wrapper, or Shadow DOM is introduced.
+Reported CSS parse errors and [prohibited component styles](../types/HTMShell.Component/Style.md#css-and-resource-profile)
+reject the complete candidate. These include `@import`, `@font-face`, any
+`url()` resource, `:host`, `::slotted()`, shadow-tree selectors and ID
+selectors. No external asset is fetched. The scope is internal metadata:
+no public attribute, generated class, selector rewriting, layout wrapper or
+Shadow DOM is introduced.
+
+An accepted stylesheet can still contain properties that are not painted
+or are approximated. For example, `outline-offset` does not move the outline
+and `inset(... round ...)` clips without rounded corners. Check
+[paint and hit coverage](../architecture/paint-coverage.md) before relying
+on an effect to change a control's clickable area.
 
 ## Component image resources
 

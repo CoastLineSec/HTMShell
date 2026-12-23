@@ -64,7 +64,12 @@ Assigned default and named slot content retains its caller stylesheet owner. Fal
 
 ## CSS and resource profile
 
-Component sheets use the existing HTMShell CSS property and selector profile. Unsupported CSS rejects the candidate rather than being silently omitted.
+HTMShell rejects the whole package candidate for reported CSS parse errors
+or a prohibited component construct. A declaration that parses is not a
+promise of browser-equivalent rendering. For example, `outline-offset` is
+computed but not painted, and dashed outlines use a solid fallback. See
+[paint and hit coverage](../../architecture/paint-coverage.md) for the
+current behavior of outlines, rounded insets and polygon fills.
 
 The following are unavailable:
 

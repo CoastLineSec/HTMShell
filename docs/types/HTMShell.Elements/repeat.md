@@ -32,7 +32,33 @@
 Normal `id` attributes and clocks are rejected in the template subtree. Item
 bindings must match the selected source.
 
-`upower.devices` and `power_profile.holds` are read-only. `pipewire.nodes` also accepts item-local `pipewire.audio.mute`, `pipewire.audio.unmute`, and `pipewire.audio.toggle_mute` action buttons plus `range-control` for `pipewire.audio.set_volume`. Other actions and controls are rejected.
+`upower.devices` and `power_profile.holds` are read-only.
+
+## PipeWire node controls
+
+In an ordinary `pipewire.nodes` row, the current node is the target.
+Use a unique `data-htm-local-id` for each control and omit `data-htm-target`.
+For example, offer each device as the preferred output or input:
+
+```html
+<template id="nodes" data-htm-element="repeat" data-htm-source="pipewire.nodes">
+  <article>
+    <button data-htm-local-id="output" data-htm-element="action-button"
+            data-htm-action="pipewire.defaults.set_preferred_sink"
+            data-htm-enabled-bind="item.can_set_preferred_sink">Prefer output</button>
+    <button data-htm-local-id="input" data-htm-element="action-button"
+            data-htm-action="pipewire.defaults.set_preferred_source"
+            data-htm-enabled-bind="item.can_set_preferred_source">Prefer input</button>
+  </article>
+</template>
+```
+
+The matching enabled binding is required. [Clear a preference](../HTMShell.Actions/PipeWireDefaults.md)
+outside the repeat. Node rows also accept `pipewire.audio.mute`,
+`pipewire.audio.unmute` and `pipewire.audio.toggle_mute` with
+`item.can_set_mute`, and [`range-control`](range-control.md) for
+`pipewire.audio.set_volume` with `item.can_set_volume`. See the
+[audio guide](../../guide/audio.md#volume-and-mute) for examples.
 
 ## Component device rows
 

@@ -145,18 +145,47 @@ fn snippet<'a>(page: &'a str, section: &str, language: &str) -> &'a str {
         .0
 }
 
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("htmshell-{name}-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn panel(&self, markup: &str) -> Result<LiveDocument, htm_runtime::RuntimeError> {
+        fs::write(
+            self.0.join("panel.html"),
+            format!(
+                r#"<!doctype html><body id="panel-root" style="margin:0">
+                {markup}
+                <button id="overlay-toggle" data-htm-element="action-button"
+                        data-htm-action="overlay.toggle">Details</button></body>"#
+            ),
+        )
+        .unwrap();
+        LiveDocument::load_surface_document(
+            &self.0,
+            "panel.html",
+            LiveDocumentKind::Panel,
+            480,
+            120,
+        )
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn first_shell_and_component_walkthroughs_render_as_written() {
-    struct Scratch(PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
     let root = workspace_root();
-    let path = std::env::temp_dir().join(format!("htmshell-first-shell-{}", std::process::id()));
-    fs::create_dir(&path).unwrap();
-    let _scratch = Scratch(path.clone());
+    let scratch = Scratch::new("first-shell");
+    let path = &scratch.0;
     let page = fs::read_to_string(root.join("docs/guide/first-shell.md")).unwrap();
     let manifest = path.join("shell.json");
     let json = snippet(&page, "Manifest", "json");
@@ -201,7 +230,7 @@ fn first_shell_and_component_walkthroughs_render_as_written() {
     let definitions: serde_json::Value =
         serde_json::from_str(snippet(&reference, "Component definition", "json")).unwrap();
     let first: serde_json::Value = serde_json::from_str(json).unwrap();
-    let shell = serde_json::json!({
+    let mut shell = serde_json::json!({
         "version": 2, "package": {"id":"org.example.demo", "kind":"shell"},
         "dependencies": [{"id":"org.example.controls","alias":"controls","path":"controls"}],
         "surfaces": first["surfaces"], "components": definitions["components"]
@@ -222,6 +251,28 @@ fn first_shell_and_component_walkthroughs_render_as_written() {
     )
     .unwrap();
     render_manifest(&manifest);
+
+    // A computed but unpainted property is not a CSS load failure. Check
+    // both rejection paths on the same otherwise valid component.
+    shell["components"][0]["styles"] = serde_json::json!(["card.css"]);
+    fs::write(&manifest, shell.to_string()).unwrap();
+    let css = path.join("card.css");
+    fs::write(&css, "article { outline-offset: 3px; }").unwrap();
+    render_manifest(&manifest);
+    for (declaration, kind) in [
+        (
+            "color: not-a-color",
+            htm_runtime::PackageErrorKind::ComponentStylesheetParseFailure,
+        ),
+        (
+            "background-image: url(icon.png)",
+            htm_runtime::PackageErrorKind::ComponentStylesheetForbiddenUrlResource,
+        ),
+    ] {
+        fs::write(&css, format!("article {{ {declaration}; }}")).unwrap();
+        let error = ValidatedManifest::load_live(&manifest).unwrap_err();
+        assert_eq!(error.kind(), kind);
+    }
 }
 
 fn markdown_files(root: &Path) -> Vec<PathBuf> {
@@ -300,6 +351,10 @@ fn markdown_targets(text: &str) -> Vec<&str> {
 fn public_documentation_links_and_example_paths_resolve() {
     let root = workspace_root();
     let docs = root.join("docs");
+    let overview = fs::read_to_string(docs.join("README.md")).unwrap();
+    let overview_links = markdown_targets(&overview);
+    assert!(overview_links.contains(&"guide/README.md"));
+    assert!(overview_links.contains(&"architecture/paint-coverage.md"));
     // A page can exist and have valid outgoing links yet be impossible to
     // find from its section index. Check both directions.
     for section in ["guide", "types"] {
@@ -310,6 +365,12 @@ fn public_documentation_links_and_example_paths_resolve() {
             if !page.ends_with("README.md") {
                 let path = page.strip_prefix(&directory).unwrap().to_str().unwrap();
                 assert!(links.contains(&path), "{section} index omits {path}");
+                if section == "guide" {
+                    assert!(
+                        overview_links.contains(&format!("guide/{path}").as_str()),
+                        "documentation overview omits guide/{path}"
+                    );
+                }
             }
         }
     }
@@ -529,6 +590,8 @@ fn component_documentation_matches_the_composition_contract() {
         fs::read_to_string(root.join("docs/types/HTMShell.Component/Slot.md")).unwrap();
     let style_reference =
         fs::read_to_string(root.join("docs/types/HTMShell.Component/Style.md")).unwrap();
+    assert!(markdown_targets(&style_reference).contains(&"../../architecture/paint-coverage.md"));
+    assert!(markdown_targets(&guide).contains(&"../architecture/paint-coverage.md"));
     let resource_reference =
         fs::read_to_string(root.join("docs/types/HTMShell.Component/Resource.md")).unwrap();
     let resource_input_reference =
@@ -742,6 +805,34 @@ fn component_documentation_matches_the_composition_contract() {
         "| State consumer bindings per prepared root | {} |",
         formatted_decimal(MAX_STATE_REFERENCE_CONSUMER_BINDINGS_PER_PREPARED_ROOT as u64)
     )));
+    // Unescaped pipes inside code spans split Markdown cells too. Require
+    // three columns and check each role's actual tag, attribute and type.
+    let consumers = state_input_reference
+        .split_once("## Consumers\n")
+        .unwrap()
+        .1
+        .split_once("\n## ")
+        .unwrap()
+        .0;
+    let rows = consumers
+        .lines()
+        .filter(|row| row.starts_with('|'))
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 6);
+    for row in &rows {
+        assert_eq!(row.matches('|').count(), 4, "broken consumer table: {row}");
+    }
+    for (row, (tags, binding, value_type)) in rows[2..].iter().zip([
+        ("`span`, `p`, `output`", "state-text", "string"),
+        ("`div`, `span`, `section`", "state-token", "token"),
+        ("`data`", "state-value", "number"),
+        ("`button`", "data-htm-enabled-bind", "boolean"),
+    ]) {
+        let mut cells = row.split('|').skip(1).map(str::trim);
+        assert_eq!(cells.next().unwrap(), tags);
+        assert!(cells.next().unwrap().contains(binding), "{row}");
+        assert_eq!(cells.next().unwrap(), format!("`{value_type}`"));
+    }
     assert_eq!(StateBindingKey::ALL.len(), 87);
     for (limit, label) in [
         (
@@ -1120,6 +1211,27 @@ fn public_documentation_style_is_safe_and_page_shape_is_stable() {
 }
 
 #[test]
+fn documented_filter_depth_includes_the_element_being_painted() {
+    let scratch = Scratch::new("documented-filter-depth");
+    // At level eight the black square is inverted. At level nine the
+    // declaration is rejected without suppressing the square underneath.
+    for (ancestors, expected) in [(7, [255, 255, 255, 255]), (8, [0, 0, 0, 255])] {
+        let markup = format!(
+            r#"{}<div style="width:40px;height:40px;background:black;filter:invert(1)"></div>{}"#,
+            r#"<div style="filter:brightness(1)">"#.repeat(ancestors),
+            "</div>".repeat(ancestors)
+        );
+        let frame = scratch.panel(&markup).unwrap().render().unwrap();
+        let center = ((20 * frame.buffer_width + 20) * 4) as usize;
+        assert_eq!(
+            &frame.premultiplied_rgba[center..center + 4],
+            &expected,
+            "{ancestors} ancestors"
+        );
+    }
+}
+
+#[test]
 fn foreground_filter_docs_and_example_cover_cpu_and_native_vello_boundaries() {
     let root = workspace_root();
     let readme = fs::read_to_string(root.join("README.md")).unwrap();
@@ -1132,6 +1244,10 @@ fn foreground_filter_docs_and_example_cover_cpu_and_native_vello_boundaries() {
     let svg = fs::read_to_string(root.join("examples/color-filters/assets/palette.svg")).unwrap();
     let public =
         format!("{readme}\n{guide_index}\n{guide}\n{architecture}\n{reference}\n{html}\n{css}");
+    for page in [&architecture, &reference, &guide] {
+        assert!(page.contains("eight filtered levels, including the element itself"));
+        assert!(!page.contains("eight filtered ancestors"));
+    }
 
     for function in [
         "blur()",
@@ -1177,7 +1293,6 @@ fn foreground_filter_docs_and_example_cover_cpu_and_native_vello_boundaries() {
         "Vello remains optional and experimental",
         "256 distinct normalized foreground-filter declarations",
         "256 active filtered elements",
-        "eight filtered ancestors",
         "512 logical pixels on each side",
         "32 finite",
     ] {
@@ -1697,6 +1812,133 @@ fn documented_manifests_validate_without_wayland() {
         assert_eq!(manifest.manifest().version, 2);
         assert_eq!(manifest.manifest().surfaces.len(), 2);
     }
+}
+
+#[test]
+fn documented_pipewire_buttons_render_only_with_the_matching_guards() {
+    let root = workspace_root().join("docs/types/HTMShell.Elements");
+    let buttons = fs::read_to_string(root.join("action-button.md")).unwrap();
+    let repeats = fs::read_to_string(root.join("repeat.md")).unwrap();
+    let mute = snippet(&buttons, "Mute a default device", "html");
+    let nodes = snippet(&repeats, "PipeWire node controls", "html");
+    let scratch = Scratch::new("documented-audio-buttons");
+    for (markup, guard) in [
+        (
+            mute.to_owned(),
+            StateBindingKey::PipeWireDefaultSinkCanSetMute,
+        ),
+        (
+            mute.replace("default_sink", "default_source"),
+            StateBindingKey::PipeWireDefaultSourceCanSetMute,
+        ),
+    ] {
+        let mut panel = scratch.panel(&format!("{markup}{nodes}")).unwrap();
+        panel.render().unwrap();
+        let demand = panel.pipewire_demand();
+        assert!(
+            demand.audio_writes && demand.preferred_sink_writes && demand.preferred_source_writes
+        );
+        assert_eq!(panel.boolean_binding_target_count(guard), 1);
+    }
+    for (invalid, reason) in [
+        (
+            mute.replace(
+                r#"data-htm-enabled-bind="pipewire.default_sink.can_set_mute""#,
+                "",
+            ),
+            "matching `can_set_mute`",
+        ),
+        (
+            mute.replace("default_sink.can_set_mute", "default_source.can_set_mute"),
+            "matching `can_set_mute`",
+        ),
+        (
+            nodes.replace(
+                "item.can_set_preferred_sink",
+                "item.can_set_preferred_source",
+            ),
+            "item.can_set_preferred_sink",
+        ),
+        (
+            nodes.replace(
+                "item.can_set_preferred_source",
+                "item.can_set_preferred_sink",
+            ),
+            "item.can_set_preferred_source",
+        ),
+        (
+            nodes.replace(
+                "<button ",
+                r#"<button data-htm-target="pipewire.default_sink" "#,
+            ),
+            "forbidden for an item-local action",
+        ),
+    ] {
+        let Err(error) = scratch.panel(&invalid) else {
+            panic!("invalid PipeWire declaration accepted: {invalid}");
+        };
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+}
+
+#[test]
+fn documented_component_mute_derives_the_guard_without_an_extra_state_input() {
+    let docs = workspace_root().join("docs");
+    let scratch = Scratch::new("documented-audio-component");
+    let first = fs::read_to_string(docs.join("guide/first-shell.md")).unwrap();
+    let actions =
+        fs::read_to_string(docs.join("types/HTMShell.Component/ActionReferenceInput.md")).unwrap();
+    let input: serde_json::Value =
+        serde_json::from_str(snippet(&actions, "Declaration", "json")).unwrap();
+    let shell: serde_json::Value =
+        serde_json::from_str(snippet(&first, "Manifest", "json")).unwrap();
+    let mut manifest = serde_json::json!({
+        "version": 2, "package": {"id": "org.example.mixer", "kind": "shell"},
+        "surfaces": shell["surfaces"],
+        "components": [{"name": "details-control", "source": "mute.html", "inputs": [input]}],
+    });
+    manifest["surfaces"][0]["actionReferences"] = serde_json::json!([{
+        "name": "mute", "source": "pipewire.audio.toggle_mute", "target": "pipewire.default_source"
+    }]);
+    let path = &scratch.0;
+    fs::write(path.join("shell.json"), manifest.to_string()).unwrap();
+    fs::write(
+        path.join("mute.html"),
+        snippet(&actions, "Consumer and interaction", "html"),
+    )
+    .unwrap();
+    fs::write(
+        path.join("panel.html"),
+        r#"<!doctype html><body id="panel-root">
+        <button id="overlay-toggle" data-htm-element="action-button"
+                data-htm-action="overlay.toggle">Open</button>
+        <htm-use component="details-control" input-activate="action:mute"></htm-use></body>"#,
+    )
+    .unwrap();
+    fs::write(
+        path.join("overlay.html"),
+        snippet(&first, "Overlay HTML", "html"),
+    )
+    .unwrap();
+    fs::write(path.join("style.css"), snippet(&first, "CSS", "css")).unwrap();
+    let manifest = ValidatedManifest::load_live(path.join("shell.json")).unwrap();
+    let mut panel = LiveDocument::load_surface_snapshot(
+        manifest.snapshot().clone(),
+        manifest.surface("panel").unwrap(),
+        LiveDocumentKind::Panel,
+        480,
+        62,
+    )
+    .unwrap();
+    panel.render().unwrap();
+    assert_eq!(
+        panel.boolean_binding_target_count(StateBindingKey::PipeWireDefaultSourceCanSetMute),
+        1
+    );
+    assert_eq!(
+        panel.boolean_binding_target_count(StateBindingKey::PipeWireDefaultSinkCanSetMute),
+        0
+    );
 }
 
 #[test]

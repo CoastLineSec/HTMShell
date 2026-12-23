@@ -4,6 +4,8 @@ HTMShell is an experimental native shell runtime authored with local HTML, CSS, 
 
 ## Usage Guide
 
+Follow the [step-by-step guide](guide/README.md) or go directly to a topic:
+
 - [Introduction](guide/introduction.md)
 - [Building a shell if you know Quickshell](guide/from-quickshell.md)
 - [Running from source](guide/running-from-source.md)
@@ -45,5 +47,6 @@ Browse the [full type reference](types/README.md) or start with a module:
 ## Architecture
 
 - [Renderer architecture](architecture/renderer.md)
+- [Paint, damage and hit coverage](architecture/paint-coverage.md)
 - [Service contract validation](architecture/service-validation.md)
 - [Composition status and remaining acceptance](architecture/composition-status.md)

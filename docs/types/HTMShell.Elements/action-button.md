@@ -21,11 +21,11 @@
 | Item | Requirement |
 | --- | --- |
 | Allowed tag | `button` |
-| `id` | Required, nonempty, and unique for root declarations; forbidden on component-owned declarations |
+| `id` | Required, nonempty and unique on root declarations. Inside a repeat use `data-htm-local-id` instead. Neither is used on component buttons. |
 | `data-htm-element` | Must be `action-button` |
 | `data-htm-action` | Required approved action |
 | `data-htm-target` | Required for clock and external PipeWire audio actions, forbidden where the action defines no target |
-| `data-htm-enabled-bind` | Optional typed Boolean availability binding |
+| `data-htm-enabled-bind` | Boolean availability binding. Required for direct mute and preferred-default actions; forbidden for peak actions. |
 | `disabled` | Optional HTML boolean attribute |
 
 The action must be permitted from the document's surface kind. Other HTMShell behavior attributes are rejected.
@@ -52,8 +52,8 @@ enabled reference must resolve to that same required finite source.
 
 A left-button press captures the deepest eligible action button under the logical pointer position. A release dispatches exactly once only when it resolves to the same live button.
 
-This is primary pointer activation only. Keyboard activation, secondary click,
-scroll, drag, hover-triggered actions, and arbitrary callbacks are not supported.
+Only primary pointer activation dispatches the action. Keyboard input,
+secondary click, scrolling and pointer movement do not trigger it on their own.
 
 Images, labels, and token elements nested inside the button resolve to their owning button. Releasing elsewhere does not dispatch.
 
@@ -65,7 +65,32 @@ Clock actions resolve `data-htm-target` as an exact `id` in the same document. T
 
 `data-htm-enabled-bind` controls the runtime portion of the effective disabled state. Unknown, unavailable, or false values disable the button. An author-provided `disabled` attribute is permanent and is never removed by a binding.
 
-Inside `pipewire.nodes`, the mute actions `pipewire.audio.mute`, `pipewire.audio.unmute`, and `pipewire.audio.toggle_mute` target the current item and require `item.can_set_mute`. No target attribute is used. Other actions and repeats remain read-only.
+## PipeWire buttons
+
+### Mute a default device
+
+A root button using `pipewire.audio.mute`, `pipewire.audio.unmute` or
+`pipewire.audio.toggle_mute` outside a repeat must name both the actual
+default device and its matching enabled binding:
+
+```html
+<button id="output-mute" data-htm-element="action-button"
+        data-htm-action="pipewire.audio.toggle_mute"
+        data-htm-target="pipewire.default_sink"
+        data-htm-enabled-bind="pipewire.default_sink.can_set_mute">
+  Toggle default output
+</button>
+```
+
+For input, use `pipewire.default_source` and
+`pipewire.default_source.can_set_mute` together. Missing or mismatched
+bindings, raw IDs and configured defaults are rejected. A component using
+an [action reference](#component-consumption) gets this guard automatically.
+
+### Current node and preferences
+
+Inside [`pipewire.nodes`](repeat.md#pipewire-node-controls), mute actions
+target the current item and require `item.can_set_mute`. Omit `data-htm-target`.
 
 The same node repeat permits
 `pipewire.defaults.set_preferred_sink` with
@@ -79,7 +104,9 @@ Top-level buttons may use `pipewire.defaults.clear_preferred_sink` with
 `pipewire.defaults.clear_preferred_source` with
 `pipewire.configured_source.can_clear`. Clear actions also reject a target.
 
-Outside a repeat, PipeWire mute actions require `pipewire.default_sink` or `pipewire.default_source` as `data-htm-target`. Raw IDs and configured defaults are rejected. `pipewire.audio.set_volume` is valid only on [`range-control`](range-control.md).
+`pipewire.audio.set_volume` is valid only on [`range-control`](range-control.md).
+
+### Peak monitoring
 
 Inside `peak-monitor`, `pipewire.peaks.enable`, `pipewire.peaks.disable`, and
 `pipewire.peaks.toggle` target the nearest exact monitor declaration. They
