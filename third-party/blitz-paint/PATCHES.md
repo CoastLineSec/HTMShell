@@ -58,7 +58,6 @@ upstream optional tracing requirement remains optional. The internal
 `blitz-dom` and `blitz-traits` dependencies still select the exact upstream Git
 revision above, so there is only one document/type universe.
 
-The root Git-source patch selects this local `blitz-paint` only. The lockfile
-changes its source from Git to the local patch without changing its version,
-dependency list, or any other resolved package version. The root controlled
-Blitz revision remains unchanged.
+The root Git-source patches select this local `blitz-paint` and the
+[local DOM correction](../blitz-dom/PATCHES.md) at the same controlled
+revision. Both patches preserve the resolved versions and dependency lists.

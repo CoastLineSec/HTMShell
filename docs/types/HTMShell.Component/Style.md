@@ -51,6 +51,11 @@ The component host and slot and ownership boundaries create no element, box, pai
 
 ## Inheritance and projection
 
+`:root` matches the document root only. A component's top-level elements
+and projected nodes do not become roots. For example, a panel can set
+`--tile-width: 24px` and a component inside it can use
+`width: var(--tile-width, 16px)` without exposing its internal selectors.
+
 Selector ownership does not change the rendered tree. Inherited properties and supported custom properties cross ordinary rendered ancestry:
 
 - from a root ancestor into component top-level nodes;

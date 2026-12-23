@@ -54,4 +54,5 @@ libspa-sys = { path = "third-party/libspa-sys" }
 vello_encoding = { path = "third-party/vello_encoding" }
 
 [patch."https://github.com/CoastLineSec/blitz"]
+blitz-dom = { path = "third-party/blitz-dom" }
 blitz-paint = { path = "third-party/blitz-paint" }

@@ -626,6 +626,85 @@ fn public_component_styles_isolate_root_nested_projection_and_fallback_nodes() {
 }
 
 #[test]
+fn selector_boundaries_inherit_custom_properties_without_matching_root() {
+    let fixture = scoped_fixture();
+    fixture.write(
+        "style.css",
+        ":root { --ink: blue; }\n\
+         .case-projected { background: var(--slot, red); }\n\
+         .case-projected:root { background: red; }",
+    );
+    fixture.write(
+        "components/outer.css",
+        ".outer-wrapper { background: var(--ink, red); --slot: lime; }\n\
+         .case-fallback { background: var(--slot, red); }\n\
+         .case-parent-projected { background: var(--assigned, red); }",
+    );
+    fixture.write("components/outer-override.css", "");
+    fixture.write(
+        "components/child.css",
+        ".case-child { background: var(--slot, red); --assigned: blue; }",
+    );
+
+    let run = run_package_with_options(&fixture.root, ExperimentOptions::default()).unwrap();
+    let tree = &run.artifacts[0].report.tree;
+    let blue = [0.0, 0.0, 1.0, 1.0];
+    let green = [0.0, 1.0, 0.0, 1.0];
+    assert_background(tree, "outer-wrapper", 2, blue);
+    assert_background(tree, "case-child", 2, green);
+    assert_background(tree, "case-fallback", 1, green);
+    assert_background(tree, "case-projected", 1, green);
+    assert_background(tree, "case-parent-projected", 2, blue);
+}
+
+#[test]
+fn live_panel_recomputes_inherited_component_sizes_on_resize() {
+    use htm_runtime::{LiveDocument, LiveDocumentKind, ValidatedManifest};
+
+    let fixture = Fixture::new();
+    fixture.write_package(
+        &format!(
+            "[{}]",
+            export("tile-preview", "[]", r#"["components/preview.css"]"#)
+        ),
+        &definition("tile-preview", r#"<div class="tile"></div>"#),
+        r#"<main id="panel-root">
+             <htm-use component="tile-preview"></htm-use>
+             <span id="panel-status">Ready</span>
+             <button id="overlay-toggle">Open</button>
+           </main>"#,
+    );
+    fixture.write(
+        "style.css",
+        "html, body { margin: 0; background: black; }
+         #panel-root { --preview-width: clamp(20px, 4vw - 12px, 44px); }",
+    );
+    fixture.write(
+        "components/preview.css",
+        ".tile { width: var(--preview-width, 36px); height: 16px; background: lime; }
+         .tile:root { background: red; }",
+    );
+    let manifest = ValidatedManifest::load_live(fixture.root.join("shell.json")).unwrap();
+    let mut live = LiveDocument::load_surface_snapshot(
+        manifest.snapshot().clone(),
+        manifest.surface("panel").unwrap(),
+        LiveDocumentKind::Panel,
+        800,
+        52,
+    )
+    .unwrap();
+
+    // Sample the painted edge on both sides. A lost variable would always paint 36px.
+    for (width, edge) in [(800, 20), (1440, 44), (800, 20)] {
+        live.set_viewport(width, 52).unwrap();
+        let frame = live.render().unwrap();
+        let row = &frame.premultiplied_rgba[8 * width as usize * 4..];
+        assert_eq!(&row[(edge - 1) * 4..edge * 4], &[0, 255, 0, 255]);
+        assert_eq!(&row[edge * 4..(edge + 1) * 4], &[0, 0, 0, 255]);
+    }
+}
+
+#[test]
 fn stylesheet_candidate_failure_retains_last_known_good_generation() {
     let fixture = scoped_fixture();
     let mut loader = PackageSnapshotLoader::new();

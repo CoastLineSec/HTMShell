@@ -38,7 +38,9 @@ Wayland session is not needed for manifest validation or ordinary unit tests.
 The locked workspace also contains pinned Git dependencies. Cargo must fetch them once before an offline build can succeed.
 
 Keep the tracked `third-party` dependency patches when building. In particular,
-`blitz-paint` preserves complete offscreen filter inputs, and `vello_encoding`
+[`blitz-dom`](../../third-party/blitz-dom/PATCHES.md) preserves CSS inheritance
+across component boundaries, `blitz-paint` preserves complete offscreen filter
+inputs, and `vello_encoding`
 contains the pinned renderer's raster-atlas correction. These are local
 dependency sources, not separate applications. Patch provenance and scope are
 recorded beside their sources; removing a patch is not a supported build option.
