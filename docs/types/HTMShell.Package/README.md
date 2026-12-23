@@ -58,6 +58,20 @@ The graph is resolved in deterministic dependency-first order. Cycles, ID confli
 
 Validated package data is published as one immutable generation. Headless and live documents can share that generation while retaining independent document and surface identities.
 
+## Live document checks
+
+`ValidatedManifest::load` and `--validate-only` check the package.
+`ValidatedManifest::load_live` also checks the [required live markup](../../guide/surfaces.md#required-live-markup)
+of both expanded templates. The host checks a package-only manifest against
+its captured documents before starting a session.
+
+For a candidate built with `PackageSnapshotLoader`, use `publish_live` to
+require both checks before advancing the generation. A missing control or
+bad action target in either document leaves the previous snapshot current.
+The check does not subscribe to services, invoke actions, create surfaces or
+test layout on a particular output. Publishing a snapshot does not replace
+running documents.
+
 ## Source inventory
 
 The loader records the validated manifests, surface documents, headless

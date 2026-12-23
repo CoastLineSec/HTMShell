@@ -572,6 +572,18 @@ enum SessionOptions {
     Manifest(ManifestHostOptions),
 }
 
+impl SessionOptions {
+    // Rust callers may supply a package-only manifest. Refuse an invalid
+    // pair before run_session connects or constructs any host state.
+    fn for_manifest(options: ManifestHostOptions) -> Result<Self, ShellHostError> {
+        options
+            .manifest
+            .validate_for_live()
+            .map_err(|error| ShellHostError::Manifest(error.to_string()))?;
+        Ok(Self::Manifest(options))
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct SharedShellState {
     overlay_open: bool,
@@ -5038,7 +5050,7 @@ pub fn run_multi_surface_shell(
 pub fn run_manifest_shell(
     options: ManifestHostOptions,
 ) -> Result<ManifestHostSummary, ShellHostError> {
-    run_session(SessionOptions::Manifest(options)).map(|state| state.manifest_summary())
+    run_session(SessionOptions::for_manifest(options)?).map(|state| state.manifest_summary())
 }
 
 fn run_session(options: SessionOptions) -> Result<State, ShellHostError> {
@@ -6027,6 +6039,16 @@ mod tests {
         panel_clocks: usize,
         overlay_clocks: usize,
     ) -> (TestPackage, State) {
+        let (fixture, options) = recovery_options(initially_open, panel_clocks, overlay_clocks);
+        let session = SessionOptions::for_manifest(options).unwrap();
+        (fixture, State::new(session, Instant::now(), 0))
+    }
+
+    fn recovery_options(
+        initially_open: bool,
+        panel_clocks: usize,
+        overlay_clocks: usize,
+    ) -> (TestPackage, ManifestHostOptions) {
         let fixture = TestPackage::new("output-recovery");
         let manifest_path = fixture.0.join("shell.json");
         let manifest = serde_json::json!({
@@ -6057,8 +6079,9 @@ mod tests {
             document.push_str("</main></body></html>");
             std::fs::write(fixture.0.join(format!("{name}.html")), document).unwrap();
         }
-        let state = State::new(
-            SessionOptions::Manifest(ManifestHostOptions {
+        (
+            fixture,
+            ManifestHostOptions {
                 manifest: ValidatedManifest::load(&manifest_path).unwrap(),
                 exit_after_initial_frames: false,
                 exit_after_output_events: None,
@@ -6066,11 +6089,8 @@ mod tests {
                 exit_after_scale_changes: None,
                 exit_after_clock_updates: None,
                 exit_after_battery_updates: None,
-            }),
-            Instant::now(),
-            0,
-        );
-        (fixture, state)
+            },
+        )
     }
 
     fn add_test_output(state: &mut State, global_name: u32) -> OutputKey {
@@ -6462,6 +6482,34 @@ mod tests {
         assert_eq!(state.surfaces[0].summary.configure_count, 0);
         assert!(!state.surfaces[0].lifecycle.can_attach_buffer());
         state.remove_surface_owner(SurfaceKind::Panel.owner());
+    }
+
+    #[test]
+    fn manifest_live_preflight_rejects_bad_target_before_a_session_can_start() {
+        let (fixture, options) = recovery_options(false, 1, 1);
+        let overlay = fixture.0.join("overlay.html");
+        let html = std::fs::read_to_string(&overlay).unwrap();
+        std::fs::write(
+            overlay,
+            html.replace(
+                "</main>",
+                r#"<button id="bad" data-htm-element="action-button" data-htm-action="clock.toggle"
+                    data-htm-target="absent">Bad</button></main>"#,
+            ),
+        )
+        .unwrap();
+        // A consumer of the library, unlike the CLI, may have loaded the
+        // package without asking for live validation. No Wayland session,
+        // provider demand, event dispatch or presenter is needed to reject it.
+        let mut bad = options.clone();
+        bad.manifest = ValidatedManifest::load(fixture.0.join("shell.json")).unwrap();
+        assert!(matches!(
+            SessionOptions::for_manifest(bad),
+            Err(ShellHostError::Manifest(message))
+                if message.contains("overlay.html") && message.contains("clock target `#absent`")
+        ));
+        // The original package is still usable even after the edit.
+        SessionOptions::for_manifest(options).unwrap();
     }
 
     #[test]

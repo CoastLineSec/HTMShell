@@ -39,7 +39,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+mod markup;
 mod pointer;
+
+use markup::{required_live_selector, text_target};
 
 #[cfg(feature = "gpu-renderer")]
 const COMPONENT_STATE_BINDING_ID_PREFIX: &str = "\0component-state:";
@@ -1440,10 +1443,10 @@ impl LiveDocument {
         let html_parse_ms = elapsed_ms(parse_started);
 
         let mut primary_action_slot = None;
-        for selector in kind.required_selectors() {
+        for &(selector, action) in kind.required_selectors() {
             let slot =
-                required_live_selector(&document, kind, selector, &component_action_consumers)?;
-            if *selector == kind.primary_action_selector() {
+                required_live_selector(&document, selector, action, &component_action_consumers)?;
+            if selector == kind.primary_action_selector() {
                 primary_action_slot = Some(slot);
             }
         }
@@ -4422,21 +4425,7 @@ impl LiveDocument {
 
     fn set_text(&mut self, selector: &str, value: &str) -> Result<(), RuntimeError> {
         let parent = required_selector(&self.document, selector)?;
-        let text = self
-            .document
-            .get_node(parent)
-            .and_then(|node| {
-                node.children.iter().copied().find(|child| {
-                    self.document
-                        .get_node(*child)
-                        .is_some_and(|node| matches!(node.data, NodeData::Text(_)))
-                })
-            })
-            .ok_or_else(|| {
-                RuntimeError::InvalidMutationTarget(format!(
-                    "{selector} does not contain a text node"
-                ))
-            })?;
+        let text = text_target(&self.document, parent, selector)?;
         self.document.mutate().set_node_text(text, value);
         Ok(())
     }
@@ -5731,7 +5720,7 @@ fn checked_scaled_dimension(logical: u32, numerator: u32) -> Result<u32, Runtime
 }
 
 impl LiveDocumentKind {
-    fn builtin_surface_kind(self) -> BuiltInSurfaceKind {
+    pub(crate) fn builtin_surface_kind(self) -> BuiltInSurfaceKind {
         match self {
             Self::SingleOverlay => BuiltInSurfaceKind::SingleOverlay,
             Self::Panel => BuiltInSurfaceKind::Panel,
@@ -5762,19 +5751,6 @@ impl LiveDocumentKind {
         }
     }
 
-    fn required_selectors(self) -> &'static [&'static str] {
-        match self {
-            Self::SingleOverlay => &["#shell-card", "#primary-action", "#status-label"],
-            Self::Panel => &["#panel-root", "#overlay-toggle"],
-            Self::TransientOverlay => &[
-                "#overlay-card",
-                "#overlay-close",
-                "#overlay-action",
-                "#overlay-status",
-            ],
-        }
-    }
-
     fn actions(self) -> &'static [(&'static str, LiveAction)] {
         match self {
             Self::SingleOverlay => &[("#primary-action", LiveAction::SingleOverlayActivate)],
@@ -5797,42 +5773,7 @@ fn blitz_viewport(viewport: ViewportSpec) -> Viewport {
 }
 
 fn required_selector(document: &HtmlDocument, selector: &str) -> Result<usize, RuntimeError> {
-    document
-        .query_selector(selector)
-        .map_err(|error| RuntimeError::InvalidMutationTarget(format!("{error:?}")))?
-        .ok_or_else(|| {
-            RuntimeError::InvalidMutationTarget(format!("selector `{selector}` did not match"))
-        })
-}
-
-fn required_live_selector(
-    document: &HtmlDocument,
-    kind: LiveDocumentKind,
-    selector: &str,
-    component_actions: &[crate::ComponentActionConsumerRecord],
-) -> Result<usize, RuntimeError> {
-    if let Some(slot) = document
-        .query_selector(selector)
-        .map_err(|error| RuntimeError::InvalidMutationTarget(format!("{error:?}")))?
-    {
-        return Ok(slot);
-    }
-    let replacement_action = match (kind, selector) {
-        (LiveDocumentKind::Panel, "#overlay-toggle") => Some(ShellAction::OverlayToggle),
-        (LiveDocumentKind::TransientOverlay, "#overlay-close") => Some(ShellAction::OverlayClose),
-        (LiveDocumentKind::TransientOverlay, "#overlay-action") => {
-            Some(ShellAction::OverlayActivate)
-        }
-        _ => None,
-    };
-    if let Some(action) = replacement_action
-        && let Some(consumer) = component_actions
-            .iter()
-            .find(|consumer| consumer.action_reference().action() == action)
-    {
-        return Ok(consumer.node_slot());
-    }
-    required_selector(document, selector)
+    required_live_selector(document, selector, None, &[])
 }
 
 fn validate_contextual_snapshot(

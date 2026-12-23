@@ -15,17 +15,31 @@ does not create demand, register a button or invoke an action.
 
 ## Required live markup
 
-The host looks for these IDs when it creates each live document. Manifest
-validation alone does not check them. See the [first shell](first-shell.md)
-for the matching button attributes.
+When you start a manifest, HTMShell checks the expanded panel and overlay
+together before connecting to Wayland. This includes an initially closed
+overlay. The package-only `--validate-only` command does not require these
+IDs. See the [first shell](first-shell.md) for the matching button attributes.
 
 | Document | Required elements | Action buttons |
 | --- | --- | --- |
 | Panel | `#panel-root` | `#overlay-toggle` (`overlay.toggle`) |
 | Overlay | `#overlay-card`, `#overlay-status` | `#overlay-close` (`overlay.close`), `#overlay-action` (`overlay.activate`) |
 
-A component button consuming the corresponding [action reference](../types/HTMShell.Component/ActionReferenceInput.md)
-can replace a button ID. It cannot replace the root, card or status element.
+Use each required ID once, outside inert templates. In a document with
+built-in elements, a button ID alone is not enough: register an
+[`action-button`](../types/HTMShell.Elements/action-button.md) for the exact
+action in the table. A disabled button is still a valid declaration.
+
+To omit a button ID, provide a component button consuming the corresponding
+[action reference](../types/HTMShell.Component/ActionReferenceInput.md).
+An unused alias or a fallback button replaced by projected content does not
+count. Components cannot replace the root, card or status ID.
+
+Older documents with **no built-in elements** use plain buttons with the
+listed IDs. The host writes directly to a text child of `#panel-status` in
+such a panel or `#overlay-status` in such an overlay. Include initial text
+inside these elements, not just nested tags. The same applies to optional
+`#surface-id-label` and `#output-label` if present.
 
 ## Panels
 

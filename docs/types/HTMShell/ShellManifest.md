@@ -147,8 +147,11 @@ See [`HTMShell.Package`](../HTMShell.Package/README.md) for dependency fields an
 
 The manifest is limited to 256 KiB. Document paths cannot be absolute, remote, or escape the package directory through parent components or symbolic links. Validation completes before the Wayland connection.
 
-Manifest validation and assigning the panel and overlay to a live output are
-separate steps. A rejected output pair does not replace the validated package
+Package validation, checking [required live markup](../../guide/surfaces.md#required-live-markup)
+and assigning the pair to an output are separate steps. A live launch checks
+both expanded templates, their required controls and declared action targets
+before connecting to Wayland. `--validate-only` remains package-only.
+A rejected output pair does not replace the validated package
 snapshot or remove instances on other outputs. See the [surfaces guide](../../guide/surfaces.md#outputs-and-scaling).
 
 Dimensions are logical pixels. Scale is compositor-provided and cannot be selected by the manifest. Output names are not manifest selectors.

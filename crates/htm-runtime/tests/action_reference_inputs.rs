@@ -646,6 +646,69 @@ fn pipewire_enabled_input_must_match_the_existing_target_specific_guard() {
 }
 
 #[test]
+fn live_preflight_requires_an_expanded_button_for_the_exact_action() {
+    let fixture = Fixture::new();
+    let mut leaf = export("action-leaf", json!([action_input()]));
+    leaf["slots"] = json!([{"name":"default", "required":false}]);
+    let mut manifest = fixture.package(
+        json!([leaf, export("action-parent", json!([action_input()]))]),
+        &[
+            definition(
+                "action-leaf",
+                &format!("<section><slot>{BUTTON}</slot></section>"),
+            ),
+            definition(
+                "action-parent",
+                r#"<htm-use component="action-leaf" input-fire="input:fire"></htm-use>"#,
+            ),
+        ]
+        .join(""),
+        "",
+    );
+    let panel = |body: &str| {
+        fixture.write(
+            "panel.html",
+            format!(r#"<main id="panel-root">{body}</main>"#),
+        );
+    };
+    let parent = r#"<htm-use component="action-parent" input-fire="action:perform"></htm-use>"#;
+    panel(parent);
+    let mut loader = PackageSnapshotLoader::new();
+    let publish = |loader: &mut PackageSnapshotLoader| {
+        let candidate = loader
+            .build_manifest_candidate(fixture.root.join("shell.json"))
+            .unwrap();
+        loader.publish_live(candidate)
+    };
+    let good = publish(&mut loader).unwrap();
+    assert_eq!(Fixture::live(&good).component_action_consumers().len(), 1);
+    // Neither an unused alias nor a projected label suppressing the fallback is a button.
+    for body in [
+        "",
+        r#"<htm-use component="action-leaf" input-fire="action:perform"><span>Details</span></htm-use>"#,
+    ] {
+        panel(body);
+        assert!(
+            publish(&mut loader)
+                .unwrap_err()
+                .to_string()
+                .contains("#overlay-toggle")
+        );
+        assert!(Arc::ptr_eq(loader.current().unwrap(), &good));
+    }
+    panel(parent);
+    manifest["surfaces"][0]["actionReferences"][0]["source"] = json!("power_profile.set_balanced");
+    fixture.manifest(&manifest);
+    assert!(
+        publish(&mut loader)
+            .unwrap_err()
+            .to_string()
+            .contains("#overlay-toggle")
+    );
+    assert!(Arc::ptr_eq(loader.current().unwrap(), &good));
+}
+
+#[test]
 fn invalid_action_candidate_preserves_current_snapshot_and_live_bindings() {
     let fixture = direct_fixture();
     let mut loader = PackageSnapshotLoader::new();

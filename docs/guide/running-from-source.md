@@ -102,6 +102,10 @@ cargo run -p htmshell-live --release --locked -- \
   manifest examples/static-panel/shell.json
 ```
 
+Unlike `--validate-only`, startup checks [both live documents](surfaces.md#required-live-markup)
+before connecting to Wayland. If the check names a missing `#overlay-status`,
+for example, fix the overlay document even if the overlay starts closed.
+
 The process creates one panel and one initially closed overlay for every eligible output. Use the panel button to open the overlay. Exit the process to remove its surfaces and panel reservation.
 
 To try [component device rows](../types/HTMShell.Elements/repeat.md#component-device-rows), run:

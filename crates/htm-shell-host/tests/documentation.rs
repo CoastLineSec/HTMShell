@@ -61,11 +61,10 @@ fn workspace_root() -> PathBuf {
         .expect("workspace root")
 }
 
-// Parsing a manifest alone misses live selector requirements. Construct the
-// same two document kinds as the host, without connecting to any services.
+// Check the host's preflight and both actual document loads without services.
 fn render_manifest(path: &Path) {
-    let manifest =
-        ValidatedManifest::load(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let manifest = ValidatedManifest::load_live(path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     for surface in &manifest.manifest().surfaces {
         let (kind, height) = match surface.panel() {
             Some(panel) => (LiveDocumentKind::Panel, panel.thickness),

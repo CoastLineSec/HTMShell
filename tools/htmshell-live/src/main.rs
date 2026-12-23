@@ -181,8 +181,8 @@ fn run_manifest(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     if exit_after_battery_updates == Some(0) {
         return Err("--exit-after-battery-updates must be positive".into());
     }
-    let manifest = ValidatedManifest::load(&path)?;
     if validate_only {
+        let manifest = ValidatedManifest::load(&path)?;
         println!("manifest_result=valid");
         println!("manifest_id={}", manifest.manifest().id);
         println!("manifest_version={}", manifest.manifest().version);
@@ -220,7 +220,7 @@ fn run_manifest(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     let summary = run_manifest_shell(ManifestHostOptions {
-        manifest,
+        manifest: ValidatedManifest::load_live(&path)?,
         exit_after_initial_frames,
         exit_after_output_events,
         exit_after_actions,

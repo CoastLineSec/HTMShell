@@ -107,6 +107,7 @@ pub enum PackageErrorKind {
     TotalReadLimit,
     RootResourceInvalid,
     RootResourceLimit,
+    LiveDocumentInvalid,
     RootTopologyFailure,
     SnapshotGenerationOverflow,
     EntryDocument,
@@ -1035,6 +1036,12 @@ impl PackageSnapshotCandidate {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Validation {
+    Package,
+    Live,
+}
+
 #[derive(Debug)]
 pub struct PackageSnapshotLoader {
     current: Option<Arc<PackageSnapshot>>,
@@ -1088,6 +1095,23 @@ impl PackageSnapshotLoader {
         &mut self,
         candidate: PackageSnapshotCandidate,
     ) -> Result<Arc<PackageSnapshot>, PackageLoadError> {
+        self.publish_for(candidate, Validation::Package)
+    }
+
+    /// Publish only if the panel and overlay both satisfy the live host's
+    /// markup contract. This does not start services or replace live surfaces.
+    pub fn publish_live(
+        &mut self,
+        candidate: PackageSnapshotCandidate,
+    ) -> Result<Arc<PackageSnapshot>, PackageLoadError> {
+        self.publish_for(candidate, Validation::Live)
+    }
+
+    fn publish_for(
+        &mut self,
+        candidate: PackageSnapshotCandidate,
+        validation: Validation,
+    ) -> Result<Arc<PackageSnapshot>, PackageLoadError> {
         let next = self.next_generation.checked_add(1).ok_or_else(|| {
             PackageLoadError::new(
                 PackageErrorKind::SnapshotGenerationOverflow,
@@ -1109,7 +1133,7 @@ impl PackageSnapshotLoader {
             measurements: candidate.measurements,
         });
         validate_snapshot_style_scopes(&snapshot)?;
-        validate_snapshot_runtime_bindings(&snapshot)?;
+        validate_snapshot_runtime_bindings(&snapshot, validation)?;
         self.next_generation = next;
         self.current = Some(Arc::clone(&snapshot));
         Ok(snapshot)
@@ -1177,9 +1201,13 @@ fn validate_snapshot_style_scopes(snapshot: &PackageSnapshot) -> Result<(), Pack
     Ok(())
 }
 
-/// Compile typed action and repeat-row routes before publication without a
-/// live document, provider, subscription, or presentation.
-fn validate_snapshot_runtime_bindings(snapshot: &PackageSnapshot) -> Result<(), PackageLoadError> {
+/// Compile typed component routes, and for live publication check both
+/// expanded roots using the same inert trees. No live document, provider,
+/// subscription, action dispatch or presentation is created here.
+fn validate_snapshot_runtime_bindings(
+    snapshot: &PackageSnapshot,
+    validation: Validation,
+) -> Result<(), PackageLoadError> {
     let candidate_config = || structural_document_config("htm-package://candidate/root.html");
     let preflight_rows = |instantiated: &crate::component::InstantiatedDocument,
                           identities: &crate::identity::IdentityRegistry,
@@ -1212,17 +1240,27 @@ fn validate_snapshot_runtime_bindings(snapshot: &PackageSnapshot) -> Result<(), 
         preflight_rows(&instantiated, &identities, 0, prepared)?;
     }
     let Some(manifest) = snapshot.root_manifest() else {
+        if validation == Validation::Live {
+            return Err(PackageLoadError::new(
+                PackageErrorKind::RootTopologyFailure,
+                "live publication requires a panel and overlay manifest",
+            )
+            .in_package(snapshot.root_package().id().to_string()));
+        }
         return Ok(());
     };
     for (index, surface) in manifest.surfaces.iter().enumerate() {
-        let Some(prepared) = surface.prepared_document() else {
-            continue;
-        };
+        let prepared = surface.prepared_document().ok_or_else(|| {
+            PackageLoadError::new(
+                PackageErrorKind::RootTopologyFailure,
+                format!("surface `{}` has no prepared document", surface.id()),
+            )
+            .in_package(snapshot.root_package().id().to_string())
+        })?;
         let repeat_rows = prepared.has_component_repeat_prototypes();
-        if surface.action_references().is_empty()
-            && prepared.stats().action_event_bindings == 0
-            && !repeat_rows
-        {
+        let component_actions =
+            !surface.action_references().is_empty() || prepared.stats().action_event_bindings != 0;
+        if validation == Validation::Package && !component_actions && !repeat_rows {
             continue;
         }
         let serial = u64::try_from(index)
@@ -1239,20 +1277,34 @@ fn validate_snapshot_runtime_bindings(snapshot: &PackageSnapshot) -> Result<(), 
         if repeat_rows {
             preflight_rows(&instantiated, &identities, serial, prepared)?;
         }
-        let surface_kind = match surface.kind() {
-            SurfaceKind::Panel => crate::builtin::BuiltInSurfaceKind::Panel,
-            SurfaceKind::Overlay => crate::builtin::BuiltInSurfaceKind::Overlay,
+        let kind = match surface.kind() {
+            SurfaceKind::Panel => crate::LiveDocumentKind::Panel,
+            SurfaceKind::Overlay => crate::LiveDocumentKind::TransientOverlay,
         };
-        crate::builtin::BuiltInElementIndex::discover(
+        let live_error = |error: crate::RuntimeError| {
+            PackageLoadError::new(
+                PackageErrorKind::LiveDocumentInvalid,
+                format!("surface `{}` live markup: {error}", surface.id()),
+            )
+            .in_package(snapshot.root_package().id().to_string())
+            .at(prepared.logical_path())
+        };
+        if validation == Validation::Live {
+            crate::adapter::validate_document_limits(&instantiated.document).map_err(live_error)?;
+        }
+        let builtins = crate::builtin::BuiltInElementIndex::discover(
             &instantiated.document,
             &identities,
             crate::ExperimentalDocumentIdentity { serial },
-            surface_kind,
+            kind.builtin_surface_kind(),
             prepared.logical_path(),
             &instantiated.input_consumers,
             &instantiated.action_consumers,
         )
         .map_err(|error| {
+            if !repeat_rows && !component_actions {
+                return live_error(error);
+            }
             PackageLoadError::new(
                 if repeat_rows {
                     PackageErrorKind::ComponentRepeatNotSupported
@@ -1272,6 +1324,10 @@ fn validate_snapshot_runtime_bindings(snapshot: &PackageSnapshot) -> Result<(), 
             .in_package(snapshot.root_package().id().to_string())
             .at(prepared.logical_path())
         })?;
+        if validation == Validation::Live {
+            kind.preflight_markup(&instantiated, &builtins)
+                .map_err(live_error)?;
+        }
     }
     Ok(())
 }
@@ -1282,14 +1338,25 @@ pub struct ValidatedManifest {
     package_root: PathBuf,
     manifest: ShellManifest,
     snapshot: Arc<PackageSnapshot>,
+    validation: Validation,
     parse_count: u32,
     measurements: ManifestMeasurements,
 }
 
 impl ValidatedManifest {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, PackageLoadError> {
+        Self::load_for(path.as_ref(), Validation::Package)
+    }
+
+    /// Check both live templates before publishing the initial package.
+    pub fn load_live(path: impl AsRef<Path>) -> Result<Self, PackageLoadError> {
+        Self::load_for(path.as_ref(), Validation::Live)
+    }
+
+    fn load_for(path: &Path, validation: Validation) -> Result<Self, PackageLoadError> {
         let mut loader = PackageSnapshotLoader::new();
-        let snapshot = loader.load_manifest(path.as_ref())?;
+        let candidate = loader.build_manifest_candidate(path)?;
+        let snapshot = loader.publish_for(candidate, validation)?;
         let root = snapshot.root_package();
         let source = root.manifest_source.clone().ok_or_else(|| {
             PackageLoadError::new(
@@ -1309,8 +1376,20 @@ impl ValidatedManifest {
             manifest,
             measurements: snapshot.measurements,
             snapshot,
+            validation,
             parse_count: 1,
         })
+    }
+
+    /// Host callers may supply a package-only manifest. Check that same
+    /// immutable snapshot without reopening any files or rechecking a live load.
+    pub fn validate_for_live(&self) -> Result<(), PackageLoadError> {
+        match self.validation {
+            Validation::Live => Ok(()),
+            Validation::Package => {
+                validate_snapshot_runtime_bindings(&self.snapshot, Validation::Live)
+            }
+        }
     }
 
     pub fn source(&self) -> &Path {
@@ -4816,6 +4895,8 @@ fn elapsed_us(started: Instant) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    mod live_preflight;
+
     use super::*;
     use std::fs;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
