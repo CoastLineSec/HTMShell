@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn component_input_diagnostic_budget_counts_shared_surfaces_but_not_the_extra_entry() {
+    let snapshot = crate::package::tests::shared_entry_snapshot();
+    let mut cost = ComponentInputDiagnosticBudget::default();
+    for surface in &snapshot.root_manifest().unwrap().surfaces {
+        let prepared = surface.prepared_document().unwrap();
+        let before = cost.bytes;
+        PreparedDocumentDiagnostic::from_prepared(&snapshot, prepared, &mut cost).unwrap();
+        assert!(cost.bytes > before);
+    }
+
+    // Leave room for exactly the two surfaces, then for one byte less.
+    let mut exact = ComponentInputDiagnosticBudget {
+        bytes: MAX_CANDIDATE_BYTES - cost.bytes,
+    };
+    let roots = prepared_root_diagnostics(&snapshot, &mut exact).unwrap();
+    assert_eq!(roots.len(), 2);
+    assert_eq!(exact.bytes, MAX_CANDIDATE_BYTES);
+
+    let mut short = ComponentInputDiagnosticBudget {
+        bytes: MAX_CANDIDATE_BYTES - cost.bytes + 1,
+    };
+    let error = prepared_root_diagnostics(&snapshot, &mut short).unwrap_err();
+    assert_eq!(error.io_error_kind(), Some(std::io::ErrorKind::InvalidData));
+    assert!(error.to_string().contains("component input diagnostics"));
+}
+
+#[test]
 fn component_input_diagnostic_budget_accepts_exact_bound_and_rejects_one_over() {
     let mut budget = ComponentInputDiagnosticBudget::default();
     budget.add(MAX_CANDIDATE_BYTES).unwrap();
