@@ -8,10 +8,12 @@ and simple-SVG resources, and required resource-reference inputs.
 
 A successful package load publishes the validated graph and its
 [source inventory](../types/HTMShell.Package/README.md#source-inventory)
-together. A rejected candidate leaves the previous snapshot in place. The
-inventory records ownership and file roles, not a frozen copy of every asset
-used by a live window. It does not watch files, switch existing surfaces to a
-new document, or provide hot reload. Restart the shell to apply package edits.
+together with the [ordinary root file responses](../guide/packages.md#ordinary-root-files)
+of each prepared document. The inventory records ownership and file roles;
+the separate response table pins the bytes used by later loads of the same
+snapshot. A rejected candidate leaves the previous snapshot in place.
+HTMShell does not watch files or switch existing surfaces to a new document.
+Restart the shell to apply package edits.
 
 ## What needs live verification
 

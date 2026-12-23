@@ -1252,12 +1252,26 @@ impl LiveDocument {
         let package_root = snapshot.root_package().canonical_root().to_path_buf();
         let source = surface.canonical_document().to_path_buf();
         let html = surface.html().to_owned();
-        let prepared_document = surface.prepared_document().cloned();
+        let prepared_document = surface
+            .prepared_document()
+            .ok_or_else(|| RuntimeError::InvalidPackage("surface lacks a prepared root".into()))?;
+        if !snapshot.root_manifest().is_some_and(|manifest| {
+            manifest.surfaces.iter().any(|entry| {
+                entry.id() == surface.id()
+                    && entry
+                        .prepared_document()
+                        .is_some_and(|root| Arc::ptr_eq(root, prepared_document))
+            })
+        }) {
+            return Err(RuntimeError::InvalidPackage(
+                "surface does not belong to this package snapshot".into(),
+            ));
+        }
         Self::load_prepared(
             package_root,
             source,
             html,
-            prepared_document,
+            Some(Arc::clone(prepared_document)),
             Some(snapshot),
             kind,
             logical_width,
@@ -1345,10 +1359,12 @@ impl LiveDocument {
             dynamic_range: "SDR",
         };
         let audit = Arc::new(ResourceAudit::default());
-        let provider = Arc::new(LocalOnlyResourceProvider::new(
-            package_root.clone(),
-            Arc::clone(&audit),
-        ));
+        let provider = Arc::new(match &prepared_document {
+            Some(prepared) => {
+                LocalOnlyResourceProvider::frozen(&prepared.root_resources, Arc::clone(&audit))
+            }
+            None => LocalOnlyResourceProvider::new(package_root.clone(), Arc::clone(&audit)),
+        });
         let document_identity = ExperimentalDocumentIdentity {
             serial: NEXT_LIVE_DOCUMENT_SERIAL.fetch_add(1, Ordering::Relaxed),
         };
@@ -5617,7 +5633,18 @@ impl LiveDocument {
             return;
         }
         let started = Instant::now();
-        self.document.resolve(self.started.elapsed().as_secs_f64());
+        let time = self.started.elapsed().as_secs_f64();
+        if self.package_snapshot.is_some() {
+            crate::adapter::resolve_until_quiet(
+                &mut self.document,
+                &self.audit,
+                time,
+                &mut self.diagnostics,
+                Some(self.audit.request_count()),
+            );
+        } else {
+            self.document.resolve(time);
+        }
         self.measurements.resolve_count = self.measurements.resolve_count.saturating_add(1);
         self.measurements.last_resolve_ms = elapsed_ms(started);
     }

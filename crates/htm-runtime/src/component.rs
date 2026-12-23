@@ -1935,6 +1935,7 @@ pub(crate) enum UnresolvedTemplateNode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedDocument {
+    pub(crate) root_resources: Arc<crate::resource::RootResources>,
     logical_path: String,
     nodes: Arc<[ComponentTemplateNode]>,
     resource_reference_origins:
@@ -3133,9 +3134,22 @@ pub(crate) fn prepare_root_document(
     owner: &ResolvedPackage,
     catalog: &ComponentCatalog,
     resources: &ComponentResourceCatalog,
+    capture: &mut crate::package::root_resources::Capture<'_>,
     surface: RootSurfaceAssignmentContext<'_>,
 ) -> Result<PreparedDocument, PackageLoadError> {
-    let document = parse_component_html(html, logical_path)?;
+    // Blitz processes embedded styles during the structural parse, before
+    // we can inspect import rules. An invalid resolved URL (e.g. @import "")
+    // can unwind inside its loader. Discard that isolated document, never a
+    // partially built candidate or the previously published generation.
+    let document =
+        std::panic::catch_unwind(|| parse_component_html(html, logical_path)).map_err(|_| {
+            component_error(
+                PackageErrorKind::RootResourceInvalid,
+                owner.id(),
+                logical_path,
+                "root markup or embedded stylesheet could not be resolved",
+            )
+        })??;
     validate_document_depth(&document, owner.id(), logical_path)?;
     crate::component_action::validate_surface_action_targets(
         &document,
@@ -3177,6 +3191,9 @@ pub(crate) fn prepare_root_document(
     let (stats, logical_instance_paths, referenced_definition_keys, resource_reference_origins) =
         validate_prepared_expansion(&nodes, catalog, resources, logical_path)?;
     Ok(PreparedDocument {
+        root_resources: capture
+            .document(&document)
+            .map_err(|error| error.in_package(owner.id().to_string()).at(logical_path))?,
         logical_path: logical_path.to_owned(),
         nodes: nodes.into(),
         resource_reference_origins: Arc::new(resource_reference_origins),
@@ -7492,8 +7509,8 @@ fn parse_component_html(
 
     let input = BufferQueue::default();
     input.push_back(source.into());
-    const PARSE_BASE: &str = "htm-local://package/root/index.html";
-    let mut document = HtmlDocument::from_html("", structural_document_config(PARSE_BASE));
+    let parse_base = crate::resource::LocalOnlyResourceProvider::virtual_document_url();
+    let mut document = HtmlDocument::from_html("", structural_document_config(parse_base));
     {
         let mut mutator = document.mutate();
         mutator.remove_and_drop_all_children(0);
@@ -7536,7 +7553,7 @@ fn parse_component_html(
     if is_xhtml {
         return Ok(HtmlDocument::from_html(
             source,
-            structural_document_config(PARSE_BASE),
+            structural_document_config(parse_base),
         ));
     }
     Ok(document)

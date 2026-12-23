@@ -58,13 +58,13 @@ fn run_inner(package: &Path) -> Result<IncrementalExperimentRun, RuntimeError> {
     let document_parse_count = 1u32;
     let width = ((viewport.logical_width as f32) * viewport.scale_factor).round() as u32;
     let height = ((viewport.logical_height as f32) * viewport.scale_factor).round() as u32;
-    let provider = Arc::new(LocalOnlyResourceProvider::new(
-        root.clone(),
-        Arc::clone(&audit),
-    ));
     let prepared = entry.prepared_document().ok_or_else(|| {
         RuntimeError::InvalidPackage("headless package snapshot has no prepared index.html".into())
     })?;
+    let provider = Arc::new(LocalOnlyResourceProvider::frozen(
+        &prepared.root_resources,
+        Arc::clone(&audit),
+    ));
     let instantiated = package_snapshot.instantiate_document(
         prepared,
         1,

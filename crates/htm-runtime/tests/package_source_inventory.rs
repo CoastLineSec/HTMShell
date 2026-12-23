@@ -476,8 +476,18 @@ fn root_provider_css_and_images_are_outside_graph_source_inventory() {
         ["index.html", "overlay.html", "panel.html", "shell.json"].map(Path::new)
     );
 
-    // This is a declared-source inventory, not root-resource closure or a rendering proof.
-    // Removing provider-only files must not add records or make the graph loader read them.
+    // The per-document URL capture is separate from the declared inventory.
+    // Remove all its files: only the new candidate's byte charge should change.
+    let captured: u64 = [
+        "root.css",
+        "imported.css",
+        "root.png",
+        "hover.png",
+        "background.png",
+    ]
+    .iter()
+    .map(|name| fs::metadata(fixture.root.join(name)).unwrap().len())
+    .sum();
     for path in [
         "root.css",
         "imported.css",
@@ -488,6 +498,7 @@ fn root_provider_css_and_images_are_outside_graph_source_inventory() {
         fs::remove_file(fixture.root.join(path)).unwrap();
     }
     let rebuilt = loader.build_headless_candidate(&fixture.root).unwrap();
+    assert_eq!(snapshot.bytes_read(), rebuilt.bytes_read() + captured);
     assert_eq!(rebuilt.source_inventory(), inventory);
     assert_eq!(snapshot.source_inventory(), inventory);
 }

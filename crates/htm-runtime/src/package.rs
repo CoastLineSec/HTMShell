@@ -44,6 +44,7 @@ use crate::component_svg::{ComponentSvgError, ComponentSvgErrorKind};
 use crate::stylesheet::{ComponentCssErrorKind, prepare_component_author_stylesheet};
 
 mod diagnostics;
+pub(crate) mod root_resources;
 
 pub const PACKAGE_MANIFEST_FILE: &str = "shell.json";
 pub const MAX_PACKAGE_ID_BYTES: usize = 255;
@@ -104,6 +105,8 @@ pub enum PackageErrorKind {
     DirectDependencyLimit,
     PackageCountLimit,
     TotalReadLimit,
+    RootResourceInvalid,
+    RootResourceLimit,
     RootTopologyFailure,
     SnapshotGenerationOverflow,
     EntryDocument,
@@ -1364,6 +1367,10 @@ trait ReadOnlyPackageFileSystem: fmt::Debug + Send + Sync {
     fn metadata(&self, path: &Path) -> io::Result<PackageFileMetadata>;
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
     fn read_bounded(&self, path: &Path, max_bytes: u64) -> io::Result<Vec<u8>>;
+    fn read_root_resource(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>, SecureReadError> {
+        self.read_bounded(path, max_bytes)
+            .map_err(SecureReadError::from_io)
+    }
 
     fn read_regular_nofollow(
         &self,
@@ -1412,6 +1419,10 @@ trait ReadOnlyPackageFileSystem: fmt::Debug + Send + Sync {
 struct LocalPackageFileSystem;
 
 impl ReadOnlyPackageFileSystem for LocalPackageFileSystem {
+    fn read_root_resource(&self, path: &Path, max_bytes: u64) -> Result<Vec<u8>, SecureReadError> {
+        read_regular_file(path, max_bytes)
+    }
+
     fn metadata(&self, path: &Path) -> io::Result<PackageFileMetadata> {
         let metadata = std::fs::symlink_metadata(path)?;
         let file_type = metadata.file_type();
@@ -2869,6 +2880,11 @@ impl<'a> GraphBuilder<'a> {
         let component_resources = self.load_component_resource_catalog(&components)?;
         let component_styles = self.load_component_style_catalog(&components)?;
         let root_package = Arc::clone(&self.ordered[root_index]);
+        let mut capture = root_resources::Capture::new(
+            self.file_system,
+            &self.composition_root,
+            &mut self.budget,
+        );
         if let Some(manifest) = self.root_topology.as_mut() {
             for surface in &mut manifest.surfaces {
                 let mut prepared = prepare_root_document(
@@ -2877,6 +2893,7 @@ impl<'a> GraphBuilder<'a> {
                     &root_package,
                     &components,
                     &component_resources,
+                    &mut capture,
                     RootSurfaceAssignmentContext::new(
                         surface.resource_owner(),
                         surface.resources(),
@@ -2897,6 +2914,7 @@ impl<'a> GraphBuilder<'a> {
                 &root_package,
                 &components,
                 &component_resources,
+                &mut capture,
                 RootSurfaceAssignmentContext::headless(),
             )?;
             prepared.select_style_matching_mode(
@@ -3178,6 +3196,7 @@ fn build_headless_candidate(
                 &package,
                 &components,
                 &component_resources,
+                &mut root_resources::Capture::new(file_system, &root, &mut budget),
                 RootSurfaceAssignmentContext::headless(),
             )?);
             let mut entry = entry;
@@ -4885,6 +4904,59 @@ mod tests {
             r#"{{"version":2,"package":{{"id":"org.example.shell","kind":"shell"}},"dependencies":[],"components":[{{"name":"status-card","source":"components/status-card.html","inputs":[],"slots":[],"styles":{styles}}}],"surfaces":{}}}"#,
             surfaces()
         )
+    }
+
+    #[test]
+    fn frozen_requests_are_document_local_even_for_files_in_the_same_directory() {
+        use crate::resource::{LocalOnlyResourceProvider, ResourceAudit};
+        use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
+
+        struct Empty;
+        impl NetHandler for Empty {
+            fn bytes(self: Box<Self>, _: String, bytes: Bytes) {
+                assert!(bytes.is_empty());
+            }
+        }
+
+        let fixture = Fixture::new();
+        fixture.write_root(&v1("local-assets"));
+        fs::write(
+            fixture.root.join("panel.html"),
+            r#"<style>@media print {
+             .hidden { background: url(only-panel.svg) }
+        }</style>"#,
+        )
+        .unwrap();
+        fs::write(
+            fixture.root.join("only-panel.svg"),
+            r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#,
+        )
+        .unwrap();
+        let snapshot = PackageSnapshotLoader::new()
+            .load_manifest(fixture.manifest())
+            .unwrap();
+        let resources = |id: &str| {
+            &snapshot
+                .root_manifest()
+                .unwrap()
+                .surfaces
+                .iter()
+                .find(|surface| surface.id() == id)
+                .unwrap()
+                .prepared_document()
+                .unwrap()
+                .root_resources
+        };
+        let url = url::Url::parse(LocalOnlyResourceProvider::virtual_document_url())
+            .unwrap()
+            .join("only-panel.svg")
+            .unwrap();
+        assert!(resources("panel").0[&url].is_ok());
+        let audit = Arc::new(ResourceAudit::default());
+        let provider = LocalOnlyResourceProvider::frozen(resources("overlay"), audit.clone());
+        assert_eq!(audit.request_count(), 0);
+        provider.fetch(1, Request::get(url), Box::new(Empty));
+        assert_eq!(audit.records()[0].decision, "rejected");
     }
 
     #[test]

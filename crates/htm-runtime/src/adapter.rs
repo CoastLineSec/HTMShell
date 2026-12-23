@@ -82,10 +82,6 @@ fn run_inner(package: &Path, options: ExperimentOptions) -> Result<ExperimentRun
     let package_read_ms = elapsed_ms(read_started);
 
     let audit = Arc::new(ResourceAudit::default());
-    let provider = Arc::new(LocalOnlyResourceProvider::new(
-        root.clone(),
-        Arc::clone(&audit),
-    ));
     let physical_width = physical.width;
     let physical_height = physical.height;
 
@@ -94,6 +90,10 @@ fn run_inner(package: &Path, options: ExperimentOptions) -> Result<ExperimentRun
     let prepared = entry.prepared_document().ok_or_else(|| {
         RuntimeError::InvalidPackage("headless package snapshot has no prepared index.html".into())
     })?;
+    let provider = Arc::new(LocalOnlyResourceProvider::frozen(
+        &prepared.root_resources,
+        Arc::clone(&audit),
+    ));
     let instantiated = package_snapshot.instantiate_document(
         prepared,
         document_identity.serial,
@@ -415,14 +415,26 @@ pub(crate) fn resolve_resources(
     time: f64,
     messages: &mut Vec<DiagnosticMessage>,
 ) {
-    let mut last_requests = usize::MAX;
+    resolve_until_quiet(document, audit, time, messages, None);
+}
+
+// During initial loading, allow a settling pass even with no new requests.
+// For updates, start at the pre-update request count: Blitz consumes queued
+// replies at the start of resolve, then may request images during layout.
+pub(crate) fn resolve_until_quiet(
+    document: &mut HtmlDocument,
+    audit: &ResourceAudit,
+    time: f64,
+    messages: &mut Vec<DiagnosticMessage>,
+    mut last_requests: Option<usize>,
+) {
     for _ in 0..MAX_RESOURCE_RESOLVE_PASSES {
         document.resolve(time);
         let requests = audit.request_count();
-        if !document.has_pending_critical_resources() && requests == last_requests {
+        if !document.has_pending_critical_resources() && last_requests == Some(requests) {
             return;
         }
-        last_requests = requests;
+        last_requests = Some(requests);
     }
     messages.push(DiagnosticMessage {
         level: "warning".into(),

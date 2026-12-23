@@ -1,13 +1,16 @@
+use crate::local_file::{SecureReadError, read_regular_file};
 use crate::model::ResourceRecord;
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use url::Url;
 
 const VIRTUAL_SCHEME: &str = "htm-local";
 const VIRTUAL_HOST: &str = "package";
 const VIRTUAL_PREFIX: &str = "/root/";
-const MAX_RESOURCE_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_RESOURCE_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Default)]
 pub(crate) struct ResourceAudit {
@@ -38,36 +41,203 @@ impl ResourceAudit {
     }
 }
 
+enum Source {
+    Directory(PathBuf),
+    Snapshot(Arc<RootResources>),
+}
+
 pub(crate) struct LocalOnlyResourceProvider {
-    root: PathBuf,
+    source: Source,
     audit: Arc<ResourceAudit>,
+}
+
+// Only the requested URL is exposed to Blitz. The relative target is for the
+// existing resource audit, never the base for resolving an imported sheet.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct RootFile {
+    pub(crate) bytes: Bytes,
+    pub(crate) relative_path: Arc<Path>,
+    svg: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Failure {
+    decision: &'static str,
+    detail: Arc<str>,
+}
+
+impl Failure {
+    pub(crate) fn rejected(detail: impl Into<Arc<str>>) -> Self {
+        Self {
+            decision: "rejected",
+            detail: detail.into(),
+        }
+    }
+
+    fn missing(detail: String) -> Self {
+        Self {
+            decision: "missing",
+            detail: detail.into(),
+        }
+    }
+}
+
+impl From<SecureReadError> for Failure {
+    fn from(error: SecureReadError) -> Self {
+        match error {
+            SecureReadError::TooLarge => {
+                Self::rejected(format!("resource exceeds {MAX_RESOURCE_BYTES} bytes"))
+            }
+            SecureReadError::Missing(e) | SecureReadError::Io(e) => {
+                Self::missing(format!("could not read local resource: {e}"))
+            }
+            _ => Self::rejected(error.into_io().to_string()),
+        }
+    }
+}
+
+pub(crate) type Response = Result<RootFile, Failure>;
+
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct RootResources(pub(crate) BTreeMap<Url, Response>);
+
+impl std::fmt::Debug for RootResources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RootResources")
+            .field("requests", &self.0.len())
+            .finish()
+    }
+}
+
+pub(crate) fn relative_path(url: &Url) -> Result<&str, Failure> {
+    if url.scheme() == "http" || url.scheme() == "https" {
+        return Err(Failure::rejected("network URL rejected"));
+    }
+    if url.scheme() == "file" {
+        return Err(Failure::rejected("absolute filesystem URL rejected"));
+    }
+    if url.scheme() != VIRTUAL_SCHEME {
+        return Err(Failure::rejected(format!(
+            "unsupported URL scheme `{}`",
+            url.scheme()
+        )));
+    }
+    if url.host_str() != Some(VIRTUAL_HOST) {
+        return Err(Failure::rejected(
+            "protocol-relative or foreign package host rejected",
+        ));
+    }
+    if url.query().is_some() {
+        return Err(Failure::rejected(
+            "resource query strings are outside this spike's profile",
+        ));
+    }
+    if url.path().contains('%') {
+        return Err(Failure::rejected(
+            "percent-encoded resource paths are outside this spike's profile",
+        ));
+    }
+
+    let relative = url
+        .path()
+        .strip_prefix(VIRTUAL_PREFIX)
+        .ok_or_else(|| Failure::rejected("path traversal or package-root escape rejected"))?;
+    if relative.is_empty() {
+        return Err(Failure::rejected(
+            "resource path resolves to the package root",
+        ));
+    }
+    if Path::new(relative).is_absolute() {
+        return Err(Failure::rejected(
+            "path traversal or package-root escape rejected",
+        ));
+    }
+    Ok(relative)
+}
+
+pub(crate) fn resolve(
+    root: &Path,
+    relative: &str,
+    canonicalize: impl FnOnce(&Path) -> std::io::Result<PathBuf>,
+) -> Result<PathBuf, Failure> {
+    let path = canonicalize(&root.join(relative)).map_err(|error| {
+        Failure::missing(format!(
+            "local resource is missing or inaccessible: {error}"
+        ))
+    })?;
+    if !path.starts_with(root) {
+        return Err(Failure::rejected(
+            "symlink or canonical path escapes the package root",
+        ));
+    }
+    Ok(path)
+}
+
+impl RootFile {
+    pub(crate) fn checked(root: &Path, path: &Path, bytes: Vec<u8>) -> Response {
+        // Blitz sniffs SVG after raster decoding fails, regardless of extension.
+        if bytes.starts_with(&[0x1f, 0x8b]) {
+            return Err(Failure::rejected("compressed SVG is unsupported"));
+        }
+        let svg = std::str::from_utf8(&bytes).is_ok_and(|text| {
+            text.trim_start_matches('\u{feff}')
+                .trim_start()
+                .starts_with('<')
+        });
+        if svg {
+            LocalOnlyResourceProvider::validate_svg(&bytes).map_err(Failure::rejected)?;
+        }
+        Ok(Self {
+            bytes: Bytes::from(bytes),
+            relative_path: path
+                .strip_prefix(root)
+                .expect("contained root resource")
+                .into(),
+            svg,
+        })
+    }
+
+    pub(crate) fn for_url(self, url: &Url) -> Response {
+        if !self.svg && LocalOnlyResourceProvider::resource_kind(url.path()) == "svg" {
+            LocalOnlyResourceProvider::validate_svg(&self.bytes).map_err(Failure::rejected)?;
+        }
+        Ok(self)
+    }
 }
 
 impl LocalOnlyResourceProvider {
     pub(crate) fn new(root: PathBuf, audit: Arc<ResourceAudit>) -> Self {
-        Self { root, audit }
+        Self {
+            source: Source::Directory(root),
+            audit,
+        }
+    }
+
+    pub(crate) fn frozen(resources: &Arc<RootResources>, audit: Arc<ResourceAudit>) -> Self {
+        Self {
+            source: Source::Snapshot(resources.clone()),
+            audit,
+        }
+    }
+
+    fn response(&self, url: &Url) -> Response {
+        let relative = relative_path(url)?;
+        match &self.source {
+            Source::Directory(root) => {
+                let path = resolve(root, relative, Path::canonicalize)?;
+                let bytes = read_regular_file(&path, MAX_RESOURCE_BYTES)?;
+                RootFile::checked(root, &path, bytes)?.for_url(url)
+            }
+            Source::Snapshot(resources) => resources.0.get(url).cloned().unwrap_or_else(|| {
+                Err(Failure::rejected(
+                    "URL not captured for this package document",
+                ))
+            }),
+        }
     }
 
     pub(crate) fn virtual_document_url() -> &'static str {
         "htm-local://package/root/index.html"
-    }
-
-    fn reject(
-        &self,
-        url: &str,
-        resource_kind: &str,
-        decision: &str,
-        detail: impl Into<String>,
-        handler: Box<dyn NetHandler>,
-    ) {
-        self.audit.push(ResourceRecord {
-            url: url.to_owned(),
-            resource_kind: resource_kind.to_owned(),
-            decision: decision.to_owned(),
-            detail: detail.into(),
-            byte_count: None,
-        });
-        handler.bytes(url.to_owned(), Bytes::new());
     }
 
     fn resource_kind(path: &str) -> &'static str {
@@ -107,139 +277,36 @@ impl LocalOnlyResourceProvider {
         }
         Ok(())
     }
-
-    fn map_url(&self, request: &Request) -> Result<PathBuf, String> {
-        let url = &request.url;
-        if url.scheme() == "http" || url.scheme() == "https" {
-            return Err("network URL rejected".to_owned());
-        }
-        if url.scheme() == "file" {
-            return Err("absolute filesystem URL rejected".to_owned());
-        }
-        if url.scheme() != VIRTUAL_SCHEME {
-            return Err(format!("unsupported URL scheme `{}`", url.scheme()));
-        }
-        if url.host_str() != Some(VIRTUAL_HOST) {
-            return Err("protocol-relative or foreign package host rejected".to_owned());
-        }
-        if url.query().is_some() {
-            return Err("resource query strings are outside this spike's profile".to_owned());
-        }
-        if url.path().contains('%') {
-            return Err(
-                "percent-encoded resource paths are outside this spike's profile".to_owned(),
-            );
-        }
-
-        let relative = url
-            .path()
-            .strip_prefix(VIRTUAL_PREFIX)
-            .ok_or_else(|| "path traversal or package-root escape rejected".to_owned())?;
-        if relative.is_empty() {
-            return Err("resource path resolves to the package root".to_owned());
-        }
-
-        let candidate = self.root.join(relative);
-        let canonical = candidate
-            .canonicalize()
-            .map_err(|error| format!("local resource is missing or inaccessible: {error}"))?;
-        if !canonical.starts_with(&self.root) {
-            return Err("symlink or canonical path escapes the package root".to_owned());
-        }
-        Ok(canonical)
-    }
 }
-
 impl NetProvider for LocalOnlyResourceProvider {
     fn fetch(&self, _doc_id: usize, request: Request, handler: Box<dyn NetHandler>) {
         self.audit.requests.fetch_add(1, Ordering::SeqCst);
         let url = request.url.to_string();
-        let resource_kind = Self::resource_kind(request.url.path());
-
-        if request
+        let response = if request
             .signal
             .as_ref()
             .is_some_and(|signal| signal.aborted())
         {
-            self.reject(
-                &url,
-                resource_kind,
-                "rejected",
-                "request was aborted",
-                handler,
-            );
-            return;
-        }
-
-        let path = match self.map_url(&request) {
-            Ok(path) => path,
-            Err(detail) => {
-                let decision = if detail.contains("missing") {
-                    "missing"
-                } else {
-                    "rejected"
-                };
-                self.reject(&url, resource_kind, decision, detail, handler);
-                return;
-            }
+            Err(Failure::rejected("request was aborted"))
+        } else {
+            self.response(&request.url)
         };
-
-        use crate::local_file::{SecureReadError, read_regular_file};
-        let bytes = match read_regular_file(&path, MAX_RESOURCE_BYTES) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                let (decision, detail) = match error {
-                    SecureReadError::TooLarge => (
-                        "rejected",
-                        format!("resource exceeds {MAX_RESOURCE_BYTES} bytes"),
-                    ),
-                    SecureReadError::Missing(e) | SecureReadError::Io(e) => {
-                        ("missing", format!("could not read local resource: {e}"))
-                    }
-                    _ => ("rejected", error.into_io().to_string()),
-                };
-                self.reject(&url, resource_kind, decision, detail, handler);
-                return;
-            }
+        let (decision, detail, bytes) = match response {
+            Ok(file) => (
+                "loaded",
+                file.relative_path.display().to_string(),
+                Some(file.bytes),
+            ),
+            Err(failure) => (failure.decision, failure.detail.to_string(), None),
         };
-
-        // Blitz sniffs SVG after raster decoding fails, regardless of extension.
-        // Validate every XML-shaped payload before it reaches that fallback.
-        // Compressed SVG cannot be inspected under this bounded source profile.
-        if bytes.starts_with(&[0x1f, 0x8b]) {
-            self.reject(
-                &url,
-                resource_kind,
-                "rejected",
-                "compressed SVG is unsupported",
-                handler,
-            );
-            return;
-        }
-        let xml_shaped = std::str::from_utf8(&bytes).is_ok_and(|text| {
-            text.trim_start_matches('\u{feff}')
-                .trim_start()
-                .starts_with('<')
-        });
-        if (resource_kind == "svg" || xml_shaped)
-            && let Err(detail) = Self::validate_svg(&bytes)
-        {
-            self.reject(&url, resource_kind, "rejected", detail, handler);
-            return;
-        }
-
         self.audit.push(ResourceRecord {
             url: url.clone(),
-            resource_kind: resource_kind.to_owned(),
-            decision: "loaded".to_owned(),
-            detail: path
-                .strip_prefix(&self.root)
-                .unwrap_or(&path)
-                .display()
-                .to_string(),
-            byte_count: Some(bytes.len()),
+            resource_kind: Self::resource_kind(request.url.path()).to_owned(),
+            decision: decision.to_owned(),
+            detail,
+            byte_count: bytes.as_ref().map(Bytes::len),
         });
-        handler.bytes(url, Bytes::from(bytes));
+        handler.bytes(url, bytes.unwrap_or_default());
     }
 }
 

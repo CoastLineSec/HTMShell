@@ -161,11 +161,39 @@ a virtual `index.html` at that root. For example, in `views/panel.html`, use
 `<img src="assets/logo.png" alt="">` for `assets/logo.png` in the package.
 This is separate from the `resource:` syntax for component images.
 
-An ordinary root URL may resolve through an alias inside that root but may
-not leave it. Each file fetched by the root provider must be a regular file
-of at most 8 MiB. The loader checks the file it opens and bounds the read.
-These per-file checks are not a guarantee that every file in a running
-document came from the same instant on disk.
+A linked stylesheet resolves URLs relative to its own requested URL.
+For example, if `styles/main.css` imports `cards/base.css`, a reference to
+`url(icon.png)` inside that imported file selects `styles/cards/icon.png`.
+This holds even when the stylesheet is an alias for a file elsewhere
+inside the shell root. Inline styles use the document base.
+
+During package loading HTMShell captures the local files referenced by
+`<img src>`, stylesheet links, embedded styles, style attributes and nested
+CSS imports. This includes background and mask image URLs in inactive
+rules such as `:hover`, and potential font sources. A CSS variable can be
+used in a different sheet, so capture conservatively includes possible URL
+bases and fallbacks. Capturing a URL does not imply support for painting
+that property or decoding that format.
+
+The panel, overlay and headless entry share file bytes, but each can only
+request its own captured URLs. An alias may point inside the shell root,
+never outside. Each canonical file is read once for ordinary URLs in a
+candidate. Separate hard-linked paths remain separate files. The loader
+checks each opened file; this is not a single filesystem-wide point in time.
+
+- A missing file stays missing for that snapshot. A blocked URL, special
+  file or file over 8 MiB stays rejected. These are resource diagnostics
+  when requested, not missing component declarations.
+- An uncaptured request is rejected without opening a file. Editing,
+  deleting or creating a file cannot change a later load from that snapshot.
+  Restart the shell to load a new package.
+- Import cycles, excessive capture work, excessive raster dimensions and
+  detected changes during a read reject the candidate. A failed candidate
+  leaves the previous snapshot available.
+
+This applies to package snapshots, including manifestless headless entries.
+Standalone document loads without a package snapshot still read local files
+on request. The strict component and surface catalogs remain separate.
 
 ## Root SVG resources
 
@@ -219,9 +247,8 @@ documents, scoped component stylesheets, and declared raster and SVG files
 accepted by each candidate. Shared logical files within a package can serve
 multiple roles without duplicated inventory entries. The inventory is
 ownership metadata, not a content cache or a complete list of rendered
-resources. Ordinary root CSS and image URLs still use the document resource
-provider; they are not frozen by this inventory. Automatic reload is not
-implemented.
+resources. Each prepared document has a separate set of
+[captured root files](#ordinary-root-files). Automatic reload is not implemented.
 
 ## Compatibility
 
@@ -240,6 +267,13 @@ A manifestless headless directory containing `index.html` remains valid and uses
 | Dependency alias | 64 bytes |
 | Package manifest | 256 KiB |
 | Total candidate bytes read | 256 MiB |
+| Ordinary root file | 8 MiB |
+| Local URL in the root capture walk | 4,096 bytes |
+| Root references per prepared document, including repeated uses, variable tokens, consuming bases and candidate combinations | 16,384 |
+| Linked or imported stylesheet chain | 16 files |
+| Expanded stylesheet bytes per prepared document, including repeated imports | 256 MiB |
+| Ordinary raster footprint from header dimensions, per distinct URL | 64 MiB RGBA8 |
+| Sum of ordinary raster footprints per prepared document | 256 MiB RGBA8 |
 | Component exports per package | 256 |
 | Component exports per graph | 4,096 |
 | Component source document | 2 MiB |
@@ -263,7 +297,7 @@ A manifestless headless directory containing `index.html` remains valid and uses
 | Slot name | 64 bytes |
 | Image resources per surface | 32 |
 
-Manifest, package, component, input, slot, stylesheet, image resource, state or action authorization, and graph errors reject the candidate rather than truncating it. Component definitions, literal typed inputs, required static resource-reference inputs, required read-only state-reference inputs, required parameterless action-reference inputs, caller-owned default or named slot projection, scoped component stylesheets, named static raster images, and simple self-contained SVG geometry are supported. Schema version 2 roots also support [component device rows](../types/HTMShell.Elements/repeat.md#component-device-rows) and [component channel rows](../types/HTMShell.Elements/repeat.md#component-channel-rows). Component-local IDs, dynamic state rebinding, parameterized or component-local actions, item assignments outside those row profiles, advanced or subresource-bearing SVG, CSS URL assets, fonts, optional reference inputs, and hot reload are not implemented.
+Manifest, package, component, input, slot, stylesheet, declared image resource, state or action authorization, and graph errors reject the candidate rather than truncating it. Component definitions, literal typed inputs, required static resource-reference inputs, required read-only state-reference inputs, required parameterless action-reference inputs, caller-owned default or named slot projection, scoped component stylesheets, named static raster images, and simple self-contained SVG geometry are supported. Schema version 2 roots also support [component device rows](../types/HTMShell.Elements/repeat.md#component-device-rows) and [component channel rows](../types/HTMShell.Elements/repeat.md#component-channel-rows). Component-local IDs, dynamic state rebinding, parameterized or component-local actions, item assignments outside those row profiles, advanced or subresource-bearing SVG, component CSS URL assets, component fonts, optional reference inputs, and hot reload are not implemented.
 
 See the [package graph example](../../examples/package-graph/shell.json), the [`HTMShell.Package`](../types/HTMShell.Package/README.md) reference, and the [`HTMShell.Component`](../types/HTMShell.Component/README.md) reference.
 

@@ -81,8 +81,12 @@ cargo run -p htmshell-live --locked -- \
 ```
 
 A valid package reports `manifest_result=valid`. This checks the package
-candidate, not [required live markup](surfaces.md#required-live-markup),
-compositor support or the appearance of a mapped window.
+candidate, including [ordinary root file capture](packages.md#ordinary-root-files).
+It does not mean every optional image exists or decodes. A missing ordinary
+image is reported when requested; a missing declared component resource
+rejects the package. This command does not check
+[required live markup](surfaces.md#required-live-markup), compositor support
+or the appearance of a mapped window.
 
 For a package directory with an `index.html`, `htm-headless` renders that
 entry without a compositor. It writes JSON and PNG artifacts under the

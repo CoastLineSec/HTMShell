@@ -66,11 +66,16 @@ and SVG files. Entries are ordered by package ID and logical path. For example,
 an `index.html` used for both a surface and a headless entry has one entry
 with both roles. Each entry also includes its path relative to the shell root.
 
-The inventory is ownership metadata, not a file cache or a list of everything
-painted on screen. It does not discover files by scanning directories, grant
-path access, or track requests for [ordinary root files](../../guide/packages.md#ordinary-root-files).
-The inventory becomes current with its snapshot. A failed candidate leaves
-both unchanged. No file watcher or live reload occurs.
+The inventory is ownership metadata. It neither scans directories nor
+grants path access. [Ordinary root files](../../guide/packages.md#ordinary-root-files)
+are captured separately. Each prepared document retains its own URL responses,
+including missing files, while sharing encoded file bytes within a candidate.
+A late request outside that document's captured set is rejected without
+opening a file. Loading another output from an old snapshot uses that
+snapshot's responses, even after an edit or deletion.
+
+The inventory and captured responses become current together. A failed
+candidate leaves both unchanged. No file watcher or live reload occurs.
 
 ## Limits
 
