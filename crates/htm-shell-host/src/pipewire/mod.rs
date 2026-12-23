@@ -1322,6 +1322,17 @@ impl PipeWireSource {
         std::mem::take(&mut self.control_outcomes)
     }
 
+    /// Only for a committed replacement of *all* documents, not output loss.
+    /// Already sent writes may still change authoritative state. Drop their
+    /// old controls and follow-up intents even if demand is identical.
+    #[cfg(test)]
+    pub(crate) fn retire_document_requests(&mut self) {
+        self.writes.clear();
+        self.preferred_sink_write = None;
+        self.preferred_source_write = None;
+        self.control_outcomes.clear();
+    }
+
     pub(crate) fn shutdown(&mut self) {
         self.lifecycle = PipeWireLifecycle::Stopping;
         self.retry_deadline = None;
@@ -3199,6 +3210,56 @@ mod tests {
                 state: PipeWireControlState::Failed,
             }]
         );
+    }
+
+    #[test]
+    fn document_replacement_retires_queued_writes_and_outcomes_with_equal_demand() {
+        let mut source = source_with_writable_defaults();
+        let started = Instant::now();
+        let before = source.snapshot().clone();
+        let demand = source.demand.clone();
+        let node = &before.nodes[0];
+        source.writes.insert(
+            node.id,
+            NodeWriteCoordinator {
+                mute: Some(PendingWrite {
+                    sent: false,
+                    queued: Some(true),
+                    started,
+                    layout_generation: None,
+                    controls: pending_control(control("mute")),
+                }),
+                volume: Some(PendingWrite {
+                    sent: node.audio.channels.clone(),
+                    queued: Some(vec![model::FiniteVolume::new(0.25).unwrap(); 2]),
+                    started,
+                    layout_generation: Some(node.audio.channel_layout_generation),
+                    controls: pending_control(control("volume")),
+                }),
+            },
+        );
+        let mut sink = pending_default(&source, preferred_node_target(), control("sink"), started);
+        sink.queued = Some(PreferredTarget::Clear);
+        source.preferred_sink_write = Some(sink);
+        source.preferred_source_write = Some(pending_default(
+            &source,
+            PreferredTarget::Clear,
+            control("source"),
+            started,
+        ));
+        source.control_outcomes.push(PipeWireControlOutcome {
+            control: control("volume"),
+            state: PipeWireControlState::Pending,
+        });
+        assert_eq!(source.retry_timeout(started), Some(VOLUME_WRITE_INTERVAL));
+
+        source.retire_document_requests();
+        assert!(!source.set_demand(demand));
+        assert_eq!(source.retry_timeout(started), None);
+        source.reconcile_pending_writes(started + CONTROL_TIMEOUT);
+        assert!(source.take_control_outcomes().is_empty());
+        assert_eq!(source.lifecycle(), PipeWireLifecycle::Ready);
+        assert_eq!(source.snapshot(), &before);
     }
 
     #[test]

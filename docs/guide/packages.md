@@ -250,6 +250,16 @@ ownership metadata, not a content cache or a complete list of rendered
 resources. Each prepared document has a separate set of
 [captured root files](#ordinary-root-files). Automatic reload is not implemented.
 
+The live replacement boundary keeps the shell package ID, surface IDs, roles,
+output policy, panel edge, thickness and reservation fixed. A replacement must
+prepare both documents for every connected output before switching any of them.
+Existing outputs keep their overlay open state, activation count and last
+action. `initiallyOpen` seeds new outputs only. Documents, including unchanged
+controls, get fresh identities and initial settings. A press, drag or unsent
+control request cannot carry over. A request already sent to a service may
+still take effect. Fresh bindings receive current provider state, including in
+closed retained overlays, which do not render until reopened.
+
 ## Compatibility
 
 Schema version 1 manifests remain valid without edits. A schema version 1 shell ID is represented internally as `local.<shell-id>`, with no version or dependencies. Its panel, overlay, namespaces, resources, and multi-output behavior remain unchanged.

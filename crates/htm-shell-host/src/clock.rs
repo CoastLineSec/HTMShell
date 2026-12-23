@@ -289,6 +289,36 @@ impl Default for ClockService<SystemClockSource> {
     }
 }
 
+#[cfg(test)]
+impl ClockService<SystemClockSource> {
+    /// Stage a complete replacement without touching the timer in the event
+    /// loop. Even equal demand needs an initial value in each fresh document.
+    pub(crate) fn prepare_replacement(
+        &self,
+        subscribers: usize,
+        legacy_consumers: usize,
+        declarations: Vec<ClockDeclaration>,
+    ) -> Result<(Self, Option<ClockUpdate>), ClockError> {
+        let generation = self
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| ClockError::Declaration("clock generation exhausted".into()))?;
+        // Keep process counters, not old bindings, values or deadlines. The
+        // staged timer is owned by this service and closes on any rollback.
+        let mut next = Self {
+            generation,
+            sequence: self.sequence,
+            summary: ClockServiceSummary {
+                timer_descriptors: 0,
+                ..self.summary.clone()
+            },
+            ..Self::default()
+        };
+        let update = next.reconcile(subscribers, legacy_consumers, declarations)?;
+        Ok((next, update))
+    }
+}
+
 impl<S: ClockSource> ClockService<S> {
     fn new(source: S) -> Self {
         Self {
@@ -1343,6 +1373,97 @@ mod tests {
             assert_eq!(service.summary().timer_descriptors, 1);
             service.shutdown().unwrap();
         }
+    }
+
+    #[test]
+    fn replacement_hydrates_equal_demand_and_preserves_process_counters() {
+        let mut active = ClockService::default();
+        let clocks = |serial| {
+            vec![declaration(
+                serial,
+                "clock",
+                "%T",
+                ClockTimeZone::Utc,
+                false,
+            )]
+        };
+        active.reconcile(2, 1, clocks(1)).unwrap();
+        active.record_fanout(2, 2, 1, 1, 0, 0);
+        let before = active.summary();
+
+        let (next, update) = active.prepare_replacement(2, 1, clocks(2)).unwrap();
+        let update = update.unwrap();
+        assert_eq!(update.sequence, before.sequence + 1);
+        assert_eq!(update.legacy.as_ref(), next.current_snapshot());
+        assert_eq!(update.legacy.unwrap().sequence, update.sequence);
+        assert_eq!(update.declarations.len(), 1);
+        assert_eq!(update.declarations[0].id.document_generation.serial, 2);
+        assert!(!update.declarations[0].enabled);
+        assert_eq!(next.summary().generation, before.generation + 1);
+        assert_eq!(next.summary().sequence, update.sequence);
+        assert_eq!(next.summary().documents_visited, before.documents_visited);
+        // Both the legacy display and the new disabled declaration are seeded.
+        assert_eq!(
+            next.summary().changed_declarations,
+            before.changed_declarations + 1
+        );
+        assert_eq!(next.summary().changed_values, before.changed_values + 2);
+        assert_eq!(next.summary().maximum_subscribers, 2);
+        assert_eq!(active.summary(), before);
+
+        let (idle, update) = next.prepare_replacement(0, 0, vec![]).unwrap();
+        assert!(update.is_none());
+        assert!(idle.current_snapshot().is_none());
+        assert!(idle.poll_fd().is_none());
+        assert_eq!(idle.summary().timer_descriptors, 0);
+        assert_eq!(idle.summary().sequence, next.summary().sequence);
+        assert_eq!(idle.summary().maximum_subscribers, 2);
+    }
+
+    #[test]
+    fn rejected_or_abandoned_replacement_keeps_only_the_active_timer() {
+        use rustix::event::epoll;
+        use std::os::fd::AsRawFd;
+
+        // An epoll watch goes away on the last close of the watched file.
+        // Track only these timers, not unrelated descriptors in parallel tests.
+        let watch = epoll::create(epoll::CreateFlags::CLOEXEC).unwrap();
+        let track = |service: &ClockService| {
+            epoll::add(
+                &watch,
+                service.poll_fd().unwrap(),
+                epoll::EventData::new_u64(service.generation),
+                epoll::EventFlags::IN,
+            )
+            .unwrap();
+        };
+        let timers = || {
+            std::fs::read_to_string(format!("/proc/self/fdinfo/{}", watch.as_raw_fd()))
+                .unwrap()
+                .lines()
+                .filter(|line| line.starts_with("tfd:"))
+                .count()
+        };
+        let mut active = ClockService::default();
+        active.reconcile(1, 1, vec![]).unwrap();
+        track(&active);
+        let before = active.summary();
+        let current = active.current_snapshot().cloned();
+        let bad = declaration(2, "duplicate", "%T", ClockTimeZone::Utc, true);
+        assert!(matches!(
+            active.prepare_replacement(1, 0, vec![bad.clone(), bad]),
+            Err(ClockError::Declaration(_))
+        ));
+        let (staged, _) = active.prepare_replacement(1, 1, vec![]).unwrap();
+        track(&staged);
+        assert_eq!(timers(), 2);
+        drop(staged);
+        assert_eq!(timers(), 1);
+        assert!(active.poll_fd().is_some());
+        assert_eq!(active.summary(), before);
+        assert_eq!(active.current_snapshot(), current.as_ref());
+        drop(active);
+        assert_eq!(timers(), 0);
     }
 
     #[test]

@@ -446,9 +446,34 @@ struct PersistentBacking {
     current: BackingImage,
     transaction: BackingImage,
     scratch: Vec<ScratchTarget>,
-    initialized: bool,
+    history: BackingHistory,
+}
+
+// Textures belong to the surface, but their contents describe one document.
+// A new document can start at the same revision number as the previous one.
+struct BackingHistory {
     revision: Option<SceneRevision>,
     force_full_repaint: bool,
+}
+
+impl BackingHistory {
+    const EMPTY: Self = Self {
+        revision: None,
+        force_full_repaint: true,
+    };
+
+    fn select(&self, plan: &crate::render::FramePlan) -> DamageRenderDecision {
+        select_damage_work(plan, self.revision.is_some(), self.force_full_repaint)
+    }
+
+    fn accept(&mut self, revision: SceneRevision) {
+        self.revision = Some(revision);
+        self.force_full_repaint = false;
+    }
+
+    fn retire(&mut self) {
+        *self = Self::EMPTY;
+    }
 }
 
 struct LiveTarget {
@@ -774,9 +799,7 @@ impl LiveGpuPresenter {
             current,
             transaction,
             scratch: Vec::new(),
-            initialized: false,
-            revision: None,
-            force_full_repaint: true,
+            history: BackingHistory::EMPTY,
         };
         let public = LiveGpuConfiguration {
             format: format!("{:?}", configuration.format),
@@ -839,7 +862,7 @@ impl LiveGpuPresenter {
         self.targets
             .get(&surface)
             .and_then(|target| target.backing.as_ref())
-            .and_then(|backing| backing.revision)
+            .and_then(|backing| backing.history.revision)
             .map(|revision| revision.0)
     }
 
@@ -994,7 +1017,7 @@ impl LiveGpuPresenter {
                 true,
             )
         })?;
-        let decision = select_damage_work(plan, backing.initialized, backing.force_full_repaint);
+        let decision = backing.history.select(plan);
         let mode = decision.mode();
         if mode == LiveGpuFrameMode::NoFrame {
             return Err(LiveGpuError::new(
@@ -1025,7 +1048,7 @@ impl LiveGpuPresenter {
                         .statistics
                         .partial_transaction_failures
                         .saturating_add(1);
-                    backing.force_full_repaint = true;
+                    backing.history.force_full_repaint = true;
                 }
                 return Err(error);
             }
@@ -1094,9 +1117,7 @@ impl LiveGpuPresenter {
         // Surface acquisition can fail after the backing update. Retaining the
         // prior revision until acquisition succeeds makes the same immutable
         // frame replay idempotently instead of accepting an unpresented image.
-        backing.force_full_repaint = false;
-        backing.initialized = true;
-        backing.revision = Some(plan.scene_revision);
+        backing.history.accept(plan.scene_revision);
         target.acquired = true;
         self.statistics.acquisitions = self.statistics.acquisitions.saturating_add(1);
         let bind_group = &target
@@ -1405,6 +1426,20 @@ impl LiveGpuPresenter {
         Ok(())
     }
 
+    /// Retire the document between frames, after consuming any pending frame.
+    /// Keep the native target and allocations but never replay a partial update
+    /// over pixels from the retired document.
+    pub fn retire_document(&mut self, surface: RenderSurfaceId) {
+        let Some(target) = self.targets.get_mut(&surface) else {
+            return;
+        };
+        debug_assert!(!target.acquired);
+        self.backend.release_surface_recording(surface);
+        if let Some(backing) = &mut target.backing {
+            backing.history.retire();
+        }
+    }
+
     pub fn release_surface(&mut self, surface: RenderSurfaceId) {
         self.backend.release_surface_recording(surface);
         if let Some(mut target) = self.targets.remove(&surface) {
@@ -1543,9 +1578,9 @@ fn update_persistent_backing(
     let height = plan.physical_height;
     let surface_pixels = u64::from(width) * u64::from(height);
     if matches!(decision, DamageRenderDecision::Partial { .. })
-        && backing.revision != plan.prior_scene_revision
+        && backing.history.revision != plan.prior_scene_revision
     {
-        backing.force_full_repaint = true;
+        backing.history.force_full_repaint = true;
         return Err(LiveGpuError::new(
             LiveGpuErrorKind::StaleGeneration,
             "partial frame does not descend from the current GPU backing revision",
@@ -2284,6 +2319,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn retired_document_cannot_seed_partial_replay_on_a_reused_surface() {
+        let plan = partial_plan(
+            2,
+            DamageRegion::Rects(vec![crate::model::LogicalRect {
+                x: 100.0,
+                y: 100.0,
+                width: 16.0,
+                height: 16.0,
+            }]),
+        );
+        let mut history = BackingHistory::EMPTY;
+        history.accept(SceneRevision(1));
+        assert_eq!(history.select(&plan).mode(), LiveGpuFrameMode::Partial);
+        history.retire();
+        assert_eq!(history.revision, None);
+        assert_eq!(history.select(&plan).mode(), LiveGpuFrameMode::FullGpu);
+        history.accept(SceneRevision(1));
+        assert_eq!(history.select(&plan).mode(), LiveGpuFrameMode::Partial);
+    }
+
     fn persistent_backing(
         backend: &VelloOffscreenRenderer,
         layout: &wgpu::BindGroupLayout,
@@ -2313,9 +2369,7 @@ mod tests {
                 "HTMShell partial proof transaction",
             ),
             scratch: Vec::new(),
-            initialized: false,
-            revision: None,
-            force_full_repaint: true,
+            history: BackingHistory::EMPTY,
         }
     }
 
@@ -2450,9 +2504,7 @@ mod tests {
             &initial_decision,
         )
         .unwrap();
-        partial.initialized = true;
-        partial.revision = Some(initial_plan.scene_revision);
-        partial.force_full_repaint = false;
+        partial.history.accept(initial_plan.scene_revision);
         let initial = read_texture(
             &backend.device,
             &backend.queue,
@@ -2487,7 +2539,7 @@ mod tests {
             &decision,
         )
         .unwrap();
-        partial.revision = Some(updated_plan.scene_revision);
+        partial.history.accept(updated_plan.scene_revision);
         assert!(update.selected_tiles > 0);
         assert!(update.selected_tiles <= super::super::partial::MAX_PARTIAL_TILE_REPLAYS);
         assert!(update.rasterized_pixels < update.surface_pixels);
@@ -2635,7 +2687,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.kind, LiveGpuErrorKind::StaleGeneration);
-        assert!(partial.force_full_repaint);
+        assert!(partial.history.force_full_repaint);
         let after_stale = read_texture(
             &backend.device,
             &backend.queue,
@@ -2696,9 +2748,7 @@ mod tests {
             &initial_decision,
         )
         .unwrap();
-        backing.initialized = true;
-        backing.revision = Some(initial_plan.scene_revision);
-        backing.force_full_repaint = false;
+        backing.history.accept(initial_plan.scene_revision);
         live.accept_gpu_frame(initial);
 
         live.apply_bound_text(&[(StateBindingKey::ClockTime, "10:02".to_owned())])
@@ -2817,9 +2867,7 @@ mod tests {
             &initial_decision,
         )
         .unwrap();
-        backing.initialized = true;
-        backing.revision = Some(initial_plan.scene_revision);
-        backing.force_full_repaint = false;
+        backing.history.accept(initial_plan.scene_revision);
         let initial_pixels = read_texture(
             &backend.device,
             &backend.queue,
@@ -2992,9 +3040,7 @@ mod tests {
             &initial_decision,
         )
         .unwrap();
-        partial.initialized = true;
-        partial.revision = Some(SceneRevision(1));
-        partial.force_full_repaint = false;
+        partial.history.accept(SceneRevision(1));
 
         let (mut updated_plan, mut updated_cpu) =
             super::super::tests::color_filter_document_proof("brightness(2)", None, 40_001, 120);
@@ -3106,9 +3152,7 @@ mod tests {
             &initial_decision,
         )
         .unwrap();
-        partial.initialized = true;
-        partial.revision = Some(SceneRevision(1));
-        partial.force_full_repaint = false;
+        partial.history.accept(SceneRevision(1));
 
         let (mut updated_plan, mut updated_cpu) =
             super::super::tests::color_filter_document_proof("blur(4px)", None, 40_101, 120);
@@ -3232,9 +3276,7 @@ mod tests {
             &initial_decision,
         )
         .unwrap();
-        partial.initialized = true;
-        partial.revision = Some(SceneRevision(1));
-        partial.force_full_repaint = false;
+        partial.history.accept(SceneRevision(1));
 
         let (mut updated_plan, mut updated_cpu) = super::super::tests::color_filter_document_proof(
             "drop-shadow(6.5px -2.5px 2px rgb(255 0 0 / 50%))",

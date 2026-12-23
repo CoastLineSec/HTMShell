@@ -1,0 +1,195 @@
+//! Stage a complete, topology-compatible document set before ownership changes.
+use super::*;
+
+struct StagedDocument {
+    owner: u64,
+    output: OutputKey,
+    previous: u64,
+    generation: u64,
+    path: PathBuf,
+    runtime: LiveDocument,
+}
+
+pub(super) struct Replacement {
+    base: Arc<htm_runtime::PackageSnapshot>,
+    pub(super) manifest: ValidatedManifest,
+    documents: Vec<StagedDocument>,
+    clock: ClockService,
+    update: Option<ClockUpdate>,
+    upower: usize,
+    profiles: usize,
+    pipewire: PipeWireDemand,
+}
+
+impl State {
+    pub(super) fn prepare_replacement(&self) -> Result<Replacement, ShellHostError> {
+        let SessionOptions::Manifest(options) = &self.options else {
+            return Err(ShellHostError::Manifest(
+                "replacement requires a manifest".into(),
+            ));
+        };
+        let manifest = options
+            .manifest
+            .prepare_replacement()
+            .map_err(|error| ShellHostError::Manifest(error.to_string()))?;
+        let mut documents = Vec::with_capacity(self.surfaces.len());
+        let mut generation = self.next_instance_generation;
+        for surface in &self.surfaces {
+            let group = self
+                .output_instance_index_by_owner(surface.owner)
+                .map(|index| &self.output_instances[index])
+                .ok_or_else(|| ShellHostError::Manifest("missing output pair".into()))?;
+            let template = manifest
+                .surface(&surface.template_id)
+                .ok_or_else(|| ShellHostError::Manifest("missing replacement template".into()))?;
+            generation = generation
+                .checked_add(1)
+                .ok_or_else(|| ShellHostError::Manifest("document generation exhausted".into()))?;
+            let (width, height) = surface
+                .configures
+                .latest()
+                .unwrap_or((1, surface.panel_height.max(1)));
+            let mut runtime = LiveDocument::load_surface_snapshot(
+                Arc::clone(manifest.snapshot()),
+                template,
+                surface.kind.document_kind(),
+                width,
+                height,
+            )?;
+            runtime.set_instance_context(template.id(), &group.diagnostic_label)?;
+            runtime.activate_state_reference_scopes(
+                group.key.global_name,
+                group.key.generation,
+                surface.owner,
+                generation,
+            )?;
+            let shared = &group.shared;
+            if surface.kind == SurfaceKind::Panel {
+                runtime.update_panel_state(shared.overlay_open, &shared.last_action)?;
+            } else {
+                runtime
+                    .update_overlay_state(shared.overlay_activation_count, &shared.last_action)?;
+            }
+            apply_surface_bindings(
+                &mut runtime,
+                template.id(),
+                &group.diagnostic_label,
+                surface.scale_state.effective_numerator(),
+                surface.scale_state.profile(),
+                shared.overlay_open,
+                shared.overlay_activation_count,
+                &shared.last_action,
+            )?;
+            documents.push(StagedDocument {
+                owner: surface.owner,
+                output: group.key,
+                previous: surface.instance_generation,
+                generation,
+                path: template.document().to_path_buf(),
+                runtime,
+            });
+        }
+
+        let pipewire = Self::pipewire_demand_for(
+            documents
+                .iter()
+                .zip(&self.surfaces)
+                .map(|(doc, surface)| (&doc.runtime, surface.mapped)),
+        )?;
+        let demand =
+            RuntimeProviderDemand::from_documents(documents.iter().map(|doc| &doc.runtime));
+        let (clock, update) = self
+            .clock
+            .prepare_replacement(
+                demand.clock_subscribers,
+                demand.legacy_clock_consumers,
+                demand.clock_declarations,
+            )
+            .map_err(|error| ShellHostError::Clock(error.to_string()))?;
+        Ok(Replacement {
+            base: Arc::clone(options.manifest.snapshot()),
+            manifest,
+            documents,
+            clock,
+            update,
+            upower: demand.upower_subscribers,
+            profiles: demand.profile_subscribers,
+            pipewire,
+        })
+    }
+
+    /// Synchronous event-loop boundary. No dispatch, waits or fallible admission
+    /// after the generation check. Provider events use normal live containment.
+    pub(super) fn commit_replacement(&mut self, next: Replacement) -> Result<(), ShellHostError> {
+        let SessionOptions::Manifest(options) = &mut self.options else {
+            return Err(ShellHostError::Manifest(
+                "replacement requires a manifest".into(),
+            ));
+        };
+        if !Arc::ptr_eq(&next.base, options.manifest.snapshot())
+            || next.documents.len() != self.surfaces.len()
+            || next
+                .documents
+                .iter()
+                .zip(&self.surfaces)
+                .any(|(doc, surface)| {
+                    (doc.owner, doc.output, doc.previous)
+                        != (
+                            surface.owner,
+                            surface.output_key,
+                            surface.instance_generation,
+                        )
+                })
+        {
+            return Err(ShellHostError::Manifest(
+                "replacement target changed".into(),
+            ));
+        }
+
+        options.manifest = next.manifest;
+        for (surface, doc) in self.surfaces.iter_mut().zip(next.documents) {
+            #[cfg(feature = "gpu-renderer")]
+            if let Some(gpu) = &mut self.gpu {
+                gpu.retire_document(RenderSurfaceId {
+                    instance: surface.owner,
+                    generation: surface.role_generation,
+                });
+            }
+            self.next_instance_generation = doc.generation;
+            surface.instance_generation = doc.generation;
+            surface.document = Some(doc.path);
+            surface.package_snapshot = Some(Arc::clone(options.manifest.snapshot()));
+            surface.runtime = Some(doc.runtime);
+            surface.last_click_count = 0;
+            surface.presentation_failed = false;
+            surface.pending_binding_mutation_started = None;
+            surface.binding_commit_started = None;
+            surface.awaiting_replacement_commit = true;
+            // Keep the sole outstanding native callback as a throttle. It
+            // releases that commit only, never consuming the new dirty bit.
+            if surface.desired_mapped {
+                surface.scheduler.mark_dirty();
+            } else {
+                surface.scheduler.stop_scheduling();
+            }
+        }
+
+        self.pipewire.retire_document_requests();
+        self.battery.retire_document_requests();
+        self.clock = next.clock;
+        if let Some(update) = next.update {
+            self.fanout_clock_update(&update);
+        }
+        // Every consumer is new, even when counts haven't changed.
+        let power = self
+            .battery
+            .set_subscriber_counts(next.upower, next.profiles);
+        if next.upower > 0 || next.profiles > 0 {
+            self.fanout_battery_snapshot(
+                &power.unwrap_or_else(|| self.battery.current_snapshot().clone()),
+            );
+        }
+        self.apply_pipewire_demand(next.pipewire);
+        Ok(())
+    }
+}

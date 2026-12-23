@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod replacement;
 mod surface_lifecycle;
 
 use crate::ShellHostError;
@@ -703,6 +705,7 @@ struct ShellSurfaceState {
     maximum_mapped_bytes: usize,
     last_click_count: u64,
     presentation_failed: bool,
+    awaiting_replacement_commit: bool,
     pending_scale_started: Option<Instant>,
     scaled_commit_started: Option<Instant>,
     pending_binding_mutation_started: Option<Instant>,
@@ -1169,6 +1172,7 @@ impl State {
             maximum_mapped_bytes: 0,
             last_click_count: 0,
             presentation_failed: false,
+            awaiting_replacement_commit: false,
             pending_scale_started: None,
             scaled_commit_started: None,
             pending_binding_mutation_started: None,
@@ -2239,13 +2243,20 @@ impl State {
     }
 
     fn aggregate_pipewire_demand(&self) -> Result<PipeWireDemand, ShellHostError> {
+        Self::pipewire_demand_for(
+            self.surfaces
+                .iter()
+                .filter_map(|surface| Some((surface.runtime.as_ref()?, surface.mapped))),
+        )
+    }
+
+    fn pipewire_demand_for<'a>(
+        documents: impl Iterator<Item = (&'a LiveDocument, bool)>,
+    ) -> Result<PipeWireDemand, ShellHostError> {
         let mut demand = PipeWireDemand::default();
-        for surface in &self.surfaces {
-            let Some(runtime) = surface.runtime.as_ref() else {
-                continue;
-            };
+        for (runtime, mapped) in documents {
             demand.add_document(&runtime.pipewire_demand());
-            demand.add_peak_declarations(runtime.pipewire_peak_demands(surface.mapped));
+            demand.add_peak_declarations(runtime.pipewire_peak_demands(mapped));
         }
         if demand.property_keys.len() > MAX_PIPEWIRE_PROPERTY_KEYS_PER_PROCESS {
             return Err(ShellHostError::Wayland(format!(
@@ -3504,6 +3515,7 @@ impl State {
         surface_state
             .scheduler
             .frame_committed_with_follow_up(presented.follow_up_required);
+        surface_state.awaiting_replacement_commit = false;
         surface_state.mapped = true;
         surface_state.map_state.mapped();
         surface_state.configures.mark_presented();
@@ -3740,6 +3752,10 @@ impl State {
         let Some(index) = self.surface_index_by_owner(owner) else {
             return;
         };
+        // A release from the retired DOM must not activate its replacement.
+        if self.surfaces[index].awaiting_replacement_commit {
+            return;
+        }
         let result = self.surfaces[index]
             .runtime
             .as_mut()
@@ -5991,6 +6007,7 @@ delegate_noop!(State: ignore wp_viewport::WpViewport);
 
 #[cfg(test)]
 mod tests {
+    mod replacement;
     #[cfg(feature = "gpu-renderer")]
     #[test]
     fn callback_metadata_stays_with_its_surface_commit() {

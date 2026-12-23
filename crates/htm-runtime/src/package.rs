@@ -552,8 +552,19 @@ pub enum PackageSchemaSource {
 pub struct PackageSnapshotGeneration(u64);
 
 impl PackageSnapshotGeneration {
+    const FIRST: Self = Self(1);
+
     pub const fn get(self) -> u64 {
         self.0
+    }
+
+    fn next(self) -> Result<Self, PackageLoadError> {
+        self.0.checked_add(1).map(Self).ok_or_else(|| {
+            PackageLoadError::new(
+                PackageErrorKind::SnapshotGenerationOverflow,
+                "package snapshot generation is exhausted",
+            )
+        })
     }
 }
 
@@ -1034,6 +1045,30 @@ impl PackageSnapshotCandidate {
     pub fn source_inventory(&self) -> &[PackageSourceEntry] {
         &self.source_inventory
     }
+
+    fn prepare(
+        self,
+        generation: PackageSnapshotGeneration,
+        validation: Validation,
+    ) -> Result<Arc<PackageSnapshot>, PackageLoadError> {
+        let snapshot = Arc::new(PackageSnapshot {
+            generation,
+            composition_root: self.composition_root,
+            packages: self.packages.into(),
+            root_index: self.root_index,
+            root_manifest: self.root_manifest,
+            headless_entry: self.headless_entry,
+            components: Arc::new(self.components),
+            component_styles: Arc::new(self.component_styles),
+            component_resources: Arc::new(self.component_resources),
+            source_inventory: self.source_inventory,
+            bytes_read: self.bytes_read,
+            measurements: self.measurements,
+        });
+        validate_snapshot_style_scopes(&snapshot)?;
+        validate_snapshot_runtime_bindings(&snapshot, validation)?;
+        Ok(snapshot)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1045,7 +1080,7 @@ enum Validation {
 #[derive(Debug)]
 pub struct PackageSnapshotLoader {
     current: Option<Arc<PackageSnapshot>>,
-    next_generation: u64,
+    next_generation: PackageSnapshotGeneration,
     file_system: Arc<dyn ReadOnlyPackageFileSystem>,
 }
 
@@ -1059,7 +1094,7 @@ impl PackageSnapshotLoader {
     pub fn new() -> Self {
         Self {
             current: None,
-            next_generation: 1,
+            next_generation: PackageSnapshotGeneration::FIRST,
             file_system: Arc::new(LocalPackageFileSystem),
         }
     }
@@ -1068,7 +1103,7 @@ impl PackageSnapshotLoader {
     fn with_file_system(file_system: Arc<dyn ReadOnlyPackageFileSystem>) -> Self {
         Self {
             current: None,
-            next_generation: 1,
+            next_generation: PackageSnapshotGeneration::FIRST,
             file_system,
         }
     }
@@ -1112,28 +1147,8 @@ impl PackageSnapshotLoader {
         candidate: PackageSnapshotCandidate,
         validation: Validation,
     ) -> Result<Arc<PackageSnapshot>, PackageLoadError> {
-        let next = self.next_generation.checked_add(1).ok_or_else(|| {
-            PackageLoadError::new(
-                PackageErrorKind::SnapshotGenerationOverflow,
-                "package snapshot generation is exhausted",
-            )
-        })?;
-        let snapshot = Arc::new(PackageSnapshot {
-            generation: PackageSnapshotGeneration(self.next_generation),
-            composition_root: candidate.composition_root,
-            packages: candidate.packages.into(),
-            root_index: candidate.root_index,
-            root_manifest: candidate.root_manifest,
-            headless_entry: candidate.headless_entry,
-            components: Arc::new(candidate.components),
-            component_styles: Arc::new(candidate.component_styles),
-            component_resources: Arc::new(candidate.component_resources),
-            source_inventory: candidate.source_inventory,
-            bytes_read: candidate.bytes_read,
-            measurements: candidate.measurements,
-        });
-        validate_snapshot_style_scopes(&snapshot)?;
-        validate_snapshot_runtime_bindings(&snapshot, validation)?;
+        let next = self.next_generation.next()?;
+        let snapshot = candidate.prepare(self.next_generation, validation)?;
         self.next_generation = next;
         self.current = Some(Arc::clone(&snapshot));
         Ok(snapshot)
@@ -1345,29 +1360,82 @@ pub struct ValidatedManifest {
 
 impl ValidatedManifest {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, PackageLoadError> {
-        Self::load_for(path.as_ref(), Validation::Package)
+        Self::load_for(
+            path.as_ref(),
+            Validation::Package,
+            PackageSnapshotGeneration::FIRST,
+        )
     }
 
     /// Check both live templates before publishing the initial package.
     pub fn load_live(path: impl AsRef<Path>) -> Result<Self, PackageLoadError> {
-        Self::load_for(path.as_ref(), Validation::Live)
+        Self::load_for(
+            path.as_ref(),
+            Validation::Live,
+            PackageSnapshotGeneration::FIRST,
+        )
     }
 
-    fn load_for(path: &Path, validation: Validation) -> Result<Self, PackageLoadError> {
-        let mut loader = PackageSnapshotLoader::new();
-        let candidate = loader.build_manifest_candidate(path)?;
-        let snapshot = loader.publish_for(candidate, validation)?;
+    /// Read the same manifest again and preflight a detached live generation.
+    /// The caller must admit every output before switching to it. Discarding
+    /// this value leaves the old snapshot and its generation untouched.
+    pub fn prepare_replacement(&self) -> Result<Self, PackageLoadError> {
+        let next = Self::load_for(
+            &self.source,
+            Validation::Live,
+            self.snapshot.generation.next()?,
+        )?;
+        let package = next.snapshot.root_package().id();
+        let incompatible = |message: String| {
+            PackageLoadError::new(PackageErrorKind::RootTopologyFailure, message)
+                .in_package(package.to_string())
+                .at(self
+                    .source
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(PACKAGE_MANIFEST_FILE))
+        };
+        if package != self.snapshot.root_package().id() {
+            return Err(incompatible(format!(
+                "replacement must keep the original shell package ID `{}`",
+                self.snapshot.root_package().id()
+            )));
+        }
+        // Both validated topologies contain exactly one panel and one overlay.
+        // Keep their native roles intact. initiallyOpen only seeds new outputs.
+        for surface in &self.manifest.surfaces {
+            if !next.surface(surface.id()).is_some_and(|new| {
+                new.kind() == surface.kind()
+                    && new.outputs() == surface.outputs()
+                    && new.panel() == surface.panel()
+            }) {
+                return Err(incompatible(format!(
+                    "replacement must preserve surface `{}` and its native settings",
+                    surface.id()
+                )));
+            }
+        }
+        Ok(next)
+    }
+
+    fn load_for(
+        path: &Path,
+        validation: Validation,
+        generation: PackageSnapshotGeneration,
+    ) -> Result<Self, PackageLoadError> {
+        let candidate = build_manifest_candidate(&LocalPackageFileSystem, path, false)?;
+        let snapshot = candidate.prepare(generation, validation)?;
         let root = snapshot.root_package();
         let source = root.manifest_source.clone().ok_or_else(|| {
             PackageLoadError::new(
                 PackageErrorKind::ManifestMissing,
-                "published manifest snapshot has no root manifest source",
+                "manifest snapshot has no root manifest source",
             )
         })?;
         let manifest = snapshot.root_manifest.clone().ok_or_else(|| {
             PackageLoadError::new(
                 PackageErrorKind::RootTopologyFailure,
-                "published manifest snapshot has no shell topology",
+                "manifest snapshot has no shell topology",
             )
         })?;
         Ok(Self {
@@ -6341,7 +6409,7 @@ mod tests {
         fixture.write_root(&v2_shell("org.example.shell", None, "[]"));
         let mut loader = PackageSnapshotLoader::new();
         let first = loader.load_manifest(fixture.manifest()).unwrap();
-        loader.next_generation = u64::MAX;
+        loader.next_generation = PackageSnapshotGeneration(u64::MAX);
         let candidate = loader.build_manifest_candidate(fixture.manifest()).unwrap();
         assert_eq!(
             loader.publish(candidate).unwrap_err().kind(),

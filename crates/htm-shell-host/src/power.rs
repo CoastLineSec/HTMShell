@@ -2944,6 +2944,14 @@ fn profile_request_decision(
 }
 
 impl PowerService {
+    /// Discard the old documents' unsent intent. A Set already on the bus
+    /// must keep its pending guard until the reply or timeout so a fresh
+    /// request cannot overtake it or consume its acknowledgement.
+    #[cfg(test)]
+    pub(crate) fn retire_document_requests(&mut self) {
+        self.queued_profile = None;
+    }
+
     // User invocation failures are contained outcomes, not host-fatal errors.
     pub(crate) fn invoke_profile(&mut self, profile: PowerProfile) -> ProfileInvocationOutcome {
         match self.request_profile(profile) {
@@ -4049,6 +4057,32 @@ mod tests {
             ProfileInvocationOutcome::Unchanged
         );
         assert_eq!(service.core.summary.profile_request_failures, 3);
+    }
+
+    #[test]
+    fn document_replacement_drops_unsent_profile_but_keeps_in_flight_guard() {
+        let mut service = PowerService {
+            pending_profile: Some(PowerProfile::Balanced),
+            ..PowerService::default()
+        };
+        service.core.profile_subscribers = 1;
+        service.core.snapshot.profiles.available = true;
+        service.core.snapshot.profiles.performance_available = true;
+        service.core.snapshot.profiles.current = PowerProfile::Performance;
+        let before = service.current_snapshot().clone();
+        assert!(service.request_profile(PowerProfile::PowerSaver).unwrap());
+        assert_eq!(service.queued_profile, Some(PowerProfile::PowerSaver));
+
+        service.retire_document_requests();
+        assert!(service.queued_profile.is_none());
+        assert_eq!(service.pending_profile, Some(PowerProfile::Balanced));
+        assert_eq!(service.profile_subscriber_count(), 1);
+        assert_eq!(service.current_snapshot(), &before);
+
+        // A fresh user request can queue behind the original transport call.
+        assert!(service.request_profile(PowerProfile::Performance).unwrap());
+        assert_eq!(service.queued_profile, Some(PowerProfile::Performance));
+        assert_eq!(service.summary().profile_requests, 0);
     }
 
     #[test]
