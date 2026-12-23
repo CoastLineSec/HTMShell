@@ -67,6 +67,12 @@ Non-inherited properties do not cross automatically. Inheritance does not change
 
 Assigned default and named slot content retains its caller stylesheet owner. Fallback uses the callee owner. Slot names and consumed `slot` routing attributes are not selector hooks. No `::slotted()` equivalent exists.
 
+For example, the [themed buttons](../../guide/components.md#give-one-button-two-palettes)
+read `var(--button-fill, #dce5fc)` in the component sheet. The custom property
+inherits from the caller; the button's background does not. The button uses
+`font: inherit` to take its wrapper's typography. Neither palette changes
+which sheet can match a label or which definition owns the image.
+
 ## CSS and resource profile
 
 HTMShell rejects the whole package candidate for reported CSS parse errors

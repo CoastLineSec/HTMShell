@@ -1,0 +1,19 @@
+button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 124px;
+  height: 40px;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  background: var(--button-fill, #dce5fc);
+  color: var(--button-ink, #202842);
+  font: inherit;
+}
+
+button:hover { border-color: white; }
+button:active { background: white; }
+img { width: 18px; height: 18px; }
+.label { font-weight: 700; }

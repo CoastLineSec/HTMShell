@@ -456,6 +456,13 @@ fn public_documentation_links_and_example_paths_resolve() {
         "examples/bottom-panel/panel.html",
         "examples/bottom-panel/overlay.html",
         "examples/bottom-panel/style.css",
+        "examples/themed-buttons/shell.json",
+        "examples/themed-buttons/panel.html",
+        "examples/themed-buttons/overlay.html",
+        "examples/themed-buttons/style.css",
+        "examples/themed-buttons/components/theme-button.html",
+        "examples/themed-buttons/components/theme-button.css",
+        "examples/themed-buttons/assets/spark.svg",
         "examples/clock-panel/shell.json",
         "examples/formatted-clock/shell.json",
         "examples/formatted-clock/panel.html",
@@ -1843,9 +1850,10 @@ fn documented_manifests_validate_without_wayland() {
     for path in [
         "examples/upower-device-rows/shell.json",
         "examples/pipewire-channel-rows/shell.json",
+        "examples/themed-buttons/shell.json",
     ] {
         let manifest = ValidatedManifest::load(root.join(path)).unwrap_or_else(|error| {
-            panic!("documented component repeat example {path} is invalid: {error}")
+            panic!("documented component example {path} is invalid: {error}")
         });
         assert_eq!(manifest.parse_count(), 1);
         assert_eq!(manifest.manifest().version, 2);

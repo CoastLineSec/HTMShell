@@ -1832,6 +1832,80 @@ mod tests {
     }
 
     #[test]
+    fn themed_buttons_inherit_palettes_but_label_weight_follows_slot_ownership() {
+        use crate::resource::{LocalOnlyResourceProvider, ResourceAudit};
+        use style_traits::ToCss;
+
+        let manifest = crate::ValidatedManifest::load_live(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/themed-buttons/shell.json"),
+        )
+        .unwrap();
+        let root = manifest
+            .surface("overlay")
+            .unwrap()
+            .prepared_document()
+            .unwrap();
+        let audit = Arc::new(ResourceAudit::default());
+        let config = DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Dark)),
+            base_url: Some(LocalOnlyResourceProvider::virtual_document_url().to_owned()),
+            net_provider: Some(Arc::new(LocalOnlyResourceProvider::frozen(
+                &root.root_resources,
+                audit.clone(),
+            ))),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
+            style_threading: StyleThreading::Sequential,
+            ..Default::default()
+        };
+        let mut tree = manifest
+            .snapshot()
+            .instantiate_document(root, 1, config)
+            .unwrap();
+        let StyleActivationMode::OwnershipAware(styles) = &tree.style_activation else {
+            panic!("the button sheet must activate scoped styles");
+        };
+        assert_eq!(styles.associations.len(), 1);
+        assert!(matches!(
+            &styles.associations[0].source.contents,
+            OwnedStylesheetContents::Parsed(_)
+        ));
+        let document = &mut tree.document;
+        let evidence =
+            activate_style_ownership(document, &tree.style_ownership, &tree.style_activation)
+                .unwrap();
+        assert_eq!(evidence.scope_definitions, 1);
+        assert_eq!(evidence.scope_instances, 2);
+        crate::adapter::resolve_resources(document, &audit, 0.0, &mut Vec::new());
+
+        let buttons = document.query_selector_all("button").unwrap();
+        let labels = document.query_selector_all(".label").unwrap();
+        assert_eq!(buttons.len(), 2);
+        assert_eq!(labels.len(), 2);
+        for (i, fill, ink, size, weight) in [
+            (0, "rgb(144, 239, 212)", "rgb(16, 57, 47)", 16.0, "700"),
+            (1, "rgb(255, 206, 171)", "rgb(86, 38, 18)", 14.0, "500"),
+        ] {
+            let button = document
+                .get_node(buttons[i])
+                .unwrap()
+                .primary_styles()
+                .unwrap();
+            let label = document
+                .get_node(labels[i])
+                .unwrap()
+                .primary_styles()
+                .unwrap();
+            assert_eq!(button.clone_background_color().to_css_string(), fill);
+            assert_eq!(button.clone_color().to_css_string(), ink);
+            assert_eq!(label.clone_color(), button.clone_color());
+            assert_eq!(button.clone_font_size().computed_size().px(), size);
+            assert_eq!(label.clone_font_size(), button.clone_font_size());
+            assert_eq!(label.clone_font_weight().to_css_string(), weight);
+        }
+    }
+
+    #[test]
     fn legacy_activation_preserves_document_global_component_matching() {
         let fixture = ownership_fixture();
         let mut instantiated = instantiate(&fixture, 111);

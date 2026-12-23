@@ -16,6 +16,7 @@ If you know Quickshell, [compare common tasks and limits](from-quickshell.md).
 
 - [Local packages](packages.md): manifests, libraries, dependencies and asset paths.
 - [Components](components.md): templates, inputs, slots, scoped styles and images.
+- [Theme a reusable button](components.md#give-one-button-two-palettes): caller colors, typography, labels and shared icons.
 - [Foreground filters](visual-effects.md): colors, blur, shadows and rendering limits.
 - [Paint and hit coverage](../architecture/paint-coverage.md): what a parsed CSS value actually draws and where controls accept clicks.
 

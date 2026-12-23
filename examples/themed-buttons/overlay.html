@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Button palettes</title>
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <main id="overlay-root">
+      <section id="overlay-card">
+        <strong>Button palettes</strong>
+        <p id="overlay-status" data-htm-element="state-text"
+           data-htm-bind="overlay.status">Overlay</p>
+        <p id="overlay-count" data-htm-element="state-text"
+           data-htm-bind="overlay.activation_count">Activations: 0</p>
+        <footer>
+          <div class="mint">
+            <htm-use component="theme-button" input-activate="action:update"></htm-use>
+          </div>
+          <div class="peach">
+            <htm-use component="theme-button" input-activate="action:dismiss">
+              <span class="label">Close</span>
+            </htm-use>
+          </div>
+        </footer>
+      </section>
+    </main>
+  </body>
+</html>

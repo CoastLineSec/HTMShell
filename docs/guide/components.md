@@ -514,6 +514,58 @@ and `inset(... round ...)` clips without rounded corners. Check
 [paint and hit coverage](../architecture/paint-coverage.md) before relying
 on an effect to change a control's clickable area.
 
+### Give one button two palettes
+
+Open [the themed buttons example](../../examples/themed-buttons/shell.json)
+in a Wayland session:
+
+```sh
+cargo run -p htmshell-live --release --locked -- manifest examples/themed-buttons/shell.json
+```
+
+Click **Details**. The mint **Update** button increments the activation count
+and the peach **Close** button dismisses the card. Both use the same
+[button template](../../examples/themed-buttons/components/theme-button.html).
+
+Put each theme on a real ancestor, as in the
+[overlay](../../examples/themed-buttons/overlay.html). An `htm-use` has no
+styleable box and cannot take a class.
+
+```html
+<div class="mint">
+  <htm-use component="theme-button" input-activate="action:update"></htm-use>
+</div>
+<div class="peach">
+  <htm-use component="theme-button" input-activate="action:dismiss">
+    <span class="label">Close</span>
+  </htm-use>
+</div>
+```
+
+The [shell stylesheet](../../examples/themed-buttons/style.css) sets
+`--button-fill`, `--button-ink` and `font-size` on each wrapper.
+The [component sheet](../../examples/themed-buttons/components/theme-button.css)
+applies them inside the button:
+
+```css
+button {
+  background: var(--button-fill, #dce5fc);
+  color: var(--button-ink, #202842);
+  font: inherit;
+}
+```
+
+Try changing only `.peach` and reloading. **Close** changes, **Update** keeps
+its mint theme, and **Details** uses the default colors because the panel
+sets neither property.
+
+Both labels use the class `label`. The component styles the bold **Update**
+fallback. The shell styles the **Close** span it supplied. Both inherit the
+button's text color and size. The spark sits outside the slot as an ordinary
+`<img src="resource:spark" alt="">`. Replacing the label leaves the icon
+in place; its size belongs in the component sheet and its fill in
+[the SVG](../../examples/themed-buttons/assets/spark.svg).
+
 ## Component image resources
 
 The optional `resources` array declares definition-owned static raster or simple SVG sources:

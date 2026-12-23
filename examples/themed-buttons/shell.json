@@ -1,0 +1,49 @@
+{
+  "version": 2,
+  "package": {
+    "id": "dev.coastlinesec.htmshell.themed-buttons",
+    "kind": "shell"
+  },
+  "dependencies": [],
+  "components": [
+    {
+      "name": "theme-button",
+      "source": "components/theme-button.html",
+      "inputs": [
+        { "name": "activate", "type": "action-reference", "required": true }
+      ],
+      "slots": [
+        { "name": "default", "required": false }
+      ],
+      "styles": ["components/theme-button.css"],
+      "resources": [
+        { "name": "spark", "type": "svg", "source": "assets/spark.svg" }
+      ]
+    }
+  ],
+  "surfaces": [
+    {
+      "id": "panel",
+      "kind": "panel",
+      "document": "panel.html",
+      "outputs": "all",
+      "edge": "top",
+      "thickness": 56,
+      "reserveSpace": true,
+      "actionReferences": [
+        { "name": "details", "source": "overlay.toggle" }
+      ]
+    },
+    {
+      "id": "overlay",
+      "kind": "overlay",
+      "document": "overlay.html",
+      "outputs": "all",
+      "initiallyOpen": false,
+      "actionReferences": [
+        { "name": "update", "source": "overlay.activate" },
+        { "name": "dismiss", "source": "overlay.close" }
+      ]
+    }
+  ]
+}

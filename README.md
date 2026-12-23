@@ -57,6 +57,8 @@ The [native state guide](docs/guide/native-state.md) covers clocks, UPower
 devices, Power Profiles and PipeWire. The two reusable row examples show
 how to display [power devices](examples/upower-device-rows/shell.json)
 and [audio channels](examples/pipewire-channel-rows/shell.json).
+The [button theming walkthrough](docs/guide/components.md#give-one-button-two-palettes)
+shows how one component can inherit different colors and typography from its callers.
 
 HTMShell includes direct native PipeWire integration for nodes, application
 streams, actual and configured defaults, volume, mute, ordered channels,
