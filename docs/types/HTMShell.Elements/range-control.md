@@ -71,6 +71,10 @@ returns to the latest confirmed value. Author `disabled` is never removed. A
 channel-layout replacement cancels the old interaction and makes its control
 identity stale.
 
+If the actual default input or output changes during a drag on that control,
+the drag ends even if the new device is also writable. The thumb follows the
+new device's reported volume. Press again to adjust it.
+
 The element uses the rendering engine's range presentation and supports ordinary CSS for `input[type="range"]`, `:disabled`, and `data-htm-state`. It is not a general numeric assignment element and has no descendants.
 
 ## Limits

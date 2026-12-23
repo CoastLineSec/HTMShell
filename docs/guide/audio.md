@@ -207,6 +207,10 @@ Queued volume writes are spaced by at least 16 milliseconds.
 
 External volume and mute changes update idle controls. A failed range returns to the latest authoritative value.
 
+Changing the actual default device ends a drag on that default's range.
+Press again to adjust the new device. Changing the default input does not
+interrupt a drag on the default output, or vice versa.
+
 ## Properties and classifications
 
 Inside `pipewire.nodes`, `item.property` reads one static key:

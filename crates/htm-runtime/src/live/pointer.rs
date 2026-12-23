@@ -482,9 +482,47 @@ impl LiveDocument {
         }
     }
 
-    // A disabled control still exists. Restore its last confirmed value and
+    // A default can switch between two writable devices without a disabled
+    // transition. Never continue a gesture on the replacement device.
+    pub(super) fn reconcile_default_range_targets(
+        &mut self,
+        sink: Option<&str>,
+        source: Option<&str>,
+    ) -> Result<bool, RuntimeError> {
+        let sink_changed = self.default_range_sink_key.as_deref() != sink;
+        let source_changed = self.default_range_source_key.as_deref() != source;
+        if sink_changed {
+            self.default_range_sink_key = sink.map(str::to_owned);
+        }
+        if source_changed {
+            self.default_range_source_key = source.map(str::to_owned);
+        }
+        let Some(range) = &self.pressed_range else {
+            return Ok(false);
+        };
+        match range.target {
+            PipeWireAudioTarget::DefaultSink if sink_changed => {}
+            PipeWireAudioTarget::DefaultSource if source_changed => {}
+            _ => return Ok(false),
+        }
+        // Disabled controls already lost capture. This one remains writable,
+        // but the prior node's pending state does not belong to it.
+        let node = range.node;
+        let mut changed = self.cancel_range_capture(node)?;
+        changed |= self.apply_attribute_to_node(
+            node,
+            STATE_ATTRIBUTE,
+            Some(PipeWireControlState::Idle.as_str()),
+        )?;
+        if changed {
+            self.resolve();
+        }
+        Ok(changed)
+    }
+
+    // The control still exists. Restore its last confirmed value and
     // discard only a pending request for this same control.
-    pub(super) fn cancel_disabled_range(
+    pub(super) fn cancel_range_capture(
         &mut self,
         identity: ExperimentalNodeIdentity,
     ) -> Result<bool, RuntimeError> {

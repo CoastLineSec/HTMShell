@@ -559,6 +559,7 @@ pub struct ProviderUpdateBatch<'a> {
     pub values: &'a [(StateBindingKey, NumericValue)],
     pub booleans: &'a [(StateBindingKey, Option<bool>)],
     pub repeats: &'a [RepeatSourceSnapshot],
+    /// PipeWire snapshots supply the actual default node keys here even without peak streams.
     pub peaks: Option<(&'a PipeWirePeakProjectionSet, bool)>,
     pub clocks: &'a [ClockOutputUpdate<'a>],
 }
@@ -698,6 +699,8 @@ pub struct LiveDocument {
     last_pointer: Option<Point<f32>>,
     pressed_action: Option<PendingActivation>,
     pressed_range: Option<PendingRange>,
+    default_range_sink_key: Option<String>,
+    default_range_source_key: Option<String>,
     pending_action: Option<LiveAction>,
     peak_monitors: BTreeMap<String, LivePeakMonitor>,
     click_count: u64,
@@ -1591,6 +1594,8 @@ impl LiveDocument {
             last_pointer: None,
             pressed_action: None,
             pressed_range: None,
+            default_range_sink_key: None,
+            default_range_source_key: None,
             pending_action: None,
             peak_monitors,
             click_count: 0,
@@ -3452,6 +3457,13 @@ impl LiveDocument {
                     .saturating_add(mutation.property_updates);
             }
             if let Some(peaks) = plan.peaks {
+                // Values and writability have already reconciled. The host also supplies
+                // generation-qualified default node keys on every PipeWire snapshot.
+                let retargeted = self.reconcile_default_range_targets(
+                    peaks.projections.default_sink_item_key.as_deref(),
+                    peaks.projections.default_source_item_key.as_deref(),
+                )?;
+                changed = changed.saturating_add(usize::from(retargeted));
                 changed = changed.saturating_add(self.apply_validated_peak_projections(peaks)?);
             }
             for clock in batch.clocks {
@@ -5361,7 +5373,7 @@ impl LiveDocument {
         let mut changed =
             self.apply_attribute_to_node(identity, "disabled", disabled.then_some(""))?;
         if disabled {
-            changed |= self.cancel_disabled_range(identity)?;
+            changed |= self.cancel_range_capture(identity)?;
         }
         let slot = self.identities.resolve(&self.document, identity)?;
         let current = self
@@ -9143,6 +9155,111 @@ mod tests {
             Some("0.5")
         );
         overlay.pointer_primary(false).unwrap();
+        assert!(overlay.take_action().is_none());
+    }
+
+    fn apply_writable_defaults(overlay: &mut LiveDocument, sink: &str, source: &str, volume: f64) {
+        // The host delivers both node keys even with no peak streams or monitorable nodes.
+        let projections = PipeWirePeakProjectionSet {
+            default_sink_item_key: Some(sink.into()),
+            default_source_item_key: Some(source.into()),
+            ..Default::default()
+        };
+        overlay
+            .apply_provider_batch(ProviderUpdateBatch {
+                values: &[
+                    (
+                        StateBindingKey::PipeWireDefaultSinkVolume,
+                        NumericValue::Decimal(volume),
+                    ),
+                    (
+                        StateBindingKey::PipeWireDefaultSourceVolume,
+                        NumericValue::Decimal(volume),
+                    ),
+                ],
+                booleans: &[
+                    (StateBindingKey::PipeWireDefaultSinkCanSetVolume, Some(true)),
+                    (
+                        StateBindingKey::PipeWireDefaultSourceCanSetVolume,
+                        Some(true),
+                    ),
+                ],
+                peaks: Some((&projections, true)),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn replacing_a_writable_default_cancels_the_drag_and_restores_the_new_thumb() {
+        for (id, sink, source) in [
+            ("default-output-range", "1:44", "1:43"),
+            ("default-input-range", "1:42", "2:43"),
+        ] {
+            let mut overlay = enabled_output_range();
+            apply_writable_defaults(&mut overlay, "1:42", "1:43", 0.5);
+            let bounds = selector_bounds(&overlay, &format!("#{id}"));
+            let x = f64::from(bounds.x + bounds.width * 0.25);
+            let y = f64::from(bounds.y + bounds.height * 0.5);
+            overlay.pointer_move(x, y).unwrap();
+            assert!(overlay.pointer_primary(true).unwrap());
+            assert!(matches!(
+                overlay.take_action(),
+                Some(LiveAction::PipeWireAudio(_))
+            ));
+
+            // Both roles are still writable. The old write may already have completed.
+            apply_writable_defaults(&mut overlay, sink, source, 0.72);
+            overlay
+                .pointer_move(x + f64::from(bounds.width) * 0.5, y)
+                .unwrap();
+            assert!(
+                overlay.take_action().is_none(),
+                "{id} retargeted the old drag"
+            );
+            overlay.pointer_primary(false).unwrap();
+            assert!(overlay.take_action().is_none());
+            assert_eq!(
+                overlay
+                    .registered_attribute(id, "value")
+                    .unwrap()
+                    .as_deref(),
+                Some("0.72")
+            );
+            assert_eq!(
+                overlay
+                    .registered_attribute(id, STATE_ATTRIBUTE)
+                    .unwrap()
+                    .as_deref(),
+                Some("idle")
+            );
+            assert!(overlay.pointer_primary(true).unwrap());
+            assert!(matches!(
+                overlay.take_action(),
+                Some(LiveAction::PipeWireAudio(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn only_a_change_of_the_held_default_drops_an_unsent_drag_intent() {
+        let mut overlay = enabled_output_range();
+        apply_writable_defaults(&mut overlay, "1:42", "1:43", 0.5);
+        let bounds = selector_bounds(&overlay, "#default-output-range");
+        let x = f64::from(bounds.x + bounds.width * 0.25);
+        let y = f64::from(bounds.y + bounds.height * 0.5);
+        overlay.pointer_move(x, y).unwrap();
+        assert!(overlay.pointer_primary(true).unwrap());
+        apply_writable_defaults(&mut overlay, "1:42", "1:45", 0.5);
+        assert!(overlay.pressed_range.is_some());
+        assert!(matches!(
+            overlay.pending_action,
+            Some(LiveAction::PipeWireAudio(_))
+        ));
+
+        // Equal volumes and equal availability do not imply the same device.
+        apply_writable_defaults(&mut overlay, "1:47", "1:45", 0.5);
+        assert!(overlay.pressed_range.is_none());
         assert!(overlay.take_action().is_none());
     }
 
