@@ -773,6 +773,7 @@ impl Renderer for VelloOffscreenRenderer {
         plan: &FramePlan,
         target: RenderTarget,
     ) -> Result<RenderResult, BackendError> {
+        self.effect_image_cache.frame_bindings.clear();
         validate_plan(plan)?;
         let physical_damage = logical_damage_to_physical(
             &plan.damage,
@@ -3458,6 +3459,7 @@ mod tests {
                 "native_nested_drop_shadow scale={numerator}/120 max_error={maximum_error} differing_percent={differing_percent:.3}"
             );
             assert_tolerant_pixels(&expected, &actual, 4, 0.0);
+            assert!(!renderer.effect_image_cache.frame_bindings.is_empty());
             renderer.release_target(plan.surface);
         }
 
@@ -3465,6 +3467,7 @@ mod tests {
         let baseline_expected = cpu_reference_pixels(&baseline_plan, baseline_prepared.clone());
         let baseline_actual =
             gpu_pixels(&mut renderer, &baseline_plan, baseline_prepared.recording);
+        assert!(renderer.effect_image_cache.frame_bindings.is_empty());
         let (baseline_error, baseline_differing) =
             pixel_difference_metrics(&baseline_expected, &baseline_actual);
         eprintln!(
@@ -3476,6 +3479,7 @@ mod tests {
             text_svg_document_proof(Some("drop-shadow(4px 3px 2px #20408080)"), 51_500);
         let expected = cpu_reference_pixels(&plan, prepared.clone());
         let actual = gpu_pixels(&mut renderer, &plan, prepared.recording);
+        assert_eq!(renderer.effect_image_cache.frame_bindings.len(), 1);
         let (shadow_error, shadow_differing) = pixel_difference_metrics(&expected, &actual);
         eprintln!(
             "native_content_shadow max_error={shadow_error} differing_percent={shadow_differing:.3}"
