@@ -183,7 +183,7 @@ Action-reference values have one separate event consumer:
 
 It has no component-local `id` or `data-htm-target`. Primary pointer activation invokes one already-resolved action through the existing finite dispatcher. A component cannot name a root action or surface alias directly. See [action-reference inputs](ActionReferenceInput.md).
 
-Text nodes, ordinary attributes, and CSS are not scanned for placeholders. String substitution, interpolation, expressions, implicit input forwarding, component-local IDs, item assignments outside the documented row profiles, and hot reload are not supported. Component stylesheets are static and do not interpolate input values.
+Text nodes, ordinary attributes, and CSS are not scanned for placeholders. String substitution, interpolation, expressions, implicit input forwarding, component-local IDs, and item assignments outside the documented row profiles are not supported. Component stylesheets are static and do not interpolate input values.
 
 ## Limits
 

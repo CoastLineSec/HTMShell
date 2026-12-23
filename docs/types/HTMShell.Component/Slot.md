@@ -130,6 +130,6 @@ Declaration, template matching, required content, direct-child routing, caller s
 
 Assigned nodes count once. Fallback nodes count only when fallback is selected.
 
-Component-local IDs, `::slotted()`, repeat projection, advanced or subresource-bearing component SVG, CSS URL assets, optional or dynamic resource inputs, dynamic slot switching, and hot reload are unavailable. Declared raster and simple SVG images are supported on component-owned `<img src="resource:name">` nodes. Required resource-reference values may be consumed through `<img src="input:name">`. Projection never changes the caller or callee ownership described above.
+Component-local IDs, `::slotted()`, repeat projection, advanced or subresource-bearing component SVG, CSS URL assets, optional or dynamic resource inputs and dynamic slot switching are unavailable. Declared raster and simple SVG images are supported on component-owned `<img src="resource:name">` nodes. Required resource-reference values may be consumed through `<img src="input:name">`. Projection never changes the caller or callee ownership described above.
 
 See [components](../../guide/components.md), [`HTMShell.Component`](README.md), [component inputs](Input.md), [component styles](Style.md), and [component resources](Resource.md).

@@ -21,9 +21,10 @@ For placement, see [grid, flex and window geometry](layout.md).
 
 ## What you still need to plan around
 
-Package validation preserves the last good snapshot on failure. It does
-not reload running windows. Restart after editing. See the [package
-contract](packages.md) and [current testing boundaries](../architecture/composition-status.md).
+Use [development reload](packages.md#development-reload) for live manifest
+edits. The host replaces all compatible documents together, not individual
+objects. Restart for changes to native settings. See the
+[current testing boundaries](../architecture/composition-status.md).
 
 There are no equivalent author modules yet for system tray hosts,
 notification servers, MPRIS players, Bluetooth or compositor workspace

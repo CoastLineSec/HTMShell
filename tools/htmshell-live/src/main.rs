@@ -1,7 +1,7 @@
 use htm_shell_host::{
     LiveHostOptions, ManifestHostOptions, MultiSurfaceHostOptions, SurfaceHostSummary,
     ValidatedManifest, run_live_overlay, run_manifest_shell, run_multi_surface_shell,
-    run_pipewire_graph_diagnostic_json,
+    run_pipewire_graph_diagnostic_json, run_watched_manifest_shell,
 };
 use std::error::Error;
 use std::path::PathBuf;
@@ -118,6 +118,7 @@ fn run_manifest(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
             .ok_or("manifest mode requires a path to shell.json")?,
     );
     let mut validate_only = false;
+    let mut watch = false;
     let mut exit_after_initial_frames = false;
     let mut exit_after_output_events = None;
     let mut exit_after_actions = None;
@@ -127,6 +128,8 @@ fn run_manifest(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     while let Some(argument) = args.next() {
         match argument.as_str() {
             "--validate-only" => validate_only = true,
+            "--watch" if watch => return Err("--watch may only be specified once".into()),
+            "--watch" => watch = true,
             "--exit-after-initial-frames" => exit_after_initial_frames = true,
             "--exit-after-output-events" => {
                 exit_after_output_events = Some(
@@ -165,6 +168,9 @@ fn run_manifest(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
             }
             _ => return Err(format!("unknown manifest argument: {argument}").into()),
         }
+    }
+    if watch && validate_only {
+        return Err("--watch cannot be combined with --validate-only".into());
     }
     if exit_after_output_events == Some(0) {
         return Err("--exit-after-output-events must be positive".into());
@@ -219,7 +225,7 @@ fn run_manifest(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         print!("{}", manifest.deterministic_package_graph_json()?);
         return Ok(());
     }
-    let summary = run_manifest_shell(ManifestHostOptions {
+    let options = ManifestHostOptions {
         manifest: ValidatedManifest::load_live(&path)?,
         exit_after_initial_frames,
         exit_after_output_events,
@@ -227,7 +233,12 @@ fn run_manifest(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         exit_after_scale_changes,
         exit_after_clock_updates,
         exit_after_battery_updates,
-    })?;
+    };
+    let summary = if watch {
+        run_watched_manifest_shell(options)?
+    } else {
+        run_manifest_shell(options)?
+    };
     println!("manifest_live_result=success");
     println!("manifest_id={}", summary.manifest_id);
     println!("manifest_parse_count={}", summary.manifest_parse_count);

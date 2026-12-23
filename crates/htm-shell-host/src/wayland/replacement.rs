@@ -22,16 +22,29 @@ pub(super) struct Replacement {
 }
 
 impl State {
-    pub(super) fn prepare_replacement(&self) -> Result<Replacement, ShellHostError> {
+    pub(super) fn active_manifest(&self) -> Result<&ValidatedManifest, ShellHostError> {
         let SessionOptions::Manifest(options) = &self.options else {
             return Err(ShellHostError::Manifest(
                 "replacement requires a manifest".into(),
             ));
         };
-        let manifest = options
-            .manifest
+        Ok(&options.manifest)
+    }
+
+    #[cfg(test)]
+    pub(super) fn prepare_replacement(&self) -> Result<Replacement, ShellHostError> {
+        let manifest = self
+            .active_manifest()?
             .prepare_replacement()
             .map_err(|error| ShellHostError::Manifest(error.to_string()))?;
+        self.stage_replacement(manifest)
+    }
+
+    pub(super) fn stage_replacement(
+        &self,
+        manifest: ValidatedManifest,
+    ) -> Result<Replacement, ShellHostError> {
+        let current = self.active_manifest()?;
         let mut documents = Vec::with_capacity(self.surfaces.len());
         let mut generation = self.next_instance_generation;
         for surface in &self.surfaces {
@@ -107,7 +120,7 @@ impl State {
             )
             .map_err(|error| ShellHostError::Clock(error.to_string()))?;
         Ok(Replacement {
-            base: Arc::clone(options.manifest.snapshot()),
+            base: Arc::clone(current.snapshot()),
             manifest,
             documents,
             clock,

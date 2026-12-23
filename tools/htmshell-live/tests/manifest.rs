@@ -25,6 +25,25 @@ fn validate_only_accepts_a_bare_manifest_name_from_its_own_directory() {
 }
 
 #[test]
+fn watch_rejects_duplicate_and_validation_flags_before_loading_a_package() {
+    let conflict = "--watch cannot be combined with --validate-only";
+    for (flags, expected) in [
+        (["--watch", "--watch"], "--watch may only be specified once"),
+        (["--watch", "--validate-only"], conflict),
+        (["--validate-only", "--watch"], conflict),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_htmshell-live"))
+            .args(["manifest", "Cargo.toml"])
+            .args(flags)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(error.contains(expected), "{flags:?}: {error}");
+    }
+}
+
+#[test]
 fn live_manifest_rejects_missing_overlay_status_before_wayland_but_validate_only_accepts_it() {
     struct Fixture(PathBuf);
     impl Drop for Fixture {
@@ -72,7 +91,7 @@ fn live_manifest_rejects_missing_overlay_status_before_wayland_but_validate_only
     )
     .unwrap();
 
-    // Even if preflight regresses, neither child can reach the desktop.
+    // Even if preflight regresses, no child can reach the desktop.
     let run = |flag: &str| {
         Command::new(env!("CARGO_BIN_EXE_htmshell-live"))
             .current_dir(&fixture.0)
@@ -91,9 +110,11 @@ fn live_manifest_rejects_missing_overlay_status_before_wayland_but_validate_only
     );
     assert!(String::from_utf8_lossy(&package.stdout).contains("manifest_result=valid"));
 
-    let live = run("--exit-after-initial-frames");
-    let error = String::from_utf8_lossy(&live.stderr);
-    assert!(!live.status.success());
-    assert!(error.contains("overlay.html"), "{error}");
-    assert!(error.contains("overlay-status"), "{error}");
+    for flag in ["--exit-after-initial-frames", "--watch"] {
+        let live = run(flag);
+        let error = String::from_utf8_lossy(&live.stderr);
+        assert!(!live.status.success());
+        assert!(error.contains("overlay.html"), "{flag}: {error}");
+        assert!(error.contains("overlay-status"), "{flag}: {error}");
+    }
 }

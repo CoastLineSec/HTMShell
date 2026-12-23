@@ -248,7 +248,39 @@ accepted by each candidate. Shared logical files within a package can serve
 multiple roles without duplicated inventory entries. The inventory is
 ownership metadata, not a content cache or a complete list of rendered
 resources. Each prepared document has a separate set of
-[captured root files](#ordinary-root-files). Automatic reload is not implemented.
+[captured root files](#ordinary-root-files).
+
+## Development reload
+
+Use the [live manifest command with `--watch`](running-from-source.md#watch-package-edits)
+to try edits without restarting. Ordinary launches do not watch files.
+This is a developer option, not a manifest field or a component capability.
+
+The watcher observes the current package graph, including local libraries,
+component stylesheets and declared images. It also tracks ordinary local
+requests captured for the two root documents, including missing filenames
+and the resolved in-tree targets of successful aliases. It filters directory
+events by name, so saving via a temporary file and rename works. It does not
+scan directories, watch arbitrary link chains or follow links outside the
+package. Keep the composition root in place. If you move it, restart.
+
+After 75 ms of quiet or a 250 ms batch limit the host rebuilds the whole
+graph. Only one candidate is prepared at a time, synchronously, so large
+edits can delay a frame. A change to the file set is checked again under
+its new watches. A failed edit leaves the last accepted documents running.
+Fix a watched file and save it again. For a newly declared missing dependency,
+creating its directory and `shell.json` also triggers a retry. The watcher can
+retain one such retry path, not the rejected graph. If you fix a new file
+that was never accepted, save its referring file in the current graph too.
+Ordinary missing root resources still follow the [root file policy](#ordinary-root-files);
+an absent image alone need not reject a package.
+
+Watch mode requires Linux inotify, openat2 and access to `/proc/self/fd`.
+Limits per watch set are 4,096 directory prefixes, 65,536 directory/name
+entries including ancestors, 4,096 bytes per relative path and 16 MiB of
+relative names. Local kernel limits may be lower. A setup failure rejects
+watch startup or the proposed replacement; a notification descriptor failure
+stops watching and leaves the current shell running.
 
 The live replacement boundary keeps the shell package ID, surface IDs, roles,
 output policy, panel edge, thickness and reservation fixed. A replacement must
@@ -307,7 +339,7 @@ A manifestless headless directory containing `index.html` remains valid and uses
 | Slot name | 64 bytes |
 | Image resources per surface | 32 |
 
-Manifest, package, component, input, slot, stylesheet, declared image resource, state or action authorization, and graph errors reject the candidate rather than truncating it. Component definitions, literal typed inputs, required static resource-reference inputs, required read-only state-reference inputs, required parameterless action-reference inputs, caller-owned default or named slot projection, scoped component stylesheets, named static raster images, and simple self-contained SVG geometry are supported. Schema version 2 roots also support [component device rows](../types/HTMShell.Elements/repeat.md#component-device-rows) and [component channel rows](../types/HTMShell.Elements/repeat.md#component-channel-rows). Component-local IDs, dynamic state rebinding, parameterized or component-local actions, item assignments outside those row profiles, advanced or subresource-bearing SVG, component CSS URL assets, component fonts, optional reference inputs, and hot reload are not implemented.
+Manifest, package, component, input, slot, stylesheet, declared image resource, state or action authorization, and graph errors reject the candidate rather than truncating it. Component definitions, literal typed inputs, required static resource-reference inputs, required read-only state-reference inputs, required parameterless action-reference inputs, caller-owned default or named slot projection, scoped component stylesheets, named static raster images, and simple self-contained SVG geometry are supported. Schema version 2 roots also support [component device rows](../types/HTMShell.Elements/repeat.md#component-device-rows) and [component channel rows](../types/HTMShell.Elements/repeat.md#component-channel-rows). Component-local IDs, dynamic state rebinding, parameterized or component-local actions, item assignments outside those row profiles, advanced or subresource-bearing SVG, component CSS URL assets, component fonts and optional reference inputs are not implemented.
 
 See the [package graph example](../../examples/package-graph/shell.json), the [`HTMShell.Package`](../types/HTMShell.Package/README.md) reference, and the [`HTMShell.Component`](../types/HTMShell.Component/README.md) reference.
 

@@ -2947,7 +2947,6 @@ impl PowerService {
     /// Discard the old documents' unsent intent. A Set already on the bus
     /// must keep its pending guard until the reply or timeout so a fresh
     /// request cannot overtake it or consume its acknowledgement.
-    #[cfg(test)]
     pub(crate) fn retire_document_requests(&mut self) {
         self.queued_profile = None;
     }

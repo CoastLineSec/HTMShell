@@ -156,8 +156,10 @@ snapshot or remove instances on other outputs. See the [surfaces guide](../../gu
 
 Dimensions are logical pixels. Scale is compositor-provided and cannot be selected by the manifest. Output names are not manifest selectors.
 
-The [source inventory](../HTMShell.Package/README.md#source-inventory) does
-not enable manifest hot reload. Persistent output selection, scale overrides,
+The optional [development watcher](../../guide/packages.md#development-reload)
+uses the [source inventory](../HTMShell.Package/README.md#source-inventory)
+and captured root requests. Only the live CLI enables it with `--watch`.
+Persistent output selection, scale overrides,
 additional surface kinds, and more than one panel or overlay template are
 unavailable.
 

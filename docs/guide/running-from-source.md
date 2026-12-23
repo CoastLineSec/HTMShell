@@ -93,6 +93,22 @@ entry without a compositor. It writes JSON and PNG artifacts under the
 package's `output/` directory and can overwrite an earlier run there. This is
 not a preview of every surface in a manifest.
 
+## Watch package edits
+
+In a Wayland session, run a development copy with:
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  manifest examples/static-panel/shell.json --watch
+```
+
+Change a label and save. Look for `installed package generation` on standard
+error. If you break a required live ID, the host reports `reload rejected`
+and keeps the prior shell. Restore the ID and save the file again to recover.
+Do not combine `--watch` with `--validate-only`. Restart to change the panel
+geometry or other native settings. See [development reload](packages.md#development-reload)
+for the watched files, limits and state that survives an edit.
+
 ## Run an example
 
 Run the tracked static panel on the current Wayland display:

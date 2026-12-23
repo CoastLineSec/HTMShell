@@ -71,7 +71,8 @@ with its exact target. Components receive no filesystem paths or service registr
 
 Component stylesheets cannot load URL assets or fonts. Ordinary root documents
 use a [separate local resource policy](docs/guide/packages.md#ordinary-root-files).
-Reference inputs are required and statically bound. Package loading tracks
-source files but does not watch them or reload a running shell. See
+Reference inputs are required and statically bound. To reload local files
+during development, use [`--watch`](docs/guide/running-from-source.md#watch-package-edits).
+Ordinary runs do not watch files. See
 [composition status](docs/architecture/composition-status.md) for the limits
 of current support and live testing.

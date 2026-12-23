@@ -365,12 +365,25 @@ pub enum PackageErrorKind {
     Io,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PackageLoadError {
     kind: PackageErrorKind,
     message: String,
     package_id: Option<String>,
     logical_path: Option<String>,
+    retry_input: Option<Box<Path>>,
+}
+
+// Keep the full retry route out of bounded diagnostics.
+impl fmt::Debug for PackageLoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PackageLoadError")
+            .field("kind", &self.kind)
+            .field("message", &self.message)
+            .field("package_id", &self.package_id)
+            .field("logical_path", &self.logical_path)
+            .finish()
+    }
 }
 
 impl PackageLoadError {
@@ -380,6 +393,7 @@ impl PackageLoadError {
             message: bounded_message(message.into()),
             package_id: None,
             logical_path: None,
+            retry_input: None,
         }
     }
 
@@ -403,6 +417,40 @@ impl PackageLoadError {
 
     pub fn logical_path(&self) -> Option<&str> {
         self.logical_path.as_deref()
+    }
+
+    /// Composition-relative dependency manifest whose creation or next edit
+    /// can trigger a retry. This is not a new entry in the accepted graph.
+    pub fn retry_input(&self) -> Option<&Path> {
+        self.retry_input.as_deref()
+    }
+
+    fn dependency_retry(
+        mut self,
+        root: &Path,
+        declaring_root: &Path,
+        dependency: &PackageDependency,
+    ) -> Self {
+        // A nested dependency owns its own retry. Use the validated declaration,
+        // not a truncated diagnostic or the rejected candidate's inventory.
+        if self.retry_input.is_none()
+            && matches!(
+                self.kind,
+                PackageErrorKind::DependencyMissing
+                    | PackageErrorKind::ManifestMissing
+                    | PackageErrorKind::ManifestIo
+                    | PackageErrorKind::MalformedJson
+                    | PackageErrorKind::UnknownField
+            )
+            && let Ok(base) = declaring_root.strip_prefix(root)
+        {
+            self.retry_input = Some(
+                base.join(&dependency.logical_path)
+                    .join(PACKAGE_MANIFEST_FILE)
+                    .into_boxed_path(),
+            );
+        }
+        self
     }
 }
 
@@ -1476,6 +1524,39 @@ impl ValidatedManifest {
         &self.snapshot
     }
 
+    /// Composition-relative names for development change detection, derived
+    /// without touching disk. Include authored names even for missing ordinary
+    /// resources, plus captured in-tree targets for successful aliases.
+    /// These are event filters, not permission to follow links or open files.
+    pub fn watch_inputs(&self) -> BTreeSet<PathBuf> {
+        let mut inputs: BTreeSet<_> = self
+            .snapshot
+            .source_inventory()
+            .iter()
+            .map(|entry| entry.composition_relative_path().to_owned())
+            .collect();
+        for surface in &self.manifest.surfaces {
+            if let Ok(target) = surface
+                .canonical_document()
+                .strip_prefix(&self.package_root)
+            {
+                inputs.insert(target.to_owned());
+            }
+            let Some(document) = surface.prepared_document() else {
+                continue;
+            };
+            for (url, response) in &document.root_resources.0 {
+                if let Ok(relative) = crate::resource::relative_path(url) {
+                    inputs.insert(PathBuf::from(relative));
+                }
+                if let Ok(file) = response {
+                    inputs.insert(file.relative_path.to_path_buf());
+                }
+            }
+        }
+        inputs
+    }
+
     pub fn parse_count(&self) -> u32 {
         self.parse_count
     }
@@ -2028,19 +2109,25 @@ impl<'a> GraphBuilder<'a> {
                     format!("package `{}` cannot depend on itself", parsed.id),
                 ));
             }
-            let dependency_root = resolve_dependency_root(
+            let (target, child_height) = resolve_dependency_root(
                 self.file_system,
                 &self.composition_root,
                 &package_root,
                 dependency,
-            )?;
-            let (target, child_height) = self.resolve(
-                dependency_root.clone(),
-                dependency_root.join(PACKAGE_MANIFEST_FILE),
-                Some(&dependency.expected_id),
-                false,
-                depth + 1,
-            )?;
+            )
+            .and_then(|dependency_root| {
+                let manifest = dependency_root.join(PACKAGE_MANIFEST_FILE);
+                self.resolve(
+                    dependency_root,
+                    manifest,
+                    Some(&dependency.expected_id),
+                    false,
+                    depth + 1,
+                )
+            })
+            .map_err(|error| {
+                error.dependency_retry(&self.composition_root, &package_root, dependency)
+            })?;
             height = height.max(child_height + 1);
             resolved_dependencies.push(ResolvedPackageDependency {
                 alias: dependency.alias.clone(),
@@ -4964,6 +5051,7 @@ fn elapsed_us(started: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     mod live_preflight;
+    mod watch;
 
     use super::*;
     use std::fs;

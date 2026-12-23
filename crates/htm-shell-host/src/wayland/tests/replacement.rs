@@ -160,3 +160,186 @@ fn replacement_preserves_open_state_and_activations_but_drops_a_press() {
     let frame = runtime.render().unwrap();
     assert_eq!((frame.logical_width, frame.logical_height), (620, 480));
 }
+
+fn watched() -> (TestPackage, State, DevelopmentWatch) {
+    let (fixture, mut options) = recovery_options(false, 1, 1);
+    let watch = DevelopmentWatch::start(&mut options.manifest).unwrap();
+    let mut state = State::new(
+        SessionOptions::for_manifest(options).unwrap(),
+        Instant::now(),
+        0,
+    );
+    output(&mut state, 23);
+    (fixture, state, watch)
+}
+
+fn drive(watch: &mut DevelopmentWatch, state: &mut State) {
+    let time = Instant::now();
+    watch.on_events(PollFlags::IN, time).unwrap();
+    let wait = watch.timeout(time).expect("an input changed");
+    assert!(wait <= std::time::Duration::from_millis(75));
+    watch.reload_if_due(state, time + wait);
+}
+
+#[test]
+fn watch_rename_delete_and_recover_with_closed_overlay() {
+    let (fixture, mut state, mut watch) = watched();
+    let path = fixture.0.join("overlay.html");
+    let good = std::fs::read_to_string(&path).unwrap();
+    let active = serials(&state);
+    std::fs::remove_file(&path).unwrap();
+    drive(&mut watch, &mut state);
+    std::fs::write(&path, "not a live overlay").unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(serials(&state), active);
+    assert_eq!(state.clock.declaration_count(), 2);
+    let temp = fixture.0.join("save.tmp");
+    std::fs::write(&temp, good.replace("Update", "Apply")).unwrap();
+    std::fs::rename(&temp, &path).unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(generation(&state), 2);
+    assert_ne!(serials(&state), active);
+    assert_eq!(state.clock.declaration_count(), 2);
+    assert!(state.surfaces[0].scheduler.dirty());
+    let closed = &state.surfaces[1];
+    assert!(!closed.desired_mapped && !closed.scheduler.dirty());
+    assert!(!closed.scheduler.frame_callback_outstanding());
+    assert_eq!(closed.summary.frames_committed, 0);
+    assert_eq!(watch.timeout(Instant::now()), None);
+}
+
+#[test]
+fn watch_new_dependency_recovers_without_resaving_root_and_retires_old_paths() {
+    let (fixture, mut state, mut watch) = watched();
+    let manifest = fixture.0.join("shell.json");
+    let original = std::fs::read_to_string(&manifest).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&original).unwrap();
+    json["dependencies"] =
+        serde_json::json!([{"id":"test.lib","alias":"lib","path":"packages/lib"}]);
+    std::fs::write(&manifest, json.to_string()).unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(generation(&state), 1);
+    // Let even the create-before-arm retry expire; no timer loop.
+    watch.reload_if_due(
+        &mut state,
+        Instant::now() + std::time::Duration::from_secs(1),
+    );
+    assert_eq!(watch.timeout(Instant::now()), None);
+    let library = fixture.0.join("packages/lib");
+    std::fs::create_dir_all(&library).unwrap();
+    let dependency = library.join("shell.json");
+    std::fs::write(&dependency, "{").unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(generation(&state), 1);
+    std::fs::write(
+        &dependency,
+        r#"{"version":2,"package":{"kind":"library","id":"test.lib"}}"#,
+    )
+    .unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(generation(&state), 2);
+    assert_eq!(
+        state.active_manifest().unwrap().snapshot().packages().len(),
+        2
+    );
+    std::fs::write(&manifest, original).unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(generation(&state), 3);
+    std::fs::remove_file(dependency).unwrap();
+    watch.on_events(PollFlags::IN, Instant::now()).unwrap();
+    assert_eq!(watch.timeout(Instant::now()), None);
+}
+
+#[test]
+#[ignore = "serial development reload stress; checks process-wide descriptors"]
+fn watch_500_replacements_retire_each_generation_and_return_to_idle() {
+    fn sample() -> (usize, usize) {
+        let fds = std::fs::read_dir("/proc/self/fd").unwrap().count();
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let rss_kib = status
+            .lines()
+            .find(|line| line.starts_with("VmRSS:"))
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        (fds, rss_kib)
+    }
+    let before = sample();
+    let (fixture, mut state, mut watch) = watched();
+    let panel = fixture.0.join("panel.html");
+    let html = std::fs::read_to_string(&panel).unwrap();
+    let active = sample();
+    for cycle in 1..=500 {
+        let old = Arc::downgrade(state.active_manifest().unwrap().snapshot());
+        std::fs::write(&panel, html.replace("Details", &format!("Details {cycle}"))).unwrap();
+        drive(&mut watch, &mut state);
+        assert_eq!(generation(&state), cycle + 1);
+        assert!(old.upgrade().is_none());
+        assert_eq!(state.clock.declaration_count(), 2);
+        let surface = &mut state.surfaces[0];
+        assert!(surface.scheduler.dirty());
+        assert!(!surface.scheduler.frame_callback_outstanding());
+        surface.scheduler.frame_committed();
+        let owner = surface.owner;
+        let role = surface.role_generation;
+        state.on_frame_done(owner, role);
+        assert!(
+            state
+                .surfaces
+                .iter()
+                .all(|s| !s.scheduler.dirty() && !s.scheduler.frame_callback_outstanding())
+        );
+        assert_eq!(state.surfaces[0].summary.frame_callbacks, cycle);
+        assert_eq!(state.surfaces[1].summary.frame_callbacks, 0);
+        assert_eq!(watch.timeout(Instant::now()), None);
+        if cycle % 50 == 0 {
+            let (fds, rss) = sample();
+            eprintln!("cycle={cycle} fds={fds} rss_kib={rss}");
+            assert_eq!(fds, active.0);
+        }
+    }
+    state.destroy_output_instance(state.output_instances[0].key);
+    assert_eq!(state.clock.subscriber_count(), 0);
+    assert!(state.clock.poll_fd().is_none());
+    drop((watch, state));
+    let after = sample();
+    eprintln!("baseline={before:?} active={active:?} after={after:?}");
+    assert_eq!(after.0, before.0);
+}
+
+#[test]
+fn watch_imported_styles_and_new_root_files_replace_both_outputs() {
+    let (fixture, mut state, mut watch) = watched();
+    output(&mut state, 24);
+    let path = fixture.0.join("panel.html");
+    let html = std::fs::read_to_string(&path).unwrap();
+    let sheet = fixture.0.join("theme.css");
+    std::fs::write(&sheet, "@import 'colors.css';").unwrap();
+    std::fs::write(
+        &path,
+        html.replace(
+            "<body>",
+            r#"<link rel="stylesheet" href="theme.css"><body>"#,
+        ),
+    )
+    .unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(generation(&state), 2);
+    let imported = fixture.0.join("colors.css");
+    for color in ["red", "green"] {
+        let before = serials(&state);
+        std::fs::write(&imported, format!("button {{ color: {color} }}")).unwrap();
+        drive(&mut watch, &mut state);
+        assert!(
+            serials(&state)
+                .iter()
+                .all(|serial| !before.contains(serial))
+        );
+        assert_eq!(state.clock.declaration_count(), 4);
+    }
+    assert_eq!(generation(&state), 4);
+    assert_eq!(watch.timeout(Instant::now()), None);
+}

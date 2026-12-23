@@ -289,7 +289,6 @@ impl Default for ClockService<SystemClockSource> {
     }
 }
 
-#[cfg(test)]
 impl ClockService<SystemClockSource> {
     /// Stage a complete replacement without touching the timer in the event
     /// loop. Even equal demand needs an initial value in each fresh document.

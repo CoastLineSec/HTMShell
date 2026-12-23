@@ -1,6 +1,8 @@
-#[cfg(test)]
 mod replacement;
 mod surface_lifecycle;
+mod watch;
+
+use watch::DevelopmentWatch;
 
 use crate::ShellHostError;
 use crate::buffer::{BufferData, BufferPoolStats, ShmBufferPool};
@@ -5054,22 +5056,35 @@ impl State {
 }
 
 pub fn run_live_overlay(options: LiveHostOptions) -> Result<LiveHostSummary, ShellHostError> {
-    run_session(SessionOptions::Single(options)).map(|state| state.single_summary())
+    run_session(SessionOptions::Single(options), None).map(|state| state.single_summary())
 }
 
 pub fn run_multi_surface_shell(
     options: MultiSurfaceHostOptions,
 ) -> Result<MultiSurfaceHostSummary, ShellHostError> {
-    run_session(SessionOptions::Multi(options)).map(|state| state.multi_summary())
+    run_session(SessionOptions::Multi(options), None).map(|state| state.multi_summary())
 }
 
 pub fn run_manifest_shell(
     options: ManifestHostOptions,
 ) -> Result<ManifestHostSummary, ShellHostError> {
-    run_session(SessionOptions::for_manifest(options)?).map(|state| state.manifest_summary())
+    run_session(SessionOptions::for_manifest(options)?, None).map(|state| state.manifest_summary())
 }
 
-fn run_session(options: SessionOptions) -> Result<State, ShellHostError> {
+/// Opt in to development-only manifest replacement. Ordinary sessions never
+/// create a file notification descriptor or a reload deadline.
+pub fn run_watched_manifest_shell(
+    mut options: ManifestHostOptions,
+) -> Result<ManifestHostSummary, ShellHostError> {
+    let watch = DevelopmentWatch::start(&mut options.manifest)?;
+    run_session(SessionOptions::for_manifest(options)?, Some(watch))
+        .map(|state| state.manifest_summary())
+}
+
+fn run_session(
+    options: SessionOptions,
+    mut watch: Option<DevelopmentWatch>,
+) -> Result<State, ShellHostError> {
     let started = Instant::now();
     let connection = Connection::connect_to_env().map_err(ShellHostError::wayland)?;
     let wayland_connection_us = elapsed_us(started);
@@ -5102,6 +5117,11 @@ fn run_session(options: SessionOptions) -> Result<State, ShellHostError> {
             .map_err(ShellHostError::wayland)?
             > 0
         {}
+        if state.running
+            && let Some(watch) = &mut watch
+        {
+            watch.reload_if_due(&mut state, Instant::now());
+        }
         state.maybe_render_all(&qh)?;
         state.reconcile_pipewire_demand()?;
         state.maybe_stop_after_peak_publications();
@@ -5120,7 +5140,7 @@ fn run_session(options: SessionOptions) -> Result<State, ShellHostError> {
             }
         }
         if state.running {
-            wait_for_event_sources(&mut event_queue, &mut state)?;
+            wait_for_event_sources(&mut event_queue, &mut state, &mut watch)?;
         }
     }
 
@@ -5149,6 +5169,7 @@ fn run_session(options: SessionOptions) -> Result<State, ShellHostError> {
 fn wait_for_event_sources(
     event_queue: &mut wayland_client::EventQueue<State>,
     state: &mut State,
+    watch: &mut Option<DevelopmentWatch>,
 ) -> Result<(), ShellHostError> {
     // A final control timeout or peak publication can become due while
     // drawing. Return to the render pass before sleeping without a deadline.
@@ -5167,11 +5188,15 @@ fn wait_for_event_sources(
     let battery_watch = state.battery.bus_watch();
     let battery_deadline_fd = state.battery.deadline_fd();
     let pipewire_fd = state.pipewire.raw_poll_fd();
-    let pipewire_timeout = state
+    let now = Instant::now();
+    let timeout = state
         .pipewire
-        .retry_timeout(Instant::now())
+        .retry_timeout(now)
+        .into_iter()
+        .chain(watch.as_ref().and_then(|watch| watch.timeout(now)))
+        .min()
         .map(duration_to_timespec);
-    let mut descriptors = Vec::with_capacity(5);
+    let mut descriptors = Vec::with_capacity(6);
     descriptors.push(PollFd::from_borrowed_fd(
         wayland_fd,
         PollFlags::IN | PollFlags::ERR | PollFlags::HUP,
@@ -5218,7 +5243,12 @@ fn wait_for_event_sources(
         ));
         index
     });
-    match poll(&mut descriptors, pipewire_timeout.as_ref()) {
+    let watch_index = watch.as_ref().map(|watch| {
+        let index = descriptors.len();
+        descriptors.push(PollFd::from_borrowed_fd(watch.fd(), PollFlags::IN));
+        index
+    });
+    match poll(&mut descriptors, timeout.as_ref()) {
         Ok(_) => {}
         Err(error) if error == rustix::io::Errno::INTR => {
             drop(descriptors);
@@ -5238,6 +5268,7 @@ fn wait_for_event_sources(
     let battery_bus_events = battery_bus_fd.map(|index| descriptors[index].revents());
     let battery_deadline_events = battery_deadline_index.map(|index| descriptors[index].revents());
     let pipewire_events = pipewire_index.map(|index| descriptors[index].revents());
+    let watch_events = watch_index.map(|index| descriptors[index].revents());
     drop(descriptors);
 
     let (wayland_ready, clock_ready) =
@@ -5252,6 +5283,14 @@ fn wait_for_event_sources(
         drop(read_guard);
     }
 
+    if let Some(events) = watch_events
+        && !events.is_empty()
+        && let Some(source) = watch
+        && let Err(error) = source.on_events(events, Instant::now())
+    {
+        eprintln!("htmshell-live: development watching stopped; keeping current shell: {error}");
+        *watch = None;
+    }
     if clock_ready {
         state.handle_clock_ready()?;
     }

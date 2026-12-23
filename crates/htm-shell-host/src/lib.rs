@@ -55,5 +55,5 @@ pub use wayland::{
     LiveHostOptions, LiveHostSummary, ManifestHostOptions, ManifestHostSummary,
     ManifestOutputHostSummary, ManifestSurfaceHostSummary, MultiSurfaceHostOptions,
     MultiSurfaceHostSummary, SurfaceHostSummary, run_live_overlay, run_manifest_shell,
-    run_multi_surface_shell,
+    run_multi_surface_shell, run_watched_manifest_shell,
 };

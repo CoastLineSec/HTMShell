@@ -148,7 +148,7 @@ forward `input:name`, and final `action-button` consumers use `input:name` in
 component instance owns each event binding. A state reference cannot be cast into
 an action. See [action-reference inputs](ActionReferenceInput.md).
 
-`:host`, `::slotted()`, Shadow DOM, package-global library styles, dynamic state rebinding, local state, action exports, parameterized actions, item assignments outside the documented row profiles, advanced or subresource-bearing SVG, CSS URL assets, fonts, optional reference inputs, and hot reload are unavailable.
+`:host`, `::slotted()`, Shadow DOM, package-global library styles, dynamic state rebinding, local state, action exports, parameterized actions, item assignments outside the documented row profiles, advanced or subresource-bearing SVG, CSS URL assets, fonts and optional reference inputs are unavailable.
 
 ## Limits and errors
 

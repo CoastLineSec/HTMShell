@@ -12,8 +12,9 @@ together with the [ordinary root file responses](../guide/packages.md#ordinary-r
 of each prepared document. The inventory records ownership and file roles;
 the separate response table pins the bytes used by later loads of the same
 snapshot. A rejected candidate leaves the previous snapshot in place.
-HTMShell does not watch files or switch existing surfaces to a new document.
-Restart the shell to apply package edits.
+Live manifest runs can opt in to [development reload](../guide/packages.md#development-reload).
+A compatible edit stages new documents for every output before switching.
+The native failed-edit and recovery sequence still needs direct verification.
 
 ## What needs live verification
 
@@ -54,7 +55,7 @@ check requires a readable channel layout.
 
 Components cannot declare local state or actions, accept parameters for an
 action reference, or load CSS URL assets or fonts. The two row profiles do
-not enable general list inputs. Hot reload, animation, and physics remain
+not enable general list inputs. Animation and physics remain
 separate future work. Feature and documentation parity with Quickshell is a
 project goal, not an acceptance result.
 

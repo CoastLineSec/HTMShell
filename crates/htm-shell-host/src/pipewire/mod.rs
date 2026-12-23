@@ -1325,7 +1325,6 @@ impl PipeWireSource {
     /// Only for a committed replacement of *all* documents, not output loss.
     /// Already sent writes may still change authoritative state. Drop their
     /// old controls and follow-up intents even if demand is identical.
-    #[cfg(test)]
     pub(crate) fn retire_document_requests(&mut self) {
         self.writes.clear();
         self.preferred_sink_write = None;

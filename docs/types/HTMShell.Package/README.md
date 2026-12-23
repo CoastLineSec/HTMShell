@@ -89,14 +89,15 @@ opening a file. Loading another output from an old snapshot uses that
 snapshot's responses, even after an edit or deletion.
 
 The inventory and captured responses become current together. A failed
-candidate leaves both unchanged. No file watcher or live reload occurs.
+candidate leaves both unchanged. For opt-in [development hot reload](../../guide/packages.md#development-reload),
+the live host uses both sets of files. It does not publish rejected dependencies.
 
 ## Limits
 
 The graph permits at most 64 packages, 32 direct dependencies per package, dependency depth 16, 256 component exports per package, and 4,096 component exports per graph. Each component declares at most 64 inputs, 32 slots, 16 stylesheet paths, and 32 image resources. Each surface declares at most 32 strict image resources, 64 strict state aliases, and 64 strict action aliases. One package may use 64 unique component stylesheet files, 4,096 total component and surface resource associations, and 256 unique image source files. One prepared root may contain 16,384 concrete values of each reference family, 50,000 state consumer bindings, and 50,000 action event bindings. Each manifest is at most 256 KiB, each component source document is at most 2 MiB, each component stylesheet is at most 1 MiB, each encoded raster is at most 8 MiB, each SVG is at most 2 MiB, and one candidate may read at most 256 MiB.
 
 There is no network resolution, package registry, version solver, optional
-dependency, global search path, or hot reload.
+dependency, or global search path.
 
 Component stylesheets are selector-isolated. They cannot load CSS URL assets
 or fonts, style a whole package, or use `:host`, `::slotted()`, or Shadow DOM.
