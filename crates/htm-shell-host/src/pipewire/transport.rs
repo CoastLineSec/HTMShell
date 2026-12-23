@@ -169,6 +169,32 @@ struct PeakStreamUserData {
     staging: Rc<RefCell<PeakCallbackStaging>>,
 }
 
+impl PeakStreamUserData {
+    fn stage_format(&mut self, format: AudioInfoRaw) {
+        let channels = format.channels() as usize;
+        if channels == 0 && self.format.channels() == 0 {
+            return;
+        }
+        self.format = format;
+        self.layout_generation = self.layout_generation.saturating_add(1);
+        // A withdrawn format has no channels. Publish that transition so
+        // staged samples for the old layout cannot keep the monitor ready.
+        let positions = if format.flags().contains(AudioInfoRawFlags::UNPOSITIONED) {
+            vec![0; channels]
+        } else {
+            format.position()[..channels].to_vec()
+        };
+        self.staging
+            .borrow_mut()
+            .push_event(PipeWirePeakEvent::Format {
+                raw_id: self.raw_id,
+                stream_generation: self.stream_generation,
+                layout_generation: self.layout_generation,
+                positions,
+            });
+    }
+}
+
 struct BoundPeakStream {
     _listener: StreamListener<PeakStreamUserData>,
     _stream: StreamRc,
@@ -697,7 +723,7 @@ impl PipeWireTransport {
                     return;
                 }
                 let Some(param) = param else {
-                    data.format = AudioInfoRaw::new();
+                    data.stage_format(AudioInfoRaw::new());
                     return;
                 };
                 let mut format = AudioInfoRaw::new();
@@ -715,22 +741,7 @@ impl PipeWireTransport {
                         });
                     return;
                 }
-                data.format = format;
-                data.layout_generation = data.layout_generation.saturating_add(1);
-                let channels = format.channels() as usize;
-                let positions = if format.flags().contains(AudioInfoRawFlags::UNPOSITIONED) {
-                    vec![0; channels]
-                } else {
-                    format.position()[..channels].to_vec()
-                };
-                data.staging
-                    .borrow_mut()
-                    .push_event(PipeWirePeakEvent::Format {
-                        raw_id: data.raw_id,
-                        stream_generation: data.stream_generation,
-                        layout_generation: data.layout_generation,
-                        positions,
-                    });
+                data.stage_format(format);
             })
             .process(|stream, data| {
                 let Some(mut buffer) = stream.dequeue_buffer() else {
@@ -1581,6 +1592,34 @@ mod tests {
         .unwrap();
         let pod = Pod::from_bytes(&bytes).unwrap();
         assert!(parse_audio_properties(7, pod).is_err());
+    }
+
+    #[test]
+    fn peak_format_withdrawal_invalidates_the_negotiated_layout_once() {
+        let mut data = PeakStreamUserData {
+            raw_id: 42,
+            stream_generation: 2,
+            layout_generation: 0,
+            format: AudioInfoRaw::new(),
+            staging: Rc::new(RefCell::new(PeakCallbackStaging::default())),
+        };
+        let mut format = AudioInfoRaw::new();
+        format.set_format(AudioFormat::F32LE);
+        format.set_channels(2);
+        data.stage_format(format);
+        data.stage_format(AudioInfoRaw::new());
+        data.stage_format(AudioInfoRaw::new());
+        let (events, _) = data.staging.borrow_mut().take();
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[1],
+            PipeWirePeakEvent::Format {
+                raw_id: 42,
+                stream_generation: 2,
+                layout_generation: 2,
+                positions: Vec::new(),
+            }
+        );
     }
 
     #[test]

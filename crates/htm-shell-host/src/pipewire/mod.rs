@@ -76,10 +76,41 @@ struct PeakCoordinator {
     state: PeakCoordinatorState,
     positions: Vec<u32>,
     peaks: Vec<model::FinitePeak>,
-    dirty: bool,
+    // Graph changes can request a projection independently of the peak deadline.
+    // Keep at most one unpublished vector out of that projection.
+    pending: Option<model::FinitePeakVector>,
     last_publication: Instant,
     retry_deadline: Option<Instant>,
     backoff_index: usize,
+}
+
+impl PeakCoordinator {
+    fn fail(&mut self, now: Instant, denied: bool) {
+        self.pending = None;
+        self.peaks.clear();
+        if denied {
+            self.state = PeakCoordinatorState::Unavailable;
+            self.retry_deadline = None;
+        } else {
+            self.state = PeakCoordinatorState::Failed;
+            self.retry_deadline = Some(now + RECONNECT_DELAYS[self.backoff_index]);
+            self.backoff_index = (self.backoff_index + 1).min(RECONNECT_DELAYS.len() - 1);
+        }
+    }
+
+    fn publish_if_due(&mut self, now: Instant) -> bool {
+        if now.saturating_duration_since(self.last_publication) < PEAK_PUBLICATION_INTERVAL {
+            return false;
+        }
+        let Some(vector) = self.pending.take() else {
+            return false;
+        };
+        self.peaks.clear();
+        self.peaks.extend_from_slice(vector.as_slice());
+        self.state = PeakCoordinatorState::Ready;
+        self.last_publication = now;
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -461,7 +492,8 @@ impl PipeWireSource {
             .flat_map(|coordinator| {
                 [
                     coordinator
-                        .dirty
+                        .pending
+                        .is_some()
                         .then(|| coordinator.last_publication + PEAK_PUBLICATION_INTERVAL),
                     coordinator.retry_deadline,
                 ]
@@ -658,6 +690,9 @@ impl PipeWireSource {
             self.peak_publication_sequence = self.peak_publication_sequence.saturating_add(1);
         }
         for id in desired {
+            if self.peaks.contains_key(&id) {
+                continue;
+            }
             let Some(node) = self
                 .snapshot()
                 .nodes
@@ -667,12 +702,6 @@ impl PipeWireSource {
             else {
                 continue;
             };
-            if !public::can_monitor_peaks(self.snapshot(), &node) {
-                continue;
-            }
-            if self.peaks.contains_key(&id) {
-                continue;
-            }
             self.next_peak_stream_generation = self.next_peak_stream_generation.saturating_add(1);
             let stream_generation = self.next_peak_stream_generation;
             let target = node
@@ -697,18 +726,13 @@ impl PipeWireSource {
                 state: PeakCoordinatorState::Starting,
                 positions: Vec::new(),
                 peaks: Vec::new(),
-                dirty: false,
+                pending: None,
                 last_publication: now.checked_sub(PEAK_PUBLICATION_INTERVAL).unwrap_or(now),
                 retry_deadline: None,
                 backoff_index: 0,
             };
             if let Err(error) = started {
-                if transport::is_permission_denial(&error) {
-                    coordinator.state = PeakCoordinatorState::Unavailable;
-                } else {
-                    coordinator.state = PeakCoordinatorState::Failed;
-                    coordinator.retry_deadline = Some(now + RECONNECT_DELAYS[0]);
-                }
+                coordinator.fail(now, transport::is_permission_denial(&error));
             }
             self.peaks.insert(id, coordinator);
             self.peak_publication_sequence = self.peak_publication_sequence.saturating_add(1);
@@ -746,7 +770,8 @@ impl PipeWireSource {
         self.snapshot()
             .nodes
             .iter()
-            .any(|node| node.id == id)
+            .find(|node| node.id == id)
+            .is_some_and(|node| public::can_monitor_peaks(self.snapshot(), node))
             .then_some(id)
             .ok_or_else(|| "PipeWire peak target is unavailable".into())
     }
@@ -784,6 +809,15 @@ impl PipeWireSource {
             if coordinator.stream_generation != stream_generation {
                 continue;
             }
+            // Stopping a stream can enqueue another disconnect. A failed
+            // generation is terminal, and a denial takes precedence over a
+            // generic failure regardless of the order in the callback batch.
+            if coordinator.state == PeakCoordinatorState::Unavailable
+                || (coordinator.state == PeakCoordinatorState::Failed
+                    && !matches!(event, model::PipeWirePeakEvent::Failed { denied: true, .. }))
+            {
+                continue;
+            }
             match event {
                 model::PipeWirePeakEvent::Starting { .. } => {
                     coordinator.state = PeakCoordinatorState::Starting;
@@ -793,36 +827,23 @@ impl PipeWireSource {
                     positions,
                     ..
                 } => {
+                    if layout_generation <= coordinator.layout_generation {
+                        continue;
+                    }
                     coordinator.layout_generation = layout_generation;
                     coordinator.positions = positions;
                     coordinator.peaks.clear();
                     coordinator.state = PeakCoordinatorState::Starting;
-                    coordinator.dirty = false;
+                    coordinator.pending = None;
                     coordinator.retry_deadline = None;
-                    coordinator.backoff_index = 0;
+                    if !coordinator.positions.is_empty() {
+                        coordinator.backoff_index = 0;
+                    }
                     self.peak_publication_sequence =
                         self.peak_publication_sequence.saturating_add(1);
                 }
                 model::PipeWirePeakEvent::Failed { denied, .. } => {
-                    coordinator.state = if denied {
-                        PeakCoordinatorState::Unavailable
-                    } else {
-                        PeakCoordinatorState::Failed
-                    };
-                    coordinator.peaks.clear();
-                    coordinator.dirty = false;
-                    if denied {
-                        coordinator.retry_deadline = None;
-                    } else {
-                        let index = coordinator
-                            .backoff_index
-                            .min(RECONNECT_DELAYS.len().saturating_sub(1));
-                        coordinator.retry_deadline = Some(now + RECONNECT_DELAYS[index]);
-                        coordinator.backoff_index = coordinator
-                            .backoff_index
-                            .saturating_add(1)
-                            .min(RECONNECT_DELAYS.len().saturating_sub(1));
-                    }
+                    coordinator.fail(now, denied);
                     if let Some(transport) = self.transport.as_mut() {
                         transport.stop_peak_stream(raw_id);
                     }
@@ -839,7 +860,12 @@ impl PipeWireSource {
             let Some(coordinator) = self.peaks.get_mut(&id) else {
                 continue;
             };
-            if coordinator.stream_generation != sample.stream_generation {
+            if coordinator.stream_generation != sample.stream_generation
+                || matches!(
+                    coordinator.state,
+                    PeakCoordinatorState::Failed | PeakCoordinatorState::Unavailable
+                )
+            {
                 continue;
             }
             let peaks = sample.peaks.as_slice();
@@ -849,22 +875,19 @@ impl PipeWireSource {
             {
                 continue;
             }
-            if coordinator.peaks == peaks {
+            if coordinator.peaks == peaks || coordinator.pending.as_ref() == Some(&sample.peaks) {
+                if coordinator.peaks == peaks {
+                    coordinator.pending = None;
+                }
                 if let Some(transport) = self.transport.as_mut() {
                     transport.record_peak_duplicate();
                 }
                 continue;
             }
-            coordinator.peaks = peaks.to_vec();
-            coordinator.state = PeakCoordinatorState::Ready;
+            coordinator.pending = Some(sample.peaks);
             coordinator.retry_deadline = None;
             coordinator.backoff_index = 0;
-            coordinator.dirty = true;
-            if now.saturating_duration_since(coordinator.last_publication)
-                >= PEAK_PUBLICATION_INTERVAL
-            {
-                coordinator.dirty = false;
-                coordinator.last_publication = now;
+            if coordinator.publish_if_due(now) {
                 if let Some(transport) = self.transport.as_mut() {
                     transport.record_peak_publications(1);
                 }
@@ -904,6 +927,7 @@ impl PipeWireSource {
             coordinator.layout_generation = 0;
             coordinator.positions.clear();
             coordinator.peaks.clear();
+            coordinator.pending = None;
             coordinator.state = PeakCoordinatorState::Starting;
             let target = node
                 .properties
@@ -922,32 +946,16 @@ impl PipeWireSource {
                 },
             );
             if let Err(error) = result {
-                if transport::is_permission_denial(&error) {
-                    coordinator.state = PeakCoordinatorState::Unavailable;
-                } else {
-                    coordinator.state = PeakCoordinatorState::Failed;
-                    let index = coordinator
-                        .backoff_index
-                        .min(RECONNECT_DELAYS.len().saturating_sub(1));
-                    coordinator.retry_deadline = Some(now + RECONNECT_DELAYS[index]);
-                    coordinator.backoff_index = coordinator
-                        .backoff_index
-                        .saturating_add(1)
-                        .min(RECONNECT_DELAYS.len().saturating_sub(1));
-                }
+                coordinator.fail(now, transport::is_permission_denial(&error));
             }
             self.peak_publication_sequence = self.peak_publication_sequence.saturating_add(1);
         }
         let mut publications = 0u64;
-        for coordinator in self.peaks.values_mut().filter(|coordinator| {
-            coordinator.dirty
-                && now.saturating_duration_since(coordinator.last_publication)
-                    >= PEAK_PUBLICATION_INTERVAL
-        }) {
-            coordinator.dirty = false;
-            coordinator.last_publication = now;
-            publications = publications.saturating_add(1);
-            self.peak_publication_sequence = self.peak_publication_sequence.saturating_add(1);
+        for coordinator in self.peaks.values_mut() {
+            if coordinator.publish_if_due(now) {
+                publications = publications.saturating_add(1);
+                self.peak_publication_sequence = self.peak_publication_sequence.saturating_add(1);
+            }
         }
         if publications > 0
             && let Some(transport) = self.transport.as_mut()
@@ -3141,7 +3149,7 @@ mod tests {
                     model::FinitePeak::new(0.5).unwrap(),
                     model::FinitePeak::new(0.25).unwrap(),
                 ],
-                dirty: false,
+                pending: None,
                 last_publication: now,
                 retry_deadline: None,
                 backoff_index: 0,
@@ -3187,7 +3195,7 @@ mod tests {
                 state: PeakCoordinatorState::Starting,
                 positions: Vec::new(),
                 peaks: Vec::new(),
-                dirty: false,
+                pending: None,
                 last_publication: started,
                 retry_deadline: None,
                 backoff_index: 0,
@@ -3221,14 +3229,18 @@ mod tests {
             }],
             started + Duration::from_millis(1),
         );
-        assert!(source.peaks[&node].dirty);
+        assert!(source.peaks[&node].pending.is_some());
+        assert_eq!(
+            source.peak_projections().nodes["1:42"].state,
+            PipeWirePeakStreamState::Starting
+        );
         assert_eq!(
             source.retry_timeout(started + Duration::from_millis(1)),
             Some(Duration::from_nanos(15_666_667))
         );
 
         source.reconcile_peak_deadlines(started + PEAK_PUBLICATION_INTERVAL);
-        assert!(!source.peaks[&node].dirty);
+        assert!(source.peaks[&node].pending.is_none());
         assert_eq!(
             source.peak_projections().nodes["1:42"].maximum,
             NumericValue::Decimal(1.0)
@@ -3250,7 +3262,7 @@ mod tests {
                 state: PeakCoordinatorState::Starting,
                 positions: Vec::new(),
                 peaks: Vec::new(),
-                dirty: false,
+                pending: None,
                 last_publication: Instant::now(),
                 retry_deadline: None,
                 backoff_index: 0,
@@ -3276,6 +3288,222 @@ mod tests {
         );
     }
 
+    fn source_with_monitorable_peak() -> PipeWireSource {
+        let mut source = source_with_audio_node();
+        source
+            .reconciler
+            .apply([PipeWireDelta::NodeInfo(model::RawNodeInfo {
+                raw_id: 42,
+                state: model::PipeWireNodeState::Running,
+                raw_state: 4,
+                state_error: None,
+                input_ports: 2,
+                output_ports: 2,
+                properties: None,
+            })])
+            .unwrap();
+        assert!(source.peak_projections().monitorable_nodes.contains("1:42"));
+        source.demand.peak_declarations.insert(
+            htm_runtime::PipeWirePeakMonitorIdentity {
+                document_generation: ExperimentalDocumentIdentity { serial: 1 },
+                locator: htm_runtime::PipeWirePeakMonitorLocator::Element("monitor".into()),
+            },
+            PipeWirePeakTarget::NodeItem {
+                source_generation: 1,
+                item_key: "1:42".into(),
+            },
+        );
+        source
+    }
+
+    #[test]
+    fn peak_demand_retries_use_the_full_backoff_from_initial_failure() {
+        let mut source = source_with_monitorable_peak();
+        let now = Instant::now();
+        // The modeled source has no transport, so each stream start fails.
+        source.reconcile_peak_demand(now);
+        let mut time = now;
+        for delay in RECONNECT_DELAYS
+            .into_iter()
+            .chain([Duration::from_secs(30)])
+        {
+            assert_eq!(source.retry_timeout(time), Some(delay));
+            time += delay;
+            source.reconcile_peak_deadlines(time);
+        }
+        source.demand.peak_declarations.clear();
+        source.reconcile_peak_demand(time);
+        assert!(source.retry_timeout(time).is_none());
+    }
+
+    fn source_with_ready_peak(now: Instant) -> PipeWireSource {
+        let mut source = source_with_monitorable_peak();
+        let node = source.snapshot().nodes[0].id;
+        source.peaks.insert(
+            node,
+            PeakCoordinator {
+                stream_generation: 2,
+                layout_generation: 1,
+                state: PeakCoordinatorState::Ready,
+                positions: vec![3],
+                peaks: vec![model::FinitePeak::new(0.5).unwrap()],
+                pending: None,
+                last_publication: now,
+                retry_deadline: None,
+                backoff_index: 0,
+            },
+        );
+        source
+    }
+
+    #[test]
+    fn peak_demand_releases_a_target_that_stops_being_monitorable() {
+        let now = Instant::now();
+        let mut source = source_with_ready_peak(now);
+        source
+            .reconciler
+            .apply([PipeWireDelta::NodeTracking {
+                raw_id: 42,
+                tracked: false,
+            }])
+            .unwrap();
+        source.reconcile_peak_demand(now);
+        assert!(source.peaks.is_empty());
+        assert!(source.peak_projections().nodes.is_empty());
+        assert!(source.retry_timeout(now).is_none());
+    }
+
+    fn peak_sample(value: f32) -> model::PipeWirePeakSamples {
+        model::PipeWirePeakSamples {
+            raw_id: 42,
+            stream_generation: 2,
+            layout_generation: 1,
+            peaks: model::FinitePeakVector::from_perceptual(&[value]).unwrap(),
+        }
+    }
+
+    #[test]
+    fn pending_peak_is_private_until_deadline_and_return_to_current_cancels_publication() {
+        let start = Instant::now();
+        let mut source = source_with_ready_peak(start);
+        for value in [0.125, 0.25, 0.25] {
+            source.reconcile_peak_events(vec![], vec![peak_sample(value)], start);
+            // A graph update can project all streams independently of the peak timer.
+            assert_eq!(
+                source.peak_projections().nodes["1:42"].maximum,
+                NumericValue::Decimal(0.5)
+            );
+        }
+        let due = start + PEAK_PUBLICATION_INTERVAL;
+        source.reconcile_peak_deadlines(due);
+        assert_eq!(
+            source.peak_projections().nodes["1:42"].maximum,
+            NumericValue::Decimal(0.25)
+        );
+        let published = source.peak_publication_sequence;
+        source.reconcile_peak_events(vec![], vec![peak_sample(0.75)], due);
+        source.reconcile_peak_events(vec![], vec![peak_sample(0.25)], due);
+        assert!(source.retry_timeout(due).is_none());
+        source.reconcile_peak_deadlines(due + PEAK_PUBLICATION_INTERVAL);
+        assert_eq!(source.peak_publication_sequence, published);
+    }
+
+    #[test]
+    fn withdrawn_peak_layout_rejects_pending_and_stale_callbacks() {
+        let start = Instant::now();
+        let mut source = source_with_ready_peak(start);
+        source.reconcile_peak_events(vec![], vec![peak_sample(0.75)], start);
+        let format = |layout_generation, positions| model::PipeWirePeakEvent::Format {
+            raw_id: 42,
+            stream_generation: 2,
+            layout_generation,
+            positions,
+        };
+        source.reconcile_peak_events(
+            vec![format(2, vec![]), format(1, vec![3])],
+            vec![peak_sample(1.0)],
+            start,
+        );
+        assert!(source.retry_timeout(start).is_none());
+        let projection = &source.peak_projections().nodes["1:42"];
+        assert_eq!(projection.state, PipeWirePeakStreamState::Starting);
+        assert_eq!(projection.maximum, NumericValue::Unknown);
+        assert!(projection.channels.items.is_empty());
+        let mut fresh = peak_sample(0.25);
+        fresh.layout_generation = 3;
+        source.reconcile_peak_events(
+            vec![format(3, vec![3])],
+            vec![fresh],
+            start + PEAK_PUBLICATION_INTERVAL,
+        );
+        assert_eq!(
+            source.peak_projections().nodes["1:42"].maximum,
+            NumericValue::Decimal(0.25)
+        );
+    }
+
+    #[test]
+    fn failed_peak_cannot_be_revived_by_samples_from_the_same_dispatch() {
+        let start = Instant::now();
+        for denied in [true, false] {
+            let mut source = source_with_ready_peak(start);
+            source.reconcile_peak_events(vec![], vec![peak_sample(0.75)], start);
+            source.reconcile_peak_events(
+                vec![model::PipeWirePeakEvent::Failed {
+                    raw_id: 42,
+                    stream_generation: 2,
+                    denied,
+                }],
+                vec![peak_sample(1.0)],
+                start,
+            );
+            source.reconcile_peak_deadlines(start + PEAK_PUBLICATION_INTERVAL);
+            let projections = source.peak_projections();
+            let projection = &projections.nodes["1:42"];
+            assert_eq!(projection.maximum, NumericValue::Unknown);
+            assert!(projection.channels.items.is_empty());
+            assert_eq!(
+                projection.state,
+                if denied {
+                    PipeWirePeakStreamState::Unavailable
+                } else {
+                    PipeWirePeakStreamState::Failed
+                }
+            );
+            assert_eq!(
+                source.retry_timeout(start),
+                (!denied).then_some(RECONNECT_DELAYS[0])
+            );
+        }
+    }
+
+    #[test]
+    fn peak_denial_is_terminal_even_with_a_following_disconnect_or_format() {
+        let now = Instant::now();
+        let mut source = source_with_ready_peak(now);
+        let failure = |denied| model::PipeWirePeakEvent::Failed {
+            raw_id: 42,
+            stream_generation: 2,
+            denied,
+        };
+        source.reconcile_peak_events(vec![failure(true), failure(false)], vec![], now);
+        assert!(source.retry_timeout(now).is_none());
+        source.reconcile_peak_events(
+            vec![model::PipeWirePeakEvent::Format {
+                raw_id: 42,
+                stream_generation: 2,
+                layout_generation: 2,
+                positions: vec![3],
+            }],
+            vec![],
+            now,
+        );
+        assert_eq!(
+            source.peak_projections().nodes["1:42"].state,
+            PipeWirePeakStreamState::Unavailable
+        );
+    }
+
     #[test]
     fn peak_retry_backoff_is_bounded_and_readiness_resets_it() {
         let mut source = source_with_audio_node();
@@ -3292,7 +3520,7 @@ mod tests {
                 state: PeakCoordinatorState::Failed,
                 positions: Vec::new(),
                 peaks: Vec::new(),
-                dirty: false,
+                pending: None,
                 last_publication: started,
                 retry_deadline: Some(started),
                 backoff_index: 0,
@@ -3312,7 +3540,13 @@ mod tests {
         );
         assert_eq!(second.backoff_index, 2);
 
-        let stream_generation = second.stream_generation;
+        // A stopped generation cannot negotiate a format. Model a successful
+        // transport start on the next retry rather than reviving the failure.
+        let stream_generation = second.stream_generation + 1;
+        let next = source.peaks.get_mut(&node).unwrap();
+        let retry = next.retry_deadline.take().unwrap();
+        next.stream_generation = stream_generation;
+        next.state = PeakCoordinatorState::Starting;
         source.reconcile_peak_events(
             vec![model::PipeWirePeakEvent::Format {
                 raw_id: 42,
@@ -3321,7 +3555,7 @@ mod tests {
                 positions: vec![3],
             }],
             Vec::new(),
-            started + RECONNECT_DELAYS[0],
+            retry,
         );
         let ready = &source.peaks[&node];
         assert!(ready.retry_deadline.is_none());

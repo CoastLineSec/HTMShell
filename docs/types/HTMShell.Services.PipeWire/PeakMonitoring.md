@@ -23,7 +23,11 @@ filesystem, or network work. The raw samples are never retained or exposed.
 
 Publications are bounded to 60 per second per active node. A newer callback
 replaces an unpublished vector, duplicates are suppressed, and no backlog is
-built. Stream and layout generations reject stale callbacks. Transient failure
+built. Unrelated graph updates expose only published readings. Withdrawing
+the negotiated format clears both pending and published readings. A new
+target or stream gets fresh channel rows even if its layout looks identical.
+Stream and layout generations reject stale callbacks. Permission denial
+makes that stream unavailable without a retry timer. Transient failure
 retries after 250 milliseconds, 1 second, 5 seconds, and then at most every 30
 seconds while active demand remains.
 

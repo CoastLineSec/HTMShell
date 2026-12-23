@@ -110,7 +110,9 @@ Average-volume writes preserve the current channel balance.
 `item.channel_status` is `unsupported`, `unavailable`, or `ready`.
 `item.channel_count` is zero until an authoritative channel vector is ready.
 
-One contextual repeat may appear inside `pipewire.nodes`:
+Each `pipewire.nodes` template can include up to eight `item.channels`
+repeats. They sit one level below the node; do not nest another repeat
+inside a channel row. Here is one channel list:
 
 ```html
 <template data-htm-element="repeat"
@@ -472,9 +474,14 @@ several dirty nodes can reconcile in one event-loop batch. Closed and
 unrelated surfaces receive no peak frame. Stream failure retries while active
 demand remains at 250 milliseconds, 1 second, 5 seconds, then at most every 30
 seconds. Disabling, closing, target removal, or reconnect cancels stale work.
+After a stream restart or target change, the new stream supplies its own
+channel layout, even if its labels match the previous layout. A withdrawn
+format clears the previous readings until a new layout and samples arrive.
 
 Monitoring a source or microphone can be considered audio capture by session
 policy and may activate a platform capture indicator. The server may deny it.
+Permission denial makes that stream unavailable without scheduling retries.
+Samples from a failed stream cannot restore it to ready.
 Denial and stream errors are contained to monitor state; all non-peak PipeWire
 features remain usable. No permission bypass, recording, persistence, or
 transmission occurs.

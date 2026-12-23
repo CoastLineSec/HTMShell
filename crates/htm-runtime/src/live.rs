@@ -322,6 +322,17 @@ pub enum PipeWirePeakOperation {
     Toggle,
 }
 
+impl PipeWirePeakOperation {
+    fn from_action(action: ShellAction) -> Option<Self> {
+        match action {
+            ShellAction::PipeWirePeaksEnable => Some(Self::Enable),
+            ShellAction::PipeWirePeaksDisable => Some(Self::Disable),
+            ShellAction::PipeWirePeaksToggle => Some(Self::Toggle),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PipeWirePeakActionRequest {
     pub control: PipeWireControlIdentity,
@@ -2290,7 +2301,21 @@ impl LiveDocument {
             ));
         }
         let enabled_count = self.enabled_peak_monitor_count();
-        let mut monitor = self.take_peak_monitor(&request.monitor)?;
+        let changed = self.with_peak_monitor(&request.monitor, |document, monitor| {
+            document.apply_peak_control(monitor, request, enabled_count)
+        })?;
+        if changed {
+            self.resolve();
+        }
+        Ok(changed)
+    }
+
+    fn apply_peak_control(
+        &mut self,
+        monitor: &mut LivePeakMonitor,
+        request: &PipeWirePeakActionRequest,
+        enabled_count: usize,
+    ) -> Result<bool, RuntimeError> {
         let desired = match request.operation {
             PipeWirePeakOperation::Enable => true,
             PipeWirePeakOperation::Disable => false,
@@ -2303,8 +2328,11 @@ impl LiveDocument {
             .position(|element| {
                 matches!(
                     &request.control.locator,
-                    PipeWireControlLocator::Peak { local_id, .. }
-                        if element.declaration.local_id == *local_id
+                    PipeWireControlLocator::Peak { local_id, monitor: owner }
+                        if owner == &monitor.identity.locator
+                            && element.declaration.local_id == *local_id
+                            && element.declaration.action.and_then(PipeWirePeakOperation::from_action)
+                                == Some(request.operation)
                 )
             })
             .ok_or_else(|| {
@@ -2316,16 +2344,11 @@ impl LiveDocument {
             && enabled_count >= crate::MAX_PIPEWIRE_ENABLED_PEAK_MONITORS_PER_DOCUMENT
         {
             monitor.elements[control_index].control_state = PipeWireControlState::Failed;
-            let changed = self.apply_attribute_to_node(
+            return self.apply_attribute_to_node(
                 control_node,
                 STATE_ATTRIBUTE,
                 Some(PipeWireControlState::Failed.as_str()),
-            )?;
-            self.put_peak_monitor(monitor)?;
-            if changed {
-                self.resolve();
-            }
-            return Ok(changed);
+            );
         }
         monitor.enabled = desired;
         let state = if desired {
@@ -2341,13 +2364,8 @@ impl LiveDocument {
         } else {
             PipeWirePeakMonitorStatus::Disabled
         };
-        let monitor_changed = self.update_peak_monitor(&mut monitor, root_state, None, desired)?;
-        self.put_peak_monitor(monitor)?;
-        let changed = enabled_changed || state_changed || monitor_changed > 0;
-        if changed {
-            self.resolve();
-        }
-        Ok(changed)
+        let monitor_changed = self.update_peak_monitor(monitor, root_state, None, desired)?;
+        Ok(enabled_changed || state_changed || monitor_changed > 0)
     }
 
     pub fn built_in_summary(&self) -> BuiltInElementSummary {
@@ -2548,67 +2566,102 @@ impl LiveDocument {
         let enabled_count = self.enabled_peak_monitor_count();
         let mut changed = 0usize;
         for identity in identities {
-            let mut monitor = self.take_peak_monitor(&identity)?;
-            let item_key = match (&identity.locator, monitor.declaration.target) {
-                (_, PeakMonitorTarget::DefaultSink) => projections.default_sink_item_key.as_deref(),
-                (_, PeakMonitorTarget::DefaultSource) => {
-                    projections.default_source_item_key.as_deref()
-                }
-                (
-                    PipeWirePeakMonitorLocator::Repeated { item_key, .. },
-                    PeakMonitorTarget::CurrentItem,
-                ) => Some(item_key.as_str()),
-                _ => None,
-            };
-            let projection = item_key.and_then(|key| projections.nodes.get(key));
-            let monitorable = item_key
-                .is_some_and(|key| projections.monitorable_nodes.contains(key))
-                && (monitor.enabled
-                    || enabled_count < crate::MAX_PIPEWIRE_ENABLED_PEAK_MONITORS_PER_DOCUMENT);
-            if monitor.target_item_key.as_deref() != item_key {
-                monitor.target_item_key = item_key.map(str::to_owned);
-                monitor.stream_generation = 0;
-                for element in &mut monitor.elements {
-                    if element.declaration.action.is_some() {
-                        element.control_state = if monitorable {
-                            PipeWireControlState::Idle
-                        } else {
-                            PipeWireControlState::Unavailable
-                        };
-                    }
-                }
-            }
-            if let Some(projection) = projection {
-                monitor.stream_generation = projection.stream_generation;
-            }
-            let status = if !monitor.enabled {
-                PipeWirePeakMonitorStatus::Disabled
-            } else if !mapped {
-                PipeWirePeakMonitorStatus::Suspended
-            } else if !monitorable {
-                PipeWirePeakMonitorStatus::Unavailable
-            } else {
-                match projection.map(|projection| projection.state) {
-                    Some(PipeWirePeakStreamState::Starting) => PipeWirePeakMonitorStatus::Starting,
-                    Some(PipeWirePeakStreamState::Ready) => PipeWirePeakMonitorStatus::Ready,
-                    Some(PipeWirePeakStreamState::Failed) => PipeWirePeakMonitorStatus::Failed,
-                    Some(PipeWirePeakStreamState::Unavailable) | None => {
-                        PipeWirePeakMonitorStatus::Unavailable
-                    }
-                }
-            };
-            changed = changed.saturating_add(self.update_peak_monitor(
-                &mut monitor,
-                status,
-                projection,
-                monitorable,
+            changed = changed.saturating_add(self.with_peak_monitor(
+                &identity,
+                |document, monitor| {
+                    document.apply_peak_projection(monitor, projections, mapped, enabled_count)
+                },
             )?);
-            self.put_peak_monitor(monitor)?;
         }
         if changed > 0 {
             self.resolve();
         }
         Ok(changed)
+    }
+
+    fn apply_peak_projection(
+        &mut self,
+        monitor: &mut LivePeakMonitor,
+        projections: &PipeWirePeakProjectionSet,
+        mapped: bool,
+        enabled_count: usize,
+    ) -> Result<usize, RuntimeError> {
+        let item_key = match (&monitor.identity.locator, monitor.declaration.target) {
+            (_, PeakMonitorTarget::DefaultSink) => projections.default_sink_item_key.as_deref(),
+            (_, PeakMonitorTarget::DefaultSource) => projections.default_source_item_key.as_deref(),
+            (
+                PipeWirePeakMonitorLocator::Repeated { item_key, .. },
+                PeakMonitorTarget::CurrentItem,
+            ) => Some(item_key.as_str()),
+            _ => None,
+        };
+        let projection = item_key.and_then(|key| projections.nodes.get(key));
+        let monitorable = item_key.is_some_and(|key| projections.monitorable_nodes.contains(key))
+            && (monitor.enabled
+                || enabled_count < crate::MAX_PIPEWIRE_ENABLED_PEAK_MONITORS_PER_DOCUMENT);
+        let target_changed = monitor.target_item_key.as_deref() != item_key;
+        let mut retired = 0usize;
+        if let Some(projection) = projection
+            && (Some(projection.node_item_key.as_str()) != item_key
+                || projection.layout_generation != projection.channels.source_generation
+                || (!target_changed && projection.stream_generation < monitor.stream_generation))
+        {
+            return Err(RuntimeError::InvalidMutationTarget(
+                "stale or mismatched peak stream projection".into(),
+            ));
+        }
+        // Layout generations and channel keys are scoped to one target
+        // stream. Reopening or retargeting can legitimately start at zero,
+        // or present the same layout keys from a different stream.
+        if target_changed
+            || projection.is_some_and(|p| p.stream_generation != monitor.stream_generation)
+        {
+            for repeat in monitor.channel_repeats.values_mut() {
+                for key in repeat.order.clone() {
+                    self.remove_contextual_item(repeat, &key)?;
+                    retired = retired.saturating_add(1);
+                }
+                repeat.source_generation = 0;
+            }
+        }
+        if target_changed {
+            monitor.target_item_key = item_key.map(str::to_owned);
+            monitor.stream_generation = 0;
+            for element in &mut monitor.elements {
+                if element.declaration.action.is_some() {
+                    element.control_state = if monitorable {
+                        PipeWireControlState::Idle
+                    } else {
+                        PipeWireControlState::Unavailable
+                    };
+                }
+            }
+        }
+        if let Some(projection) = projection {
+            monitor.stream_generation = projection.stream_generation;
+        }
+        let status = if !monitor.enabled {
+            PipeWirePeakMonitorStatus::Disabled
+        } else if !mapped {
+            PipeWirePeakMonitorStatus::Suspended
+        } else if !monitorable {
+            PipeWirePeakMonitorStatus::Unavailable
+        } else {
+            match projection.map(|projection| projection.state) {
+                Some(PipeWirePeakStreamState::Starting) => PipeWirePeakMonitorStatus::Starting,
+                Some(PipeWirePeakStreamState::Ready) => PipeWirePeakMonitorStatus::Ready,
+                Some(PipeWirePeakStreamState::Failed) => PipeWirePeakMonitorStatus::Failed,
+                Some(PipeWirePeakStreamState::Unavailable) | None => {
+                    PipeWirePeakMonitorStatus::Unavailable
+                }
+            }
+        };
+        Ok(retired.saturating_add(self.update_peak_monitor(
+            monitor,
+            status,
+            projection,
+            monitorable,
+        )?))
     }
 
     pub fn pipewire_demand(&self) -> PipeWireDocumentDemand {
@@ -2882,14 +2935,14 @@ impl LiveDocument {
     fn initialize_peak_monitor_states(&mut self) -> Result<(), RuntimeError> {
         let identities = self.peak_monitor_identities();
         for identity in identities {
-            let mut monitor = self.take_peak_monitor(&identity)?;
-            let status = if monitor.enabled {
-                PipeWirePeakMonitorStatus::Suspended
-            } else {
-                PipeWirePeakMonitorStatus::Disabled
-            };
-            self.update_peak_monitor(&mut monitor, status, None, false)?;
-            self.put_peak_monitor(monitor)?;
+            self.with_peak_monitor(&identity, |document, monitor| {
+                let status = if monitor.enabled {
+                    PipeWirePeakMonitorStatus::Suspended
+                } else {
+                    PipeWirePeakMonitorStatus::Disabled
+                };
+                document.update_peak_monitor(monitor, status, None, false)
+            })?;
         }
         Ok(())
     }
@@ -2923,16 +2976,19 @@ impl LiveDocument {
             )
     }
 
-    fn take_peak_monitor(
+    // A monitor lives inside the document we need to mutate. Always restore
+    // its registration, including on an invalid control or projection.
+    fn with_peak_monitor<T>(
         &mut self,
         identity: &PipeWirePeakMonitorIdentity,
-    ) -> Result<LivePeakMonitor, RuntimeError> {
+        update: impl FnOnce(&mut Self, &mut LivePeakMonitor) -> Result<T, RuntimeError>,
+    ) -> Result<T, RuntimeError> {
         if identity.document_generation != self.document_identity {
             return Err(RuntimeError::InvalidMutationTarget(
                 "peak monitor belongs to a stale document generation".into(),
             ));
         }
-        match &identity.locator {
+        let mut monitor = match &identity.locator {
             PipeWirePeakMonitorLocator::Element(id) => {
                 self.peak_monitors.remove(id).ok_or_else(|| {
                     RuntimeError::InvalidMutationTarget(format!("peak monitor `#{id}` disappeared"))
@@ -2952,10 +3008,8 @@ impl LiveDocument {
                         "repeated peak monitor `{local_id}` disappeared"
                     ))
                 }),
-        }
-    }
-
-    fn put_peak_monitor(&mut self, monitor: LivePeakMonitor) -> Result<(), RuntimeError> {
+        }?;
+        let result = update(self, &mut monitor);
         match &monitor.identity.locator {
             PipeWirePeakMonitorLocator::Element(id) => {
                 self.peak_monitors.insert(id.clone(), monitor);
@@ -2977,7 +3031,7 @@ impl LiveDocument {
                 item.peak_monitors.insert(local_id.clone(), monitor);
             }
         }
-        Ok(())
+        result
     }
 
     fn update_peak_monitor(
@@ -2992,10 +3046,10 @@ impl LiveDocument {
             changed = changed.saturating_add(1);
         }
         monitor.last_status = status;
-        let active = monitor.enabled
+        let active = projection.is_some()
             && matches!(
-                projection.map(|projection| projection.state),
-                Some(PipeWirePeakStreamState::Starting | PipeWirePeakStreamState::Ready)
+                status,
+                PipeWirePeakMonitorStatus::Starting | PipeWirePeakMonitorStatus::Ready
             );
         let ready = status == PipeWirePeakMonitorStatus::Ready;
         let maximum = if ready {
@@ -5418,11 +5472,8 @@ impl LiveDocument {
                     if !self.control_is_hit(element.node.slot, &hit_path) {
                         continue;
                     }
-                    let operation = match action {
-                        ShellAction::PipeWirePeaksEnable => PipeWirePeakOperation::Enable,
-                        ShellAction::PipeWirePeaksDisable => PipeWirePeakOperation::Disable,
-                        ShellAction::PipeWirePeaksToggle => PipeWirePeakOperation::Toggle,
-                        _ => continue,
+                    let Some(operation) = PipeWirePeakOperation::from_action(action) else {
+                        continue;
                     };
                     let control = PipeWireControlIdentity {
                         document_generation: self.document_identity,
@@ -8638,29 +8689,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn explicit_peak_monitors_share_demand_and_reconcile_latest_channels() {
-        let mut overlay = LiveDocument::load_surface_document(
-            audio_fixture(),
-            "overlay.html",
-            LiveDocumentKind::TransientOverlay,
-            1100,
-            1200,
-        )
-        .unwrap();
-        let demand = overlay.pipewire_demand();
-        assert!(demand.peak_monitor_declarations);
-        assert!(demand.peak_maximum_projection);
-        assert!(demand.peak_channel_projection);
-        assert_eq!(overlay.pipewire_peak_demands(false).len(), 0);
-        let mapped = overlay.pipewire_peak_demands(true);
-        assert_eq!(mapped.len(), 2);
-        assert!(
-            mapped
-                .iter()
-                .all(|demand| demand.target == PipeWirePeakTarget::DefaultSink)
-        );
-
+    fn ready_output_peak_projection() -> PipeWirePeakProjectionSet {
         let channel = RepeatItemSnapshot {
             key: "4:0:3".into(),
             text: BTreeMap::from([
@@ -8696,12 +8725,171 @@ mod tests {
                 items: vec![channel],
             },
         };
-        let mut projections = PipeWirePeakProjectionSet {
+        PipeWirePeakProjectionSet {
             default_sink_item_key: Some("1:42".into()),
             default_source_item_key: Some("1:43".into()),
             monitorable_nodes: BTreeSet::from(["1:42".into(), "1:43".into()]),
             nodes: BTreeMap::from([("1:42".into(), ready)]),
+        }
+    }
+
+    fn peak_overlay() -> LiveDocument {
+        LiveDocument::load_surface_document(
+            audio_fixture(),
+            "overlay.html",
+            LiveDocumentKind::TransientOverlay,
+            1100,
+            1200,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn peak_reopen_accepts_the_new_streams_initial_layout() {
+        let mut overlay = peak_overlay();
+        let mut projections = ready_output_peak_projection();
+        overlay
+            .apply_pipewire_peak_projections(&projections, true)
+            .unwrap();
+        overlay
+            .apply_pipewire_peak_projections(&projections, false)
+            .unwrap();
+        assert!(overlay.pipewire_peak_demands(false).is_empty());
+        assert_eq!(
+            overlay
+                .document
+                .get_node(
+                    required_selector(&overlay.document, "#default-output-peak-active").unwrap()
+                )
+                .and_then(|node| node.element_data())
+                .and_then(|element| element.attr(LocalName::from(STATE_ATTRIBUTE))),
+            Some("false")
+        );
+
+        // A newly negotiated stream starts at layout zero, independently of
+        // the layout reached by the stream released at unmap.
+        let starting = projections.nodes.get_mut("1:42").unwrap();
+        starting.stream_generation += 1;
+        starting.state = PipeWirePeakStreamState::Starting;
+        starting.layout_generation = 0;
+        starting.channels.source_generation = 0;
+        starting.channels.items.clear();
+        starting.maximum = NumericValue::Unknown;
+        overlay
+            .apply_pipewire_peak_projections(&projections, true)
+            .unwrap();
+        assert_eq!(overlay.pipewire_peak_demands(true).len(), 2);
+        assert_eq!(
+            overlay.peak_monitors["default-output-peaks"].last_status,
+            PipeWirePeakMonitorStatus::Starting
+        );
+
+        let mut ready = ready_output_peak_projection();
+        let sink = ready.nodes.get_mut("1:42").unwrap();
+        sink.stream_generation += 1;
+        sink.layout_generation = 1;
+        sink.channels.source_generation = 1;
+        sink.channels.items[0].key = "1:0:3".into();
+        overlay
+            .apply_pipewire_peak_projections(&ready, true)
+            .unwrap();
+        assert_eq!(
+            overlay.peak_monitors["default-output-peaks"].channel_repeats["peak-channels-0"].order,
+            ["1:0:3"]
+        );
+    }
+
+    #[test]
+    fn peak_channel_rows_belong_to_one_target_and_stream_even_with_identical_layout() {
+        let mut overlay = peak_overlay();
+        let mut projections = ready_output_peak_projection();
+        let channel_root = |overlay: &LiveDocument| {
+            overlay.peak_monitors["default-output-peaks"].channel_repeats["peak-channels-0"].items["4:0:3"].root
         };
+        overlay
+            .apply_pipewire_peak_projections(&projections, true)
+            .unwrap();
+        let first = channel_root(&overlay);
+        let old_stream = projections.clone();
+        projections.nodes.get_mut("1:42").unwrap().stream_generation += 1;
+        overlay
+            .apply_pipewire_peak_projections(&projections, true)
+            .unwrap();
+        let second = channel_root(&overlay);
+        assert_ne!(first, second);
+        assert!(
+            overlay
+                .apply_pipewire_peak_projections(&old_stream, true)
+                .is_err()
+        );
+        assert_eq!(channel_root(&overlay), second);
+        assert_eq!(overlay.pipewire_peak_demands(true).len(), 2);
+
+        // The new default can already have an older shared stream.
+        let mut sink = projections.nodes.remove("1:42").unwrap();
+        sink.node_item_key = "1:44".into();
+        sink.stream_generation = 1;
+        projections.default_sink_item_key = Some(sink.node_item_key.clone());
+        projections
+            .monitorable_nodes
+            .insert(sink.node_item_key.clone());
+        projections.nodes.insert(sink.node_item_key.clone(), sink);
+        overlay
+            .apply_pipewire_peak_projections(&projections, true)
+            .unwrap();
+        assert_ne!(channel_root(&overlay), second);
+    }
+
+    #[test]
+    fn peak_invalid_request_preserves_monitor_and_demand() {
+        let mut overlay = peak_overlay();
+        let monitor = overlay.peak_monitors["default-output-peaks"]
+            .identity
+            .clone();
+        let request = PipeWirePeakActionRequest {
+            control: PipeWireControlIdentity {
+                document_generation: overlay.document_identity,
+                locator: PipeWireControlLocator::Peak {
+                    monitor: monitor.locator.clone(),
+                    local_id: "missing".into(),
+                },
+            },
+            monitor,
+            operation: PipeWirePeakOperation::Disable,
+        };
+        let demand = overlay.pipewire_peak_demands(true);
+        assert!(overlay.apply_pipewire_peak_action(&request).is_err());
+        for (owner, control) in [
+            ("shared-output-peaks", "default-output-peak-disable"),
+            ("default-output-peaks", "default-output-peak-enable"),
+            ("default-output-peaks", "default-output-peak-active"),
+        ] {
+            let mut mismatched = request.clone();
+            mismatched.control.locator = PipeWireControlLocator::Peak {
+                monitor: PipeWirePeakMonitorLocator::Element(owner.into()),
+                local_id: control.into(),
+            };
+            assert!(overlay.apply_pipewire_peak_action(&mismatched).is_err());
+        }
+        assert_eq!(overlay.pipewire_peak_demands(true), demand);
+    }
+
+    #[test]
+    fn explicit_peak_monitors_share_demand_and_reconcile_latest_channels() {
+        let mut overlay = peak_overlay();
+        let demand = overlay.pipewire_demand();
+        assert!(demand.peak_monitor_declarations);
+        assert!(demand.peak_maximum_projection);
+        assert!(demand.peak_channel_projection);
+        assert_eq!(overlay.pipewire_peak_demands(false).len(), 0);
+        let mapped = overlay.pipewire_peak_demands(true);
+        assert_eq!(mapped.len(), 2);
+        assert!(
+            mapped
+                .iter()
+                .all(|demand| demand.target == PipeWirePeakTarget::DefaultSink)
+        );
+        let mut projections = ready_output_peak_projection();
         let resolves = overlay.measurements().resolve_count;
         assert!(
             overlay
