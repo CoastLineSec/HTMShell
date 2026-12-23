@@ -43,7 +43,8 @@ The locked workspace also contains pinned Git dependencies. Cargo must fetch the
 
 Keep the tracked `third-party` dependency patches when building. In particular,
 [`blitz-dom`](../../third-party/blitz-dom/PATCHES.md) preserves CSS inheritance
-across component boundaries, `blitz-paint` preserves complete offscreen filter
+across component boundaries and aligns inline pointer hits with painted controls.
+`blitz-paint` preserves complete offscreen filter
 inputs, and `vello_encoding`
 contains the pinned renderer's raster-atlas correction. These are local
 dependency sources, not separate applications. Patch provenance and scope are

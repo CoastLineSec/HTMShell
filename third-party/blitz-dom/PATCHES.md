@@ -5,8 +5,9 @@
 - Crate: `packages/blitz-dom`, version `0.3.0-beta.1`
 - License: MIT OR Apache-2.0. Both upstream license files are retained here.
 
-The source and assets are copied from this revision. The only source change
-is `selectors::Element::is_root` in [src/stylo.rs](src/stylo.rs).
+The source and assets are copied from this revision. Local changes affect
+`selectors::Element::is_root` in [src/stylo.rs](src/stylo.rs) and inline hit
+testing in [src/node/node.rs](src/node/node.rs).
 
 ## Document root and selector ownership
 
@@ -24,6 +25,21 @@ parents and Stylo's assertions are unchanged.
 Run `cargo test --locked --offline -p htm-runtime --test component_styles`
 in both debug and release profiles when updating or retiring this patch.
 Keep the inheritance, projection and live resize regressions in HTMShell.
+
+## Inline pointer coordinates
+
+[Inline layout](src/layout/inline.rs) includes the container's border and
+padding in the position of each inline box. `Node::hit_inner` now visits
+child boxes before subtracting those insets for inline text. This keeps
+hover and pressed styles aligned with the painter's child transforms.
+
+`Node::hit_inline_text` queries only the current layout's glyphs. HTMShell
+uses it after testing the children so a text lookup cannot revisit a clipped
+button. Check the selected line's vertical bounds because Parley's exact
+cluster lookup can select the nearest line above or below the text.
+
+When updating this patch, run the `inline_pointer` runtime tests and the
+host's `first_shell_overlay_buttons_hit_their_painted_positions` test.
 
 ## Standalone manifest
 

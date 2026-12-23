@@ -49,6 +49,8 @@ pub(crate) fn control_accepts_pointer(node: &Node) -> bool {
     })
 }
 
+// Child box locations already include inline ancestors' padding and borders.
+// Use the same origin for hit traversal and captured drags as for painting.
 fn local_point(node: &Node, parent_x: f32, parent_y: f32, scale: f64) -> Option<(f32, f32)> {
     let mut x = parent_x - node.final_layout.location.x + node.scroll_offset.x as f32;
     let mut y = parent_y - node.final_layout.location.y + node.scroll_offset.y as f32;
@@ -85,10 +87,6 @@ pub(crate) fn captured_control_x(
         if node.id == slot {
             return Some(x - node.scroll_offset.x as f32);
         }
-        if node.flags.is_inline_root() {
-            x -= node.final_layout.padding.left + node.final_layout.border.left;
-            y -= node.final_layout.padding.top + node.final_layout.border.top;
-        }
     }
     None
 }
@@ -115,7 +113,7 @@ fn hit_node(
     {
         return None;
     }
-    let (mut x, mut y) = local_point(node, parent_x, parent_y, scale)?;
+    let (x, y) = local_point(node, parent_x, parent_y, scale)?;
     let box_x = x - node.scroll_offset.x as f32;
     let box_y = y - node.scroll_offset.y as f32;
     let box_point = Point::new(f64::from(box_x), f64::from(box_y));
@@ -132,10 +130,6 @@ fn hit_node(
     let children_visible = !clips || geometry::inside_rounded_box(node, box_point, true);
 
     if children_visible {
-        if node.flags.is_inline_root() {
-            x -= node.final_layout.padding.left + node.final_layout.border.left;
-            y -= node.final_layout.padding.top + node.final_layout.border.top;
-        }
         if let Some(stacking) = &node.stacking_context {
             for child in stacking.pos_z_hoisted_children().rev() {
                 if let Some(hit) = document.get_node(child.node_id).and_then(|node| {
@@ -176,12 +170,15 @@ fn hit_node(
                 }
             }
         }
-        // Inline glyph topology is owned by Blitz, not approximated as boxes.
+        // Only glyphs use content-box coordinates. A recursive node.hit()
+        // here could select text in a child we already rejected by its clip.
         if node.flags.is_inline_root()
-            && let Some(hit) = node.hit(parent_x, parent_y, scale)
-            && hit.is_text
+            && let Some(id) = node.hit_inline_text(
+                x - (node.final_layout.padding.left + node.final_layout.border.left),
+                y - (node.final_layout.padding.top + node.final_layout.border.top),
+            )
         {
-            return Some(hit.node_id);
+            return Some(id);
         }
     }
     (inside

@@ -1086,15 +1086,6 @@ impl Node {
             *scrollbar = Some(sb);
         }
 
-        if self.flags.is_inline_root() {
-            let content_box_offset = taffy::Point {
-                x: self.final_layout.padding.left + self.final_layout.border.left,
-                y: self.final_layout.padding.top + self.final_layout.border.top,
-            };
-            x -= content_box_offset.x;
-            y -= content_box_offset.y;
-        }
-
         // Positive z_index hoisted children
         if matches_hoisted_content {
             if let Some(hoisted) = &self.stacking_context {
@@ -1134,31 +1125,19 @@ impl Node {
             }
         }
 
-        // Inline children
+        // Inline layout already includes the parent's border and padding in
+        // child box locations. Only switch to content coordinates after
+        // testing those boxes, for glyphs and the inline root itself.
         if self.flags.is_inline_root() {
-            let element_data = &self.element_data().unwrap();
-            if let Some(ild) = element_data.inline_layout_data.as_ref() {
-                let layout = &ild.layout;
-                let scale = layout.scale();
-
-                if let Some((cluster, _side)) =
-                    Cluster::from_point_exact(layout, x * scale, y * scale)
-                {
-                    let style_index = cluster.glyphs().next()?.style_index();
-                    let node_id = layout.styles()[style_index].brush.id;
-                    let text_pointer_events_none = self
-                        .with(node_id)
-                        .primary_styles()
-                        .is_some_and(|style| style.clone_pointer_events() == PointerEvents::None);
-                    if !text_pointer_events_none {
-                        return Some(HitResult {
-                            node_id,
-                            x,
-                            y,
-                            is_text: true,
-                        });
-                    }
-                }
+            x -= self.final_layout.padding.left + self.final_layout.border.left;
+            y -= self.final_layout.padding.top + self.final_layout.border.top;
+            if let Some(node_id) = self.hit_inline_text(x, y) {
+                return Some(HitResult {
+                    node_id,
+                    x,
+                    y,
+                    is_text: true,
+                });
             }
         }
 
@@ -1173,6 +1152,31 @@ impl Node {
         }
 
         None
+    }
+
+    /// Hit only this inline layout's glyphs, in content-box coordinates.
+    /// Callers that already traversed child boxes need not hit them again.
+    pub fn hit_inline_text(&self, x: f32, y: f32) -> Option<usize> {
+        use style::computed_values::pointer_events::T as PointerEvents;
+
+        let layout = &self.element_data()?.inline_layout_data.as_ref()?.layout;
+        let scale = layout.scale();
+        let line_y = y * scale;
+        let (cluster, _) = Cluster::from_point_exact(layout, x * scale, line_y)?;
+        // Parley clamps the line lookup even for an exact cluster hit.
+        // Blank space above or below that line must not select its text.
+        let line = cluster.line();
+        let metrics = line.metrics();
+        if !(metrics.block_min_coord..metrics.block_max_coord).contains(&line_y) {
+            return None;
+        }
+        let style_index = cluster.glyphs().next()?.style_index();
+        let node_id = layout.styles()[style_index].brush.id;
+        let pointer_events_none = self
+            .with(node_id)
+            .primary_styles()
+            .is_some_and(|style| style.clone_pointer_events() == PointerEvents::None);
+        (!pointer_events_none).then_some(node_id)
     }
 
     /// Find the inline root ancestor of this node (or self if this is an inline root).

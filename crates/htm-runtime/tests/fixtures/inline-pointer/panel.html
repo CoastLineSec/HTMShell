@@ -1,0 +1,22 @@
+<!doctype html>
+<style>
+  html, body, button, input { margin: 0; border: 0; padding: 0; }
+  section { border: 3px solid black; padding: 16px 24px; background: black; }
+  button, input { display: inline-block; width: 100px; height: 20px; vertical-align: top; }
+  button { background: red; }
+  button:hover { background: lime; }
+  button:active { background: blue; }
+  #clipped { clip-path: inset(50%); }
+</style>
+<body id="panel-root">
+  <section>
+    <button id="overlay-toggle" data-htm-element="action-button" data-htm-action="overlay.toggle">Open</button>
+    <button id="clipped" data-htm-element="action-button" data-htm-action="overlay.toggle">Hidden</button>
+  </section>
+  <section>
+    <input id="volume" type="range" min="0" max="1" step="0.01"
+           data-htm-element="range-control" data-htm-bind="pipewire.default_sink.volume"
+           data-htm-action="pipewire.audio.set_volume" data-htm-target="pipewire.default_sink"
+           data-htm-enabled-bind="pipewire.default_sink.can_set_volume">
+  </section>
+</body>

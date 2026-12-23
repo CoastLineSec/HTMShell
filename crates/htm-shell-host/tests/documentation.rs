@@ -181,10 +181,9 @@ impl Drop for Scratch {
     }
 }
 
-#[test]
-fn first_shell_and_component_walkthroughs_render_as_written() {
+fn first_shell_fixture(name: &str) -> Scratch {
     let root = workspace_root();
-    let scratch = Scratch::new("first-shell");
+    let scratch = Scratch::new(name);
     let path = &scratch.0;
     let page = fs::read_to_string(root.join("docs/guide/first-shell.md")).unwrap();
     let manifest = path.join("shell.json");
@@ -204,6 +203,77 @@ fn first_shell_and_component_walkthroughs_render_as_written() {
         path.join("assets/htmshell-icon.png"),
     )
     .unwrap();
+    scratch
+}
+
+#[test]
+fn first_shell_overlay_buttons_hit_their_painted_positions() {
+    use htm_runtime::LiveAction;
+
+    let scratch = first_shell_fixture("first-shell-buttons");
+    let manifest = ValidatedManifest::load_live(scratch.0.join("shell.json")).unwrap();
+    let mut overlay = LiveDocument::load_surface_snapshot(
+        manifest.snapshot().clone(),
+        manifest.surface("overlay").unwrap(),
+        LiveDocumentKind::TransientOverlay,
+        1440,
+        960,
+    )
+    .unwrap();
+    overlay
+        .apply_bound_text(&[
+            (StateBindingKey::OverlayStatus, "Overlay: open".into()),
+            (
+                StateBindingKey::OverlayActivationCount,
+                "Activations: 0".into(),
+            ),
+        ])
+        .unwrap();
+    let frame = overlay.render().unwrap();
+    let alpha = |x: f32, y: f32| {
+        let pixel = y as usize * frame.buffer_width as usize + x as usize;
+        frame.premultiplied_rgba[4 * pixel + 3]
+    };
+    for (id, action) in [
+        ("overlay-action", LiveAction::ActivateOverlay),
+        ("overlay-close", LiveAction::CloseOverlay),
+    ] {
+        let bounds = overlay.element_bounds(id).unwrap();
+        let x = bounds.x + bounds.width / 2.0;
+        let y = bounds.y + bounds.height / 2.0;
+        assert!(
+            frame.input_regions.iter().any(|region| {
+                (region.x..region.x + region.width).contains(&x)
+                    && (region.y..region.y + region.height).contains(&y)
+            }),
+            "{id} center outside the overlay input region"
+        );
+        // The buttons are opaque. Counting the card's padding twice moved
+        // both targets onto the translucent card background instead.
+        assert_eq!(alpha(x, y), 255, "{id} center");
+        assert!(
+            (1..255).contains(&alpha(x + 24.0, y + 24.0)),
+            "{id} padding"
+        );
+        for (offset, expected) in [(0.0, Some(action)), (24.0, None)] {
+            overlay
+                .pointer_move(f64::from(x + offset), f64::from(y + offset))
+                .unwrap();
+            overlay.pointer_primary(true).unwrap();
+            overlay.pointer_primary(false).unwrap();
+            assert_eq!(overlay.take_action(), expected, "{id} offset {offset}");
+        }
+    }
+}
+
+#[test]
+fn first_shell_and_component_walkthroughs_render_as_written() {
+    let root = workspace_root();
+    let scratch = first_shell_fixture("first-shell");
+    let path = &scratch.0;
+    let manifest = path.join("shell.json");
+    let json = fs::read_to_string(&manifest).unwrap();
+    let panel = fs::read_to_string(path.join("panel.html")).unwrap();
     render_manifest(&manifest);
 
     let guide = fs::read_to_string(root.join("docs/guide/components.md")).unwrap();
@@ -229,7 +299,7 @@ fn first_shell_and_component_walkthroughs_render_as_written() {
     .unwrap();
     let definitions: serde_json::Value =
         serde_json::from_str(snippet(&reference, "Component definition", "json")).unwrap();
-    let first: serde_json::Value = serde_json::from_str(json).unwrap();
+    let first: serde_json::Value = serde_json::from_str(&json).unwrap();
     let percentage = "Reusable percentage widget";
     let usage = "Use the percentage widget";
     let widget: serde_json::Value =

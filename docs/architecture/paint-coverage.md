@@ -23,6 +23,11 @@ Hit testing skips a hidden paint subtree, including controls that try to
 override visibility inside it. A child lifted into another stacking context
 is visited through its actual paint parent.
 
+Inline control positions already include the containing box's border and
+padding. Hover, press, release and range drags use those positions without
+adding the inset again. Only inline text uses the content origin. Its hit
+test stays within the current layout and does not revisit clipped children.
+
 Basic-shape clipping follows the locked painter, not a broader browser profile.
 If the opposing edges of an `inset()` meet or overlap on either axis, the
 clip is empty. Unlike `clip-path: none`, this hides the element's contents and
