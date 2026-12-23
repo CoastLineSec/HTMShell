@@ -1,5 +1,21 @@
 use super::*;
 
+#[test]
+fn structural_documents_skip_paint_styles_and_system_font_discovery() {
+    let first = structural_document_config("htm-local://package/root/index.html");
+    assert!(first.ua_stylesheets.as_ref().is_some_and(Vec::is_empty));
+    let mut fonts = first
+        .font_ctx
+        .expect("avoid Blitz's default system discovery");
+    assert_eq!(fonts.collection.family_names().count(), 1);
+    let other = structural_document_config("htm-local://diagnostic/root.html");
+    assert_eq!(
+        other.base_url.as_deref(),
+        Some("htm-local://diagnostic/root.html")
+    );
+    assert_eq!(other.font_ctx.unwrap().collection.family_names().count(), 1);
+}
+
 fn attributes(values: &[(&str, &str)]) -> Vec<Attribute> {
     values
         .iter()

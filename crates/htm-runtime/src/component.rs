@@ -7520,9 +7520,15 @@ fn find_html_element(document: &HtmlDocument, local: &str) -> Option<usize> {
     None
 }
 
-fn parser_config() -> DocumentConfig {
+/// Temporary trees used only to inspect structure. They never compute styles
+/// or shape text. Skip parsing the UA stylesheet and discovering system fonts
+/// on every parse. Do not use this for layout, painting or a retained surface.
+pub(crate) fn structural_document_config(base_url: &str) -> DocumentConfig {
     DocumentConfig {
-        base_url: Some("htm-local://package/root/index.html".to_owned()),
+        base_url: Some(base_url.to_owned()),
+        ua_stylesheets: Some(Vec::new()),
+        font_ctx: Some(blitz_dom::build_single_font_ctx(blitz_dom::BULLET_FONT)),
+        style_threading: blitz_dom::StyleThreading::Sequential,
         ..Default::default()
     }
 }
@@ -7677,7 +7683,8 @@ fn parse_component_html(
 
     let input = BufferQueue::default();
     input.push_back(source.into());
-    let mut document = HtmlDocument::from_html("", parser_config());
+    const PARSE_BASE: &str = "htm-local://package/root/index.html";
+    let mut document = HtmlDocument::from_html("", structural_document_config(PARSE_BASE));
     {
         let mut mutator = document.mutate();
         mutator.remove_and_drop_all_children(0);
@@ -7718,7 +7725,10 @@ fn parse_component_html(
                 .next()
                 .is_some_and(|line| line.contains("XHTML") || line.contains("xhtml"));
     if is_xhtml {
-        return Ok(HtmlDocument::from_html(source, parser_config()));
+        return Ok(HtmlDocument::from_html(
+            source,
+            structural_document_config(PARSE_BASE),
+        ));
     }
     Ok(document)
 }

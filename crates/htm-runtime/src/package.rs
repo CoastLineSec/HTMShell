@@ -21,7 +21,7 @@ use crate::component::{
     MAX_COMPONENT_SLOTS, MAX_COMPONENT_SOURCE_BYTES, PreparedDocument,
     RootSurfaceAssignmentContext, SurfaceStateReferenceAuthorization, SurfaceStateReferenceOwner,
     build_component_catalog, parse_component_input_default, parse_component_source,
-    prepare_root_document,
+    prepare_root_document, structural_document_config,
 };
 use crate::component_resource::{
     ComponentResourceAssociation, ComponentResourceCatalog, ComponentResourceDeclaration,
@@ -1179,11 +1179,7 @@ fn validate_snapshot_style_scopes(snapshot: &PackageSnapshot) -> Result<(), Pack
 /// Compile typed action and repeat-row routes before publication without a
 /// live document, provider, subscription, or presentation.
 fn validate_snapshot_runtime_bindings(snapshot: &PackageSnapshot) -> Result<(), PackageLoadError> {
-    let candidate_config = || blitz_dom::DocumentConfig {
-        base_url: Some("htm-package://candidate/root.html".to_owned()),
-        style_threading: blitz_dom::StyleThreading::Sequential,
-        ..Default::default()
-    };
+    let candidate_config = || structural_document_config("htm-package://candidate/root.html");
     let preflight_rows = |instantiated: &crate::component::InstantiatedDocument,
                           identities: &crate::identity::IdentityRegistry,
                           serial,
@@ -2299,10 +2295,7 @@ fn prepared_component_diagnostics(
     let Ok(instantiated) = snapshot.instantiate_document(
         prepared,
         0,
-        blitz_dom::DocumentConfig {
-            base_url: Some("htm-local://diagnostic/root.html".to_owned()),
-            ..Default::default()
-        },
+        structural_document_config("htm-local://diagnostic/root.html"),
     ) else {
         return Ok(PreparedComponentDiagnostics {
             inputs: Vec::new(),
