@@ -167,11 +167,14 @@ fn public_documentation_links_and_example_paths_resolve() {
     }
 
     for path in [
+        "assets/branding/htmshell-logo.png",
+        "assets/branding/htmshell-icon.png",
         "examples/static-panel/shell.json",
         "examples/static-panel/panel.html",
         "examples/static-panel/overlay.html",
         "examples/static-panel/style.css",
         "examples/static-panel/assets/shell.svg",
+        "examples/static-panel/assets/htmshell-icon.png",
         "examples/static-panel/assets/overlay.svg",
         "examples/clock-panel/shell.json",
         "examples/formatted-clock/shell.json",
@@ -180,6 +183,7 @@ fn public_documentation_links_and_example_paths_resolve() {
         "examples/formatted-clock/style.css",
         "examples/battery-panel/shell.json",
         "examples/battery-panel/assets/battery.svg",
+        "examples/battery-panel/assets/htmshell-icon.png",
         "examples/power/shell.json",
         "examples/power/panel.html",
         "examples/power/overlay.html",
@@ -846,6 +850,41 @@ fn component_documentation_matches_the_composition_contract() {
 
     assert_eq!(built_in_registry_names().len(), 8);
     assert!(!built_in_registry_names().contains(&"htm-use"));
+}
+
+#[test]
+fn project_branding_uses_one_logo_and_consistent_icon() {
+    let root = workspace_root();
+    let logo = "assets/branding/htmshell-logo.png";
+    let icon = "assets/branding/htmshell-icon.png";
+    let readme = fs::read_to_string(root.join("README.md")).unwrap();
+    assert!(readme.starts_with("<p align=\"center\">"));
+    assert!(readme.contains(logo));
+    let docs = fs::read_to_string(root.join("docs/README.md")).unwrap();
+    assert!(docs.contains(icon));
+    let icon_bytes = fs::read(root.join(icon)).unwrap();
+    for package in ["static-panel", "battery-panel"] {
+        let package = root.join("examples").join(package);
+        assert_eq!(
+            fs::read(package.join("assets/htmshell-icon.png")).unwrap(),
+            icon_bytes
+        );
+        assert!(
+            fs::read_to_string(package.join("panel.html"))
+                .unwrap()
+                .contains("src=\"assets/htmshell-icon.png\"")
+        );
+        let mut panel = LiveDocument::load_surface_document(
+            &package,
+            "panel.html",
+            LiveDocumentKind::Panel,
+            1280,
+            62,
+        )
+        .unwrap();
+        panel.render().unwrap();
+        assert_eq!(panel.snapshot().unwrap().document_parse_count, 1);
+    }
 }
 
 #[test]

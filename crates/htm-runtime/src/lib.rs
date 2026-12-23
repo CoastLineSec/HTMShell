@@ -159,9 +159,10 @@ pub use package::{
     MAX_SURFACE_STATE_REFERENCES, ManifestMeasurements, OutputScope, OverlayTemplate, PackageAlias,
     PackageDependency, PackageEntryDocument, PackageErrorKind, PackageId, PackageKind,
     PackageLoadError, PackageNodeIdentity, PackageSchemaSource, PackageSnapshot,
-    PackageSnapshotCandidate, PackageSnapshotGeneration, PackageSnapshotLoader, PackageVersion,
-    PanelEdge, PanelTemplate, ResolvedPackage, ResolvedPackageDependency, ShellManifest,
-    SurfaceKind, SurfacePreset, SurfaceTemplate, ValidatedManifest,
+    PackageSnapshotCandidate, PackageSnapshotGeneration, PackageSnapshotLoader, PackageSourceEntry,
+    PackageSourceRole, PackageVersion, PanelEdge, PanelTemplate, ResolvedPackage,
+    ResolvedPackageDependency, ShellManifest, SurfaceKind, SurfacePreset, SurfaceTemplate,
+    ValidatedManifest,
 };
 #[cfg(feature = "gpu-renderer")]
 pub use render::{

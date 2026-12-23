@@ -1,4 +1,4 @@
-# HTMShell documentation
+# <img src="../assets/branding/htmshell-icon.png" alt="" width="40"> HTMShell documentation
 
 HTMShell is an experimental native shell runtime authored with local HTML, CSS, and a small JSON surface manifest.
 

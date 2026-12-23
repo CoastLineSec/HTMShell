@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/branding/htmshell-logo.png" alt="HTMShell logo" width="640">
+</p>
+
 # HTMShell
 
 **HTMShell (Hypertext Theming & Markup Shell)** is an experimental native desktop-shell platform that uses HTML and CSS as authoring languages for Linux desktop interfaces.

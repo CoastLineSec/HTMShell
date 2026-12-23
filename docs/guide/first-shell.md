@@ -1,6 +1,6 @@
 # Create the first shell
 
-The tracked [`examples/static-panel`](../../examples/static-panel/shell.json) package provides a panel, an overlay, CSS, and local SVG assets.
+The tracked [`examples/static-panel`](../../examples/static-panel/shell.json) package provides a panel, an overlay, CSS, and local PNG and SVG assets.
 
 ## Project files
 
@@ -12,6 +12,7 @@ examples/static-panel/
 ├── style.css
 └── assets/
     ├── overlay.svg
+    ├── htmshell-icon.png
     └── shell.svg
 ```
 
@@ -56,7 +57,7 @@ The panel binds its output label and opens its output-local overlay:
   </head>
   <body>
     <main class="panel">
-      <img src="assets/shell.svg" alt="">
+      <img src="assets/htmshell-icon.png" alt="">
       <span id="output-label"
             data-htm-element="state-text"
             data-htm-bind="output.label"></span>

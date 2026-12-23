@@ -58,6 +58,12 @@ The graph is resolved in deterministic dependency-first order. Cycles, ID confli
 
 Validated package data is published as one immutable generation. Headless and live documents can share that generation while retaining independent document and surface identities.
 
+An internal source inventory accompanies each candidate and published
+snapshot. It records the already validated package files and their roles;
+failed candidates do not replace the current inventory. It neither changes
+filesystem authorization nor adds a watch or reload API. Ordinary root CSS
+and image URLs remain outside this inventory.
+
 ## Limits
 
 The graph permits at most 64 packages, 32 direct dependencies per package, dependency depth 16, 256 component exports per package, and 4,096 component exports per graph. Each component declares at most 64 inputs, 32 slots, 16 stylesheet paths, and 32 image resources. Each surface declares at most 32 strict image resources, 64 strict state aliases, and 64 strict action aliases. One package may use 64 unique component stylesheet files, 4,096 total component and surface resource associations, and 256 unique image source files. One prepared root may contain 16,384 concrete values of each reference family, 50,000 state consumer bindings, and 50,000 action event bindings. Each manifest is at most 256 KiB, each component source document is at most 2 MiB, each component stylesheet is at most 1 MiB, each encoded raster is at most 8 MiB, each SVG is at most 2 MiB, and one candidate may read at most 256 MiB.

@@ -193,6 +193,15 @@ Package dependency cycles are rejected. The complete graph is also rejected when
 
 No partial graph is used. Candidate construction finishes before an immutable snapshot generation becomes current. A failed replacement leaves the last successfully published snapshot unchanged. Headless and live loading use this same graph boundary.
 
+The loader also retains an internal, ordered inventory of the manifests,
+documents, scoped component stylesheets, and declared raster and SVG files
+accepted by each candidate. Shared logical files within a package can serve
+multiple roles without duplicated inventory entries. The inventory is
+ownership metadata, not a content cache or a complete list of rendered
+resources. Ordinary root CSS and image URLs still use the document resource
+provider; they are not frozen by this inventory. Automatic reload is not
+implemented.
+
 ## Compatibility
 
 Schema version 1 manifests remain valid without edits. A schema version 1 shell ID is represented internally as `local.<shell-id>`, with no version or dependencies. Its panel, overlay, namespaces, resources, and multi-output behavior remain unchanged.

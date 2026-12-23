@@ -810,6 +810,49 @@ impl PackageEntryDocument {
     }
 }
 
+/// A file role within the already validated package graph, independent of
+/// individual declarations or prepared document instances.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PackageSourceRole {
+    Manifest,
+    SurfaceDocument,
+    HeadlessEntry,
+    ComponentDocument,
+    ComponentStylesheet,
+    RasterResource,
+    SvgResource,
+}
+
+/// A logical file accepted by the package loader. This is ownership metadata,
+/// not filesystem identity or a new resource lookup authority.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageSourceEntry {
+    package_id: PackageId,
+    logical_path: PathBuf,
+    composition_relative_path: PathBuf,
+    roles: Vec<PackageSourceRole>,
+}
+
+impl PackageSourceEntry {
+    pub fn package_id(&self) -> &PackageId {
+        &self.package_id
+    }
+
+    /// Path relative to the owning package, retaining its logical spelling
+    /// except for redundant separators and current-directory components.
+    pub fn logical_path(&self) -> &Path {
+        &self.logical_path
+    }
+
+    pub fn composition_relative_path(&self) -> &Path {
+        &self.composition_relative_path
+    }
+
+    pub fn roles(&self) -> &[PackageSourceRole] {
+        &self.roles
+    }
+}
+
 #[derive(Debug)]
 pub struct PackageSnapshot {
     generation: PackageSnapshotGeneration,
@@ -821,6 +864,7 @@ pub struct PackageSnapshot {
     components: Arc<ComponentCatalog>,
     component_styles: Arc<ComponentStyleCatalog>,
     component_resources: Arc<ComponentResourceCatalog>,
+    source_inventory: Arc<[PackageSourceEntry]>,
     bytes_read: u64,
     measurements: ManifestMeasurements,
 }
@@ -860,6 +904,12 @@ impl PackageSnapshot {
 
     pub fn component_resources(&self) -> &ComponentResourceCatalog {
         &self.component_resources
+    }
+
+    /// Bounded package sources in stable package-ID and logical-path order.
+    /// Ordinary document-relative URLs are not a part of this inventory.
+    pub fn source_inventory(&self) -> &[PackageSourceEntry] {
+        &self.source_inventory
     }
 
     pub fn component_definition_id(
@@ -965,6 +1015,7 @@ pub struct PackageSnapshotCandidate {
     components: ComponentCatalog,
     component_styles: ComponentStyleCatalog,
     component_resources: ComponentResourceCatalog,
+    source_inventory: Arc<[PackageSourceEntry]>,
     bytes_read: u64,
     measurements: ManifestMeasurements,
 }
@@ -976,6 +1027,10 @@ impl PackageSnapshotCandidate {
 
     pub fn bytes_read(&self) -> u64 {
         self.bytes_read
+    }
+
+    pub fn source_inventory(&self) -> &[PackageSourceEntry] {
+        &self.source_inventory
     }
 }
 
@@ -1048,6 +1103,7 @@ impl PackageSnapshotLoader {
             components: Arc::new(candidate.components),
             component_styles: Arc::new(candidate.component_styles),
             component_resources: Arc::new(candidate.component_resources),
+            source_inventory: candidate.source_inventory,
             bytes_read: candidate.bytes_read,
             measurements: candidate.measurements,
         });
@@ -4167,6 +4223,15 @@ impl<'a> GraphBuilder<'a> {
             );
             entry.prepared_document = Some(Arc::new(prepared));
         }
+        let source_inventory = collect_package_source_inventory(
+            &self.composition_root,
+            &self.ordered,
+            self.root_topology.as_ref(),
+            headless_entry.as_ref(),
+            &components,
+            &component_styles,
+            &component_resources,
+        );
         Ok(PackageSnapshotCandidate {
             composition_root: self.composition_root,
             packages: self.ordered,
@@ -4176,6 +4241,7 @@ impl<'a> GraphBuilder<'a> {
             components,
             component_styles,
             component_resources,
+            source_inventory,
             bytes_read: self.budget.bytes,
             measurements: ManifestMeasurements {
                 parse_us: self.root_parse_us,
@@ -4183,6 +4249,104 @@ impl<'a> GraphBuilder<'a> {
             },
         })
     }
+}
+
+// Every graph package here has already read its manifest (except the legacy
+// headless root), every prepared root has read its entry document, and every
+// catalog source has already been read and validated, including unused
+// definitions and declared resources. Building the inventory from that graph
+// does not open files, enumerate directories, or extend path authority.
+fn collect_package_source_inventory(
+    composition_root: &Path,
+    packages: &[Arc<ResolvedPackage>],
+    root_manifest: Option<&ShellManifest>,
+    headless_entry: Option<&PackageEntryDocument>,
+    components: &ComponentCatalog,
+    component_styles: &ComponentStyleCatalog,
+    component_resources: &ComponentResourceCatalog,
+) -> Arc<[PackageSourceEntry]> {
+    let mut roots = BTreeMap::new();
+    let mut entries = BTreeMap::<(PackageId, PathBuf), BTreeSet<PackageSourceRole>>::new();
+    let mut record = |package_id: &PackageId, logical_path: &Path, role| {
+        // The root document validator allows redundant current-directory
+        // components. Normalize just the spelling for deduplication: never
+        // replace a declared root path with its canonical symlink target.
+        let logical_path = logical_path
+            .components()
+            .filter(|component| *component != Component::CurDir)
+            .collect::<PathBuf>();
+        entries
+            .entry((package_id.clone(), logical_path))
+            .or_default()
+            .insert(role);
+    };
+
+    for package in packages {
+        let relative_root = package
+            .canonical_root()
+            .strip_prefix(composition_root)
+            .expect("validated package root is inside the composition root");
+        roots.insert(package.id().clone(), relative_root);
+        if let Some(manifest) = package.manifest_source() {
+            let logical_manifest = manifest
+                .strip_prefix(package.canonical_root())
+                .expect("validated manifest is inside its package root");
+            record(package.id(), logical_manifest, PackageSourceRole::Manifest);
+        }
+    }
+    let root = packages
+        .last()
+        .expect("validated package graph ends with its root");
+    if let Some(manifest) = root_manifest {
+        for surface in &manifest.surfaces {
+            record(
+                root.id(),
+                surface.document(),
+                PackageSourceRole::SurfaceDocument,
+            );
+        }
+    }
+    if let Some(entry) = headless_entry {
+        record(
+            root.id(),
+            entry.logical_path(),
+            PackageSourceRole::HeadlessEntry,
+        );
+    }
+    for definition in components.definitions() {
+        record(
+            definition.key().package_id(),
+            Path::new(definition.logical_source()),
+            PackageSourceRole::ComponentDocument,
+        );
+    }
+    for source in component_styles.sources() {
+        record(
+            source.package_id(),
+            Path::new(source.path().as_str()),
+            PackageSourceRole::ComponentStylesheet,
+        );
+    }
+    for source in component_resources.sources() {
+        record(
+            source.package_id(),
+            Path::new(source.path().as_str()),
+            match source.kind() {
+                ComponentResourceKind::Raster => PackageSourceRole::RasterResource,
+                ComponentResourceKind::Svg => PackageSourceRole::SvgResource,
+            },
+        );
+    }
+    entries
+        .into_iter()
+        .map(|((package_id, logical_path), roles)| PackageSourceEntry {
+            composition_relative_path: roots[&package_id].join(&logical_path),
+            package_id,
+            logical_path,
+            roles: roles.into_iter().collect(),
+        })
+        .collect::<Vec<_>>()
+        .into()
 }
 
 fn build_manifest_candidate(
@@ -4331,6 +4495,16 @@ fn build_headless_candidate(
             )?);
             let mut entry = entry;
             entry.prepared_document = Some(prepared);
+            let component_styles = ComponentStyleCatalog::empty();
+            let source_inventory = collect_package_source_inventory(
+                &root,
+                std::slice::from_ref(&package),
+                None,
+                Some(&entry),
+                &components,
+                &component_styles,
+                &component_resources,
+            );
             Ok(PackageSnapshotCandidate {
                 composition_root: root,
                 packages: vec![package],
@@ -4338,8 +4512,9 @@ fn build_headless_candidate(
                 root_manifest: None,
                 headless_entry: Some(entry),
                 components,
-                component_styles: ComponentStyleCatalog::empty(),
+                component_styles,
                 component_resources,
+                source_inventory,
                 bytes_read: budget.bytes,
                 measurements: ManifestMeasurements::default(),
             })
