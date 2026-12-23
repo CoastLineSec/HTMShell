@@ -38,3 +38,9 @@ persist, transmit, smooth, average, or retain peak history.
 Limits include 256 active shared streams process-wide, 64 peak channels per
 stream, 256 interested declarations per target node, and 4,096 mapped monitor
 declaration identities process-wide.
+
+The per-node count combines mapped, enabled declarations after resolving
+actual defaults and item targets. Above 256, that node takes no stream slot.
+Its interested monitors report `unavailable`, with no current maximum or
+channel rows. Their enable requests are retained. Changes in demand or
+default selection automatically recheck the limit before stream allocation.

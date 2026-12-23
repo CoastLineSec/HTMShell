@@ -664,18 +664,26 @@ impl PipeWireSource {
     }
 
     fn reconcile_peak_demand(&mut self, now: Instant) {
-        let all_desired = self
-            .demand
-            .peak_declarations
-            .values()
-            .filter_map(|target| self.resolve_peak_target(target).ok())
-            .collect::<BTreeSet<_>>();
-        let desired = all_desired
-            .iter()
-            .take(MAX_PIPEWIRE_ACTIVE_PEAK_STREAMS)
-            .copied()
-            .collect::<BTreeSet<_>>();
-        self.peak_capacity_denied = all_desired.difference(&desired).copied().collect();
+        // Defaults can move between nodes without any document changing.
+        // Count aliases together before assigning the process-wide stream slots.
+        let mut interests = BTreeMap::<_, usize>::new();
+        for target in self.demand.peak_declarations.values() {
+            if let Ok(id) = self.resolve_peak_target(target) {
+                let count = interests.entry(id).or_default();
+                *count = count.saturating_add(1);
+            }
+        }
+        let mut desired = BTreeSet::new();
+        self.peak_capacity_denied.clear();
+        for (id, count) in interests {
+            if count > htm_runtime::MAX_PIPEWIRE_PEAK_DECLARATIONS_PER_TARGET
+                || desired.len() >= MAX_PIPEWIRE_ACTIVE_PEAK_STREAMS
+            {
+                self.peak_capacity_denied.insert(id);
+            } else {
+                desired.insert(id);
+            }
+        }
         let removed = self
             .peaks
             .keys()
@@ -1199,14 +1207,28 @@ impl PipeWireSource {
         }
         let target = self.resolve_default_target(request.role, &request.target)?;
         let authoritative = self.configured_value(request.role);
+        // Both roles draw from one process budget. Check before taking either
+        // coordinator or sending a write; confirmed no-ops retain no identity.
+        let sink = self.preferred_sink_write.as_ref();
+        let source = self.preferred_source_write.as_ref();
+        let current = match request.role {
+            PipeWireDefaultRole::Sink => sink,
+            PipeWireDefaultRole::Source => source,
+        };
+        let needs_slot = match current {
+            Some(write) => !write.controls.contains_key(&request.control),
+            None => !target_matches_configured(&target, &authoritative),
+        };
+        if needs_slot
+            && sink
+                .map_or(0, |w| w.controls.len())
+                .saturating_add(source.map_or(0, |w| w.controls.len()))
+                >= MAX_DEFAULT_CONTROL_IDENTITIES
+        {
+            return Err("PipeWire preferred-default control identity limit reached".into());
+        }
         let mut pending = self.take_default_role(request.role);
         if let Some(write) = pending.as_mut() {
-            if write.controls.len() >= MAX_DEFAULT_CONTROL_IDENTITIES
-                && !write.controls.contains_key(&request.control)
-            {
-                self.put_default_role(request.role, pending);
-                return Err("PipeWire preferred-default control identity limit reached".into());
-            }
             if write.sent == target {
                 if let Some(replaced) = write.queued.take() {
                     let replaced_controls =
@@ -2370,6 +2392,98 @@ mod tests {
     }
 
     #[test]
+    fn preferred_control_capacity_is_shared_between_default_roles() {
+        let mut source = source_with_writable_defaults();
+        let mut sink = pending_default(
+            &source,
+            PreferredTarget::Clear,
+            control("sink"),
+            Instant::now(),
+        );
+        for i in 1..MAX_DEFAULT_CONTROL_IDENTITIES {
+            sink.controls
+                .insert(control(&format!("sink-{i}")), PreferredTarget::Clear);
+        }
+        source.preferred_sink_write = Some(sink);
+        let clear_source = |name| PipeWireDefaultControlRequest {
+            control: control(name),
+            role: PipeWireDefaultRole::Source,
+            target: PipeWireDefaultTarget::Clear,
+        };
+        // A confirmed no-op doesn't need a pending control slot.
+        source
+            .request_default_control(clear_source("clear"))
+            .unwrap();
+        assert!(source.preferred_source_write.is_none());
+        source
+            .reconciler
+            .apply([PipeWireDelta::MetadataProperty {
+                raw_id: 80,
+                subject: 0,
+                key: Some(CONFIGURED_SOURCE_KEY.into()),
+                type_name: Some("Spa:String:JSON".into()),
+                value: Some(r#"{"name":"old-source"}"#.into()),
+            }])
+            .unwrap();
+        let limit = "PipeWire preferred-default control identity limit reached";
+        assert_eq!(
+            source
+                .request_default_control(clear_source("new"))
+                .unwrap_err(),
+            limit
+        );
+        assert_eq!(source.control_counters.default_failures, 0);
+        assert!(source.preferred_source_write.is_none());
+
+        source
+            .preferred_sink_write
+            .as_mut()
+            .unwrap()
+            .controls
+            .remove(&control("sink"));
+        source.preferred_source_write = Some(pending_default(
+            &source,
+            PreferredTarget::Clear,
+            control("source"),
+            Instant::now(),
+        ));
+        source
+            .request_default_control(clear_source("source"))
+            .unwrap();
+        assert_eq!(
+            source
+                .request_default_control(clear_source("new"))
+                .unwrap_err(),
+            limit
+        );
+        assert_eq!(
+            source
+                .preferred_source_write
+                .as_ref()
+                .unwrap()
+                .controls
+                .len(),
+            1
+        );
+        source
+            .preferred_sink_write
+            .as_mut()
+            .unwrap()
+            .controls
+            .remove(&control("sink-1"));
+        source.request_default_control(clear_source("new")).unwrap();
+        assert_eq!(
+            source
+                .preferred_source_write
+                .as_ref()
+                .unwrap()
+                .controls
+                .len(),
+            2
+        );
+    }
+
+    #[test]
     fn configured_default_target_encoding_is_exact_and_clear_is_null() {
         assert_eq!(
             encode_preferred_target(&preferred_node_target()).unwrap(),
@@ -3375,6 +3489,172 @@ mod tests {
             source.reconcile_peak_events(vec![], vec![peak_sample(0.75)], start);
             (source, start + PEAK_PUBLICATION_INTERVAL)
         }
+    }
+
+    fn peak_monitor_id(serial: u64) -> htm_runtime::PipeWirePeakMonitorIdentity {
+        htm_runtime::PipeWirePeakMonitorIdentity {
+            document_generation: ExperimentalDocumentIdentity { serial },
+            locator: htm_runtime::PipeWirePeakMonitorLocator::Element("monitor".into()),
+        }
+    }
+
+    #[test]
+    fn peak_demand_counts_default_and_explicit_aliases_and_recovers() {
+        let now = Instant::now();
+        let mut source = source_with_ready_peak(now);
+        let id = source.snapshot().nodes[0].id;
+        source.next_peak_stream_generation = source.peaks[&id].stream_generation;
+        let old_generation = source.next_peak_stream_generation;
+        let mut demand = source.demand.clone(); // One explicit monitor for 1:42.
+        for serial in 2..=257 {
+            demand
+                .peak_declarations
+                .insert(peak_monitor_id(serial), PipeWirePeakTarget::DefaultSink);
+        }
+        demand.peak_declarations.insert(
+            peak_monitor_id(258),
+            PipeWirePeakTarget::NodeItem {
+                source_generation: 2,
+                item_key: "1:42".into(),
+            },
+        );
+        // Unresolved defaults and a stale row do not count.
+        assert!(source.set_demand(demand.clone()));
+        assert_eq!(source.peaks[&id].stream_generation, old_generation);
+        source.reconcile_peak_events(vec![], vec![peak_sample(0.75)], now);
+        assert!(source.peaks[&id].pending.is_some());
+
+        // Resolving the default changes the count to 257 without a UI change.
+        source
+            .reconciler
+            .apply([
+                PipeWireDelta::MetadataAdded {
+                    raw_id: 80,
+                    writable: true,
+                },
+                PipeWireDelta::MetadataProperty {
+                    raw_id: 80,
+                    subject: 0,
+                    key: Some("default.audio.sink".into()),
+                    type_name: Some("Spa:String:JSON".into()),
+                    value: Some(r#"{"name":"test-sink"}"#.into()),
+                },
+            ])
+            .unwrap();
+        source.reconcile_peak_demand(now);
+        let unavailable = source.peak_projections();
+        assert_eq!(unavailable.default_sink_item_key.as_deref(), Some("1:42"));
+        assert!(!unavailable.monitorable_nodes.contains("1:42"));
+        assert!(unavailable.nodes.is_empty());
+        assert!(source.peaks.is_empty());
+        assert!(source.retry_timeout(now).is_none());
+        source.reconcile_peak_demand(now);
+        assert_eq!(source.next_peak_stream_generation, old_generation);
+
+        // At exactly 256, one fresh stream serves both aliases. This modeled
+        // source has no transport, so simulate the successful stream start.
+        demand.peak_declarations.remove(&peak_monitor_id(257));
+        assert!(source.set_demand(demand));
+        assert!(source.peak_projections().monitorable_nodes.contains("1:42"));
+        assert_eq!(source.peaks.len(), 1);
+        let stream = source.peaks.get_mut(&id).unwrap();
+        let generation = stream.stream_generation;
+        assert_eq!(generation, old_generation + 1);
+        stream.state = PeakCoordinatorState::Starting;
+        stream.retry_deadline = None;
+        stream.last_publication = now;
+        source.reconcile_peak_events(
+            vec![model::PipeWirePeakEvent::Format {
+                raw_id: 42,
+                stream_generation: generation,
+                layout_generation: 1,
+                positions: vec![3],
+            }],
+            vec![peak_sample(1.0)],
+            now + PEAK_PUBLICATION_INTERVAL,
+        );
+        assert_eq!(
+            source.peak_projections().nodes["1:42"].maximum,
+            NumericValue::Unknown
+        );
+        source.reconcile_peak_events(
+            vec![],
+            vec![model::PipeWirePeakSamples {
+                stream_generation: generation,
+                ..peak_sample(0.25)
+            }],
+            now + 2 * PEAK_PUBLICATION_INTERVAL,
+        );
+        assert_eq!(
+            source.peak_projections().nodes["1:42"].maximum,
+            NumericValue::Decimal(0.25)
+        );
+    }
+
+    #[test]
+    fn peak_demand_skips_overloaded_nodes_before_the_shared_stream_limit() {
+        let now = Instant::now();
+        let mut source = source_with_ready_peak(now);
+        let id = source.snapshot().nodes[0].id;
+        source.next_peak_stream_generation = source.peaks[&id].stream_generation;
+        let target = |raw_id| PipeWirePeakTarget::NodeItem {
+            source_generation: 1,
+            item_key: format!("1:{raw_id}"),
+        };
+        let mut demand = source.demand.clone();
+        let mut deltas = Vec::new();
+        let last = 42 + MAX_PIPEWIRE_ACTIVE_PEAK_STREAMS as u32;
+        for raw_id in 43..=last {
+            deltas.extend([
+                PipeWireDelta::NodeAdded {
+                    raw_id,
+                    properties: BTreeMap::from([
+                        ("node.name".into(), format!("sink-{raw_id}")),
+                        ("media.class".into(), "Audio/Sink".into()),
+                    ]),
+                },
+                PipeWireDelta::NodeTracking {
+                    raw_id,
+                    tracked: true,
+                },
+                PipeWireDelta::NodeInfo(model::RawNodeInfo {
+                    raw_id,
+                    state: model::PipeWireNodeState::Running,
+                    raw_state: 4,
+                    state_error: None,
+                    input_ports: 2,
+                    output_ports: 2,
+                    properties: None,
+                }),
+            ]);
+            demand
+                .peak_declarations
+                .insert(peak_monitor_id(u64::from(raw_id)), target(raw_id));
+        }
+        source.reconciler.apply(deltas).unwrap();
+        assert!(source.set_demand(demand.clone()));
+        let other = PipeWireNodeId {
+            global_id: 43,
+            ..id
+        };
+        let tail = PipeWireNodeId {
+            global_id: last,
+            ..id
+        };
+        let other_generation = source.peaks[&other].stream_generation;
+        assert_eq!(source.peaks.len(), MAX_PIPEWIRE_ACTIVE_PEAK_STREAMS);
+        assert_eq!(source.peak_capacity_denied, BTreeSet::from([tail]));
+        for serial in 1000..1256 {
+            demand
+                .peak_declarations
+                .insert(peak_monitor_id(serial), target(42));
+        }
+        assert!(source.set_demand(demand));
+        assert_eq!(source.peaks.len(), MAX_PIPEWIRE_ACTIVE_PEAK_STREAMS);
+        assert_eq!(source.peak_capacity_denied, BTreeSet::from([id]));
+        assert!(!source.peaks.contains_key(&id));
+        assert!(source.peaks.contains_key(&tail));
+        assert_eq!(source.peaks[&other].stream_generation, other_generation);
     }
 
     #[test]

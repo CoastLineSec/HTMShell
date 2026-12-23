@@ -71,7 +71,7 @@ public configured state optimistically.
 
 - 128 preferred-default controls per document
 - 8 preferred-default controls per repeated node item
-- 4,096 interested control identities process-wide
+- 4,096 interested control identities process-wide, shared by input and output requests
 - one in-flight request and one latest queued request per role
 - a two-second confirmation timeout
 

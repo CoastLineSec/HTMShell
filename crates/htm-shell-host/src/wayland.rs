@@ -16,9 +16,8 @@ use crate::scale::{PresentationProfile, SurfaceScaleState};
 use crate::scheduler::{FrameScheduler, ScheduleDecision};
 use htm_runtime::{
     ClockDeclaration, ClockOutputUpdate, ItemBindingKey, LIVE_SCALE_DENOMINATOR, LiveAction,
-    LiveDocument, LiveDocumentKind, MAX_PIPEWIRE_PEAK_DECLARATIONS_PER_TARGET,
-    MAX_PIPEWIRE_PROPERTY_KEYS_PER_PROCESS, PipeWirePeakTarget, ProviderUpdateBatch, RepeatSource,
-    StateBindingKey, StateProviderIdentity, StateProviderIncarnation, StateToken,
+    LiveDocument, LiveDocumentKind, MAX_PIPEWIRE_PROPERTY_KEYS_PER_PROCESS, ProviderUpdateBatch,
+    RepeatSource, StateBindingKey, StateProviderIdentity, StateProviderIncarnation, StateToken,
     StateValueVersion,
 };
 #[cfg(feature = "gpu-renderer")]
@@ -2245,16 +2244,6 @@ impl State {
             return Err(ShellHostError::Wayland(
                 "PipeWire peak monitor demand exceeds 4096 active declaration identities".into(),
             ));
-        }
-        let mut peak_targets = std::collections::BTreeMap::<PipeWirePeakTarget, usize>::new();
-        for target in demand.peak_declarations.values() {
-            let count = peak_targets.entry(target.clone()).or_default();
-            *count = count.saturating_add(1);
-            if *count > MAX_PIPEWIRE_PEAK_DECLARATIONS_PER_TARGET {
-                return Err(ShellHostError::Wayland(format!(
-                    "PipeWire peak monitor demand exceeds {MAX_PIPEWIRE_PEAK_DECLARATIONS_PER_TARGET} active declarations for one target"
-                )));
-            }
         }
         Ok(demand)
     }
@@ -6629,6 +6618,59 @@ mod tests {
         assert!(state.running && state.failure.is_none());
         assert_eq!(state.clock.declaration_count(), 0);
         assert!(state.clock.poll_fd().is_none());
+    }
+
+    #[test]
+    fn peak_demand_aggregates_mapped_declarations_before_target_resolution() {
+        let (fixture, mut state) = recovery_fixture(false, 0, 0);
+        let monitors = (0..32)
+            .map(|index| format!(r#"<section id="meter-{index}" data-htm-element="peak-monitor" data-htm-target="pipewire.default_sink" data-htm-enabled="true"></section>"#))
+            .collect::<String>();
+        std::fs::write(
+            fixture.0.join("meters.html"),
+            format!(r#"<!doctype html><html><body><main id="panel-root">
+            <button id="overlay-toggle" data-htm-element="action-button" data-htm-action="overlay.toggle">Details</button>
+            {monitors}</main></body></html>"#),
+        )
+        .unwrap();
+        // Model mapped documents without connecting to a compositor or service.
+        for index in 1..=9 {
+            let output = add_test_output(&mut state, index);
+            let surface = state.stage_surface_for_output(
+                SurfaceKind::Panel,
+                u64::from(index),
+                output,
+                fixture.0.clone(),
+                Some("meters.html".into()),
+                "panel",
+                "panel",
+                None,
+                true,
+                40,
+                false,
+            );
+            surface.runtime = Some(
+                LiveDocument::load_surface_document(
+                    &fixture.0,
+                    "meters.html",
+                    LiveDocumentKind::Panel,
+                    640,
+                    40,
+                )
+                .unwrap(),
+            );
+            surface.mapped = true;
+        }
+        let count = |state: &State| {
+            state
+                .aggregate_pipewire_demand()
+                .unwrap()
+                .peak_declarations
+                .len()
+        };
+        assert_eq!(count(&state), 288);
+        state.surfaces[0].mapped = false;
+        assert_eq!(count(&state), 256);
     }
 
     #[test]

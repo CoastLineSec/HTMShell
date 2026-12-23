@@ -452,6 +452,13 @@ demand. Reopening restores demand. Several mapped declarations, documents, or
 outputs targeting the same generation-safe node share one process stream. The
 final active consumer tears that stream down within the event-loop cycle.
 
+The limit of 256 mapped, enabled declarations per node includes both actual
+defaults and node rows. For example, 256 monitors for the default sink plus
+one for that same sink in a node list put it over the limit. Its monitors
+stay enabled but report `unavailable` and release the stream. Other nodes can
+still report peaks. When demand drops within the limit, monitoring resumes
+automatically if the node is available and a stream slot is free.
+
 The stream supplies F32 channel samples to a bounded callback. HTMShell
 retains only each channel's scalar absolute peak after the audited cube-root
 mapping. Raw buffers are returned immediately and never enter HTML, disk,
@@ -559,7 +566,7 @@ Limits include:
 - 8 peak action buttons and 4 `peak.channels` repeats per monitor
 - 128 monitor bindings and 64 peak-channel bindings per item
 - 256 active shared streams and 64 channels per stream process-wide
-- 256 monitor declarations per target node
+- 256 mapped, enabled monitor declarations per resolved target node
 - 4,096 mapped monitor declaration identities process-wide
 - at most 60 peak publications per second per active node
 - a two-second confirmation timeout
