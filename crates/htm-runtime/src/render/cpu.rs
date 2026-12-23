@@ -942,12 +942,11 @@ mod tests {
             .unwrap();
         let rects = logical_damage_to_physical(&second.plan.damage, 100, 60, 100, 60, 120, 120);
         assert!(first.pixels != second.pixels, "fixture did not change");
-        for (i, (before, after)) in first
-            .pixels
-            .chunks_exact(4)
-            .zip(second.pixels.chunks_exact(4))
-            .enumerate()
-        {
+        assert_eq!(first.pixels.len(), 100 * 60 * 4);
+        assert_eq!(second.pixels.len(), first.pixels.len());
+        let before = first.pixels.as_chunks::<4>().0;
+        let after = second.pixels.as_chunks::<4>().0;
+        for (i, (before, after)) in before.iter().zip(after).enumerate() {
             if before != after {
                 let x = i as u32 % 100;
                 let y = i as u32 / 100;

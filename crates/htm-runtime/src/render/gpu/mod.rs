@@ -33,7 +33,7 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::sync::mpsc;
-use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 use vello::wgpu;
 
@@ -1290,8 +1290,7 @@ fn premultiply_rgba8_in_place(pixels: &mut [u8]) {
 
 fn bounded_block_on<F: Future>(future: F, timeout: Duration) -> Result<F::Output, BackendError> {
     let mut future = pin!(future);
-    let waker = noop_waker();
-    let mut context = Context::from_waker(&waker);
+    let mut context = Context::from_waker(Waker::noop());
     let deadline = Instant::now() + timeout;
     loop {
         match future.as_mut().poll(&mut context) {
@@ -1308,18 +1307,6 @@ fn bounded_block_on<F: Future>(future: F, timeout: Duration) -> Result<F::Output
             }
         }
     }
-}
-
-fn noop_waker() -> Waker {
-    const VTABLE: RawWakerVTable = RawWakerVTable::new(
-        |_| RawWaker::new(std::ptr::null(), &VTABLE),
-        |_| {},
-        |_| {},
-        |_| {},
-    );
-    // SAFETY: every function in VTABLE ignores the null data pointer, cloning
-    // recreates the same inert RawWaker, and drop performs no operation.
-    unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) }
 }
 
 #[cfg(test)]
@@ -1348,6 +1335,17 @@ mod tests {
         BlendMode, Blob, Color, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat,
         ImageQuality,
     };
+
+    #[test]
+    fn initialization_checks_readiness_before_enforcing_the_deadline() {
+        assert_eq!(
+            bounded_block_on(std::future::ready(42), Duration::ZERO).unwrap(),
+            42
+        );
+        let error = bounded_block_on(std::future::pending::<()>(), Duration::ZERO).unwrap_err();
+        assert_eq!(error.kind, BackendErrorKind::Timeout);
+        assert!(error.recoverable);
+    }
 
     #[test]
     fn final_surface_release_retires_recordings_without_evicting_survivors() {
