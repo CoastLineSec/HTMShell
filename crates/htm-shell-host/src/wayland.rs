@@ -1,3 +1,5 @@
+mod surface_lifecycle;
+
 use crate::ShellHostError;
 use crate::buffer::{BufferData, BufferPoolStats, ShmBufferPool};
 use crate::clock::{ClockService, ClockServiceSummary, ClockUpdate};
@@ -35,6 +37,7 @@ use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::time::Instant;
+use surface_lifecycle::{ConfigureCoalescer, SurfaceMapState};
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, WEnum,
     backend::WaylandError,
@@ -655,86 +658,6 @@ impl RequiredGlobals {
             return Err(ShellHostError::MissingGlobal("wl_output"));
         }
         Ok(())
-    }
-}
-
-#[derive(Debug, Default)]
-struct ConfigureCoalescer {
-    latest: Option<(u32, u32)>,
-    received: u64,
-    presented: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SurfaceMapState {
-    AwaitingConfigure,
-    Unmapped,
-    PendingMap,
-    Mapped,
-    Unmapping,
-    Closed,
-}
-
-impl SurfaceMapState {
-    fn configured(&mut self, wants_mapping: bool) {
-        if *self != Self::Closed {
-            *self = if wants_mapping {
-                Self::PendingMap
-            } else {
-                Self::Unmapped
-            };
-        }
-    }
-
-    fn request_map(&mut self, configured: bool) {
-        if *self != Self::Closed {
-            *self = if configured {
-                Self::PendingMap
-            } else {
-                Self::AwaitingConfigure
-            };
-        }
-    }
-
-    fn mapped(&mut self) {
-        if *self == Self::PendingMap {
-            *self = Self::Mapped;
-        }
-    }
-
-    fn begin_unmap(&mut self) {
-        if matches!(self, Self::PendingMap | Self::Mapped) {
-            *self = Self::Unmapping;
-        }
-    }
-
-    fn finish_unmap(&mut self) {
-        if *self == Self::Unmapping {
-            *self = Self::Unmapped;
-        }
-    }
-
-    fn close(&mut self) {
-        *self = Self::Closed;
-    }
-}
-
-impl ConfigureCoalescer {
-    fn receive(&mut self, width: u32, height: u32) {
-        self.latest = Some((width, height));
-        self.received = self.received.saturating_add(1);
-    }
-
-    fn latest(&self) -> Option<(u32, u32)> {
-        self.latest
-    }
-
-    fn mark_presented(&mut self) {
-        self.presented = self.presented.saturating_add(1);
-    }
-
-    fn invalidate_for_unmap(&mut self) {
-        self.latest = None;
     }
 }
 
@@ -7130,44 +7053,6 @@ mod tests {
     }
 
     #[test]
-    fn configure_coalescing_retains_latest_size_only() {
-        let mut coalescer = ConfigureCoalescer::default();
-        for width in 800..900 {
-            coalescer.receive(width, 600);
-        }
-        assert_eq!(coalescer.received, 100);
-        assert_eq!(coalescer.latest(), Some((899, 600)));
-        assert_eq!(coalescer.presented, 0);
-        coalescer.mark_presented();
-        assert_eq!(coalescer.presented, 1);
-    }
-
-    #[test]
-    fn outstanding_callback_coalesces_many_configures_into_one_presentation() {
-        let mut coalescer = ConfigureCoalescer::default();
-        let mut scheduler = FrameScheduler::default();
-        let mut allocations = Vec::new();
-        scheduler.mark_dirty();
-        scheduler.frame_committed();
-        for width in 1000..1100 {
-            coalescer.receive(width, 700);
-            scheduler.mark_dirty();
-            assert_eq!(
-                scheduler.decision(true, true),
-                ScheduleDecision::WaitForFrameCallback
-            );
-        }
-        scheduler.frame_callback_done();
-        assert_eq!(scheduler.decision(true, true), ScheduleDecision::Render);
-        allocations.push(coalescer.latest().expect("latest configure"));
-        coalescer.mark_presented();
-        assert_eq!(coalescer.received, 100);
-        assert_eq!(coalescer.presented, 1);
-        assert_eq!(coalescer.latest(), Some((1099, 700)));
-        assert_eq!(allocations, [(1099, 700)]);
-    }
-
-    #[test]
     fn configure_and_scale_bursts_share_one_latest_presentation() {
         for configure_first in [true, false] {
             let mut scale = SurfaceScaleState::new(9, true);
@@ -7198,28 +7083,6 @@ mod tests {
             scale.mark_applied();
             assert_eq!(scale.pending_revision(), scale.applied_revision());
         }
-    }
-
-    #[test]
-    fn transient_mapping_is_idempotent_across_repeated_cycles() {
-        let mut mapping = SurfaceMapState::AwaitingConfigure;
-        mapping.configured(false);
-        assert_eq!(mapping, SurfaceMapState::Unmapped);
-        for _ in 0..50 {
-            mapping.request_map(true);
-            mapping.request_map(true);
-            assert_eq!(mapping, SurfaceMapState::PendingMap);
-            mapping.mapped();
-            assert_eq!(mapping, SurfaceMapState::Mapped);
-            mapping.begin_unmap();
-            mapping.begin_unmap();
-            assert_eq!(mapping, SurfaceMapState::Unmapping);
-            mapping.finish_unmap();
-            assert_eq!(mapping, SurfaceMapState::Unmapped);
-        }
-        mapping.close();
-        mapping.request_map(true);
-        assert_eq!(mapping, SurfaceMapState::Closed);
     }
 
     #[test]
