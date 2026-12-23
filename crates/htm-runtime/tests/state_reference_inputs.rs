@@ -1382,22 +1382,24 @@ fn state_reference_release_measurement_and_stress_probe() {
 
     fn large_binding_fixture() -> Fixture {
         let fixture = Fixture::new();
-        let consumers = (0..48)
-            .map(|_| r#"<span data-htm-element="state-text" data-htm-bind="input.time"></span>"#)
-            .collect::<String>();
-        let uses = (0..1_000)
-            .map(|_| r#"<htm-use component="state-consumers" input-time="state:time"></htm-use>"#)
-            .collect::<String>();
+        // Exercise all 48,000 bindings under the independent 50,000-node
+        // limit. Enabled bindings have no generated text child. Group 200
+        // instances per parent so no parent gets more than 9,600 buttons.
+        let consumers = r#"<button data-htm-enabled-bind="input.available"></button>"#.repeat(48);
+        let group =
+            r#"<htm-use component="state-consumers" input-available="state:available"></htm-use>"#
+                .repeat(200);
+        let uses = format!("<section>{group}</section>").repeat(5);
         fixture.package(
             &format!(
                 "[{}]",
                 export(
                     "state-consumers",
-                    &format!("[{}]", state_input("time", "string"))
+                    &format!("[{}]", state_input("available", "boolean"))
                 )
             ),
             &format!(r#"<template data-htm-component="state-consumers">{consumers}</template>"#),
-            r#"[{"name":"time","source":"clock.time","valueType":"string"}]"#,
+            r#"[{"name":"available","source":"power_profile.availability","valueType":"boolean"}]"#,
             "[]",
             &uses,
         );

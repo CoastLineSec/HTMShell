@@ -990,7 +990,10 @@ fn component_input_release_measurement_and_stress_probe() {
         let fixture = Fixture::new();
         let consumer = r#"<span data-htm-element="state-text" data-htm-bind="input.value"></span>"#;
         let consumers = consumer.repeat(4_164);
-        let uses = r#"<htm-use component="status-card"></htm-use>"#.repeat(6);
+        // Document, html, head and body plus six (section + host + 4,164
+        // spans with generated text) leave 16 nodes. Section boundaries
+        // also keep every paint parent below its independent child limit.
+        let uses = r#"<section><htm-use component="status-card"></htm-use></section>"#.repeat(6);
         fixture.write_package(
             &export_with_inputs(r#"[{"name":"value","type":"string","default":"maximum"}]"#),
             &consumers,
@@ -1000,7 +1003,7 @@ fn component_input_release_measurement_and_stress_probe() {
             "index.html",
             format!(
                 "<!doctype html><html><body>{uses}{}</body></html>",
-                "<i></i>".repeat(23)
+                "<i></i>".repeat(16)
             ),
         );
         fixture.write("panel.html", panel_document(&uses));

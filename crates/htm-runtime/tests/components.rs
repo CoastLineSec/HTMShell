@@ -1543,38 +1543,35 @@ fn expanded_dom_depth_counts_projected_and_generated_text_before_publication() {
     }
 }
 
+fn expansion_limit_fixture(extra: usize) -> Fixture {
+    // Document, html, head, body, main and five hosts count too. Keep each
+    // group's children under one section, within the paint sibling limit.
+    let mut exports = Vec::new();
+    let mut uses = String::new();
+    let mut definitions = String::new();
+    for (index, nodes) in [9_999, 9_999, 9_999, 9_999, 9_994 + extra]
+        .into_iter()
+        .enumerate()
+    {
+        let name = format!("group-{index}");
+        exports.push(export(&name, "components/all.html"));
+        uses.push_str(&format!(r#"<htm-use component="{name}"></htm-use>"#));
+        let body = format!("<section>{}</section>", "<span></span>".repeat(nodes - 1));
+        definitions.push_str(&definition(&name, &body));
+    }
+    let fixture = Fixture::new();
+    fixture.write_shell(
+        "[]",
+        &format!("[{}]", exports.join(",")),
+        &format!("<main>{uses}</main>"),
+    );
+    fixture.write("components/all.html", definitions);
+    fixture
+}
+
 #[test]
 fn maximum_expanded_node_boundary_is_enforced() {
-    fn source(node_counts: &[usize]) -> String {
-        node_counts
-            .iter()
-            .enumerate()
-            .map(|(index, count)| {
-                definition(&format!("group-{index}"), &"<span></span>".repeat(*count))
-            })
-            .collect()
-    }
-    fn exports(count: usize) -> String {
-        (0..count)
-            .map(|index| export(&format!("group-{index}"), "components/all.html"))
-            .collect::<Vec<_>>()
-            .join(",")
-    }
-    fn uses(count: usize) -> String {
-        format!(
-            "<main>{}</main>",
-            (0..count)
-                .map(|index| { format!(r#"<htm-use component="group-{index}"></htm-use>"#) })
-                .collect::<String>()
-        )
-    }
-
-    let fixture = Fixture::new();
-    fixture.write_shell("[]", &format!("[{}]", exports(5)), &uses(5));
-    fixture.write(
-        "components/all.html",
-        source(&[9_999, 9_999, 9_999, 9_999, 9_994]),
-    );
+    let fixture = expansion_limit_fixture(0);
     let snapshot = PackageSnapshotLoader::new()
         .load_headless(&fixture.root)
         .unwrap();
@@ -1588,10 +1585,7 @@ fn maximum_expanded_node_boundary_is_enforced() {
             .expanded_nodes,
         MAX_COMPONENT_EXPANDED_NODES
     );
-    fixture.write(
-        "components/all.html",
-        source(&[9_999, 9_999, 9_999, 9_999, 9_995]),
-    );
+    let fixture = expansion_limit_fixture(1);
     assert_eq!(
         PackageSnapshotLoader::new()
             .load_headless(&fixture.root)
@@ -1859,31 +1853,7 @@ fn component_release_measurement_and_stress_probe() {
         MAX_COMPONENT_EXPORTS_PER_GRAPH
     );
 
-    let expansion = Fixture::new();
-    let expansion_exports = (0..5)
-        .map(|index| export(&format!("group-{index}"), "components/all.html"))
-        .collect::<Vec<_>>()
-        .join(",");
-    expansion.write_shell(
-        "[]",
-        &format!("[{expansion_exports}]"),
-        &format!(
-            "<main>{}</main>",
-            (0..5)
-                .map(|index| { format!(r#"<htm-use component="group-{index}"></htm-use>"#) })
-                .collect::<String>()
-        ),
-    );
-    expansion.write(
-        "components/all.html",
-        [9_999, 9_999, 9_999, 9_999, 9_995]
-            .iter()
-            .enumerate()
-            .map(|(index, count)| {
-                definition(&format!("group-{index}"), &"<span></span>".repeat(*count))
-            })
-            .collect::<String>(),
-    );
+    let expansion = expansion_limit_fixture(0);
     let (maximum_expansion_us, expansion_snapshot) = micros(|| {
         PackageSnapshotLoader::new()
             .load_headless(&expansion.root)
