@@ -70,7 +70,7 @@ The seventh type is `resource-reference`. It carries one immutable caller-owned 
 
 Resource-reference inputs have no optional, null, or default form. See [`HTMShell.Component.ResourceReferenceInput`](ResourceReferenceInput.md) for assignment, forwarding, image consumption, ownership, and limits.
 
-The eighth type is `state-reference`. It carries one read-only live finite state projection authorized by the calling surface or explicitly assigned from a [UPower device item](../HTMShell.Elements/repeat.md#component-device-rows). Its declaration requires `valueType` set to `string`, `number`, `boolean`, or `token`, plus `required: true`:
+The eighth type is `state-reference`. It carries one read-only live finite state projection authorized by the calling surface or explicitly assigned from a [UPower device](../HTMShell.Elements/repeat.md#component-device-rows) or [PipeWire channel](../HTMShell.Elements/repeat.md#component-channel-rows) row. Its declaration requires `valueType` set to `string`, `number`, `boolean`, or `token`, plus `required: true`:
 
 ```json
 {
@@ -108,7 +108,7 @@ Pass values with `input-<name>`:
 </htm-use>
 ```
 
-`component` remains required. Every other attribute must be an `input-*` attribute matching one declared input. A resource-reference target accepts direct caller-owned `resource:name` assignment or static `input:name` forwarding. A scalar state-reference target accepts a surface-local `state:name` assignment at the root or static `input:name` forwarding in a component. A [component device row](../HTMShell.Elements/repeat.md#component-device-rows) or [component channel row](../HTMShell.Elements/repeat.md#component-channel-rows) may instead receive supported `item:` fields. An action-reference target accepts a surface-local `action:name` assignment at the root or static `input:name` forwarding in a component. Unprefixed inputs, undeclared inputs, duplicate attributes, presence-only booleans, `id`, `class`, `style`, `slot`, and arbitrary host attributes are invalid. One use supplies at most 64 input attributes and 16 KiB of literal attribute bytes.
+`component` remains required. Except for `slot` routing on a direct child of another invocation, every other attribute must be an `input-*` attribute matching one declared input. A resource-reference target accepts direct caller-owned `resource:name` assignment or static `input:name` forwarding. A scalar state-reference target accepts a surface-local `state:name` assignment at the root or static `input:name` forwarding in a component. A [component device row](../HTMShell.Elements/repeat.md#component-device-rows) or [component channel row](../HTMShell.Elements/repeat.md#component-channel-rows) may instead receive supported `item:` fields. An action-reference target accepts a surface-local `action:name` assignment at the root or static `input:name` forwarding in a component. Unprefixed inputs, undeclared inputs, duplicate attributes, presence-only booleans, `id`, `class`, `style`, and arbitrary host attributes are invalid. One use supplies at most 64 input attributes and 16 KiB of literal attribute bytes.
 
 Renderable invocation children are accepted only when they route to a declared default or named slot. Inputs and projection remain separate contracts. See [slots](Slot.md).
 
@@ -119,6 +119,12 @@ Required values must be present at every use. Literal defaults are parsed and no
 Resolved instance maps preserve declaration order and are immutable. A defaulted literal and an explicitly supplied equivalent literal produce the same semantic input version. Invocation attribute order and raw equivalent spellings do not affect that version. Reference assignments and forwarding hops have distinct generation-safe value identities while sharing the underlying authorized source or action. Input values do not define component instance, descendant DOM, or scene identity.
 
 ## Local visibility
+
+Within a component, `state-text` (`span`, `p`, `output`), `state-token`
+(`div`, `span`, `section`) and `state-value` (`data`) own their displayed
+content. They accept only text or comments as children. Put a slot or another
+element beside the display, not inside it. A Boolean enabled binding on a
+button does not replace the button's label.
 
 The nearest component host exposes its map through:
 

@@ -93,11 +93,15 @@ Projection changes placement, not ownership.
 
 Root-document content retains root state, action, ID, reference, package, resource, stylesheet, and semantic ownership. Content originating in a parent component retains that parent component instance, nearest `input.*` host, and component stylesheet scope. Projected content never gains callee inputs, callee selector ownership, or the callee package resource base.
 
-Fallback belongs to the callee definition. It is cloned per callee instance, uses callee literal or resource-reference inputs, component stylesheets, and declared raster or simple SVG resource catalog, and remains subject to the component static profile. A fallback `<img src="input:name">` remains callee-owned while consuming the caller-owned source. Fallback cannot use ordinary relative images, SVG subresources or advanced references, CSS URL assets, fonts, or component-local IDs.
+Fallback belongs to the callee definition. It is cloned per callee instance, and follows the same [input rules](Input.md) as the rest of the definition. It can consume the callee’s literal, resource, state and action inputs, scoped styles and declared image resources. A fallback `<img src="input:name">` remains callee-owned while consuming the caller-owned source. Fallback cannot use ordinary relative images, SVG subresources or advanced references, CSS URL assets, fonts, or component-local IDs.
 
 Repeat and contextual-repeat declarations cannot cross a projection boundary.
 
 ## Identity, order, and layout
+
+The expanded document must fit within 256 levels of DOM nesting. A host or
+slot adds no level, but the elements inserted there and generated binding
+text count. This limit is independent of the 32-level component-use limit.
 
 A slot definition is identified by package snapshot generation, component definition identity, and slot name. Each invocation owns one distinct projection identity and semantic projection version per declared slot.
 

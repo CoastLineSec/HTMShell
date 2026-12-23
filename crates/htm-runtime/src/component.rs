@@ -3222,27 +3222,26 @@ pub(crate) fn build_component_catalog(
                 .slots
                 .iter()
                 .map(|declaration| {
-                    let (source_ordinal, fallback_node_count) =
-                        locate_unresolved_slot(&definition.nodes, declaration.name())
-                            .expect("declared slot was validated during parsing");
-                    ComponentSlotDefinition {
-                        declaration: declaration.clone(),
-                        source_ordinal,
-                        fallback_node_count,
-                        fallback_version: unresolved_slot_version(
-                            &definition.nodes,
-                            declaration.name(),
+                    locate_unresolved_slot(&definition.nodes, declaration).ok_or_else(|| {
+                        component_error(
+                            PackageErrorKind::ComponentSlotDefinitionMissing,
+                            definition.key.package_id(),
+                            &definition.logical_source,
+                            format!(
+                                "component `{}` has no insertion point for slot `{}`",
+                                definition.key,
+                                declaration.name()
+                            ),
                         )
-                        .into(),
-                    }
+                    })
                 })
-                .collect::<Vec<_>>();
-            (
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((
                 definition.key.clone(),
                 Arc::<[ComponentSlotDefinition]>::from(slots),
-            )
+            ))
         })
-        .collect();
+        .collect::<Result<_, PackageLoadError>>()?;
     let mut definitions = Vec::with_capacity(unresolved.len());
     let mut indices = BTreeMap::new();
     for unresolved in unresolved {
@@ -4482,14 +4481,9 @@ fn validate_component_input_consumer(
     }
     if kind != ComponentInputConsumerKind::BooleanEnabled
         && children.iter().any(|node| {
-            matches!(
+            !matches!(
                 node,
-                UnresolvedTemplateNode::Element { .. }
-                    | UnresolvedTemplateNode::ResourceImage { .. }
-                    | UnresolvedTemplateNode::InputResourceImage { .. }
-                    | UnresolvedTemplateNode::Use { .. }
-                    | UnresolvedTemplateNode::InputConsumer { .. }
-                    | UnresolvedTemplateNode::ActionConsumer { .. }
+                UnresolvedTemplateNode::Text { .. } | UnresolvedTemplateNode::Comment { .. }
             )
         })
     {
@@ -4932,78 +4926,42 @@ impl AssignableComponentNode for ComponentTemplateNode {
 
 fn locate_unresolved_slot(
     nodes: &[UnresolvedTemplateNode],
-    expected: &ComponentSlotName,
-) -> Option<(u32, usize)> {
+    declaration: &ComponentSlotDeclaration,
+) -> Option<ComponentSlotDefinition> {
     for node in nodes {
         match node {
             UnresolvedTemplateNode::Slot {
                 name,
                 fallback,
                 source_ordinal,
-            } if name == expected => return Some((*source_ordinal, fallback.len())),
+            } if name == declaration.name() => {
+                let mut version = String::from("component-slot-fallback-v3;");
+                let mut encoder = ComponentSemanticEncoder::new(&mut version);
+                encoder.field(name.as_str());
+                serialize_unresolved_nodes(fallback, &mut encoder);
+                return Some(ComponentSlotDefinition {
+                    declaration: declaration.clone(),
+                    source_ordinal: *source_ordinal,
+                    fallback_node_count: fallback.len(),
+                    fallback_version: version.into(),
+                });
+            }
             UnresolvedTemplateNode::Slot { .. } => {}
             UnresolvedTemplateNode::Element { children, .. }
             | UnresolvedTemplateNode::InputConsumer { children, .. }
             | UnresolvedTemplateNode::ActionConsumer { children, .. } => {
-                if let Some(found) = locate_unresolved_slot(children, expected) {
+                if let Some(found) = locate_unresolved_slot(children, declaration) {
                     return Some(found);
                 }
             }
-            UnresolvedTemplateNode::Use { children, .. } => {
-                // Invocation children are caller-owned and cannot define the callee slot.
-                if children
-                    .iter()
-                    .any(|child| matches!(child.node, UnresolvedTemplateNode::Slot { .. }))
-                {
-                    unreachable!("slot elements in invocation content are rejected");
-                }
-            }
+            // Invocation children are caller-owned and cannot define the callee slot.
+            UnresolvedTemplateNode::Use { .. } => {}
             UnresolvedTemplateNode::Text { .. } | UnresolvedTemplateNode::Comment { .. } => {}
             UnresolvedTemplateNode::ResourceImage { .. }
             | UnresolvedTemplateNode::InputResourceImage { .. } => {}
         }
     }
     None
-}
-
-fn unresolved_slot_version(
-    nodes: &[UnresolvedTemplateNode],
-    expected: &ComponentSlotName,
-) -> String {
-    fn find(
-        nodes: &[UnresolvedTemplateNode],
-        expected: &ComponentSlotName,
-        output: &mut String,
-    ) -> bool {
-        for node in nodes {
-            match node {
-                UnresolvedTemplateNode::Slot { name, fallback, .. } if name == expected => {
-                    output.push_str("component-slot-fallback-v3;");
-                    let mut encoder = ComponentSemanticEncoder::new(output);
-                    encoder.field(name.as_str());
-                    serialize_unresolved_nodes(fallback, &mut encoder);
-                    return true;
-                }
-                UnresolvedTemplateNode::Slot { .. } => {}
-                UnresolvedTemplateNode::Element { children, .. }
-                | UnresolvedTemplateNode::InputConsumer { children, .. }
-                | UnresolvedTemplateNode::ActionConsumer { children, .. } => {
-                    if find(children, expected, output) {
-                        return true;
-                    }
-                }
-                UnresolvedTemplateNode::Use { .. }
-                | UnresolvedTemplateNode::Text { .. }
-                | UnresolvedTemplateNode::Comment { .. }
-                | UnresolvedTemplateNode::ResourceImage { .. }
-                | UnresolvedTemplateNode::InputResourceImage { .. } => {}
-            }
-        }
-        false
-    }
-    let mut output = String::new();
-    let _ = find(nodes, expected, &mut output);
-    output
 }
 
 /// One length-framed encoder for component content and input signatures. Every
@@ -6178,7 +6136,9 @@ fn component_dependency_order(
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum State {
         Visiting,
-        Resolved,
+        // Longest remaining dependency path, in edges. A shared definition
+        // may later be reached with less depth left than on its first visit.
+        Resolved(usize),
     }
     fn visit(
         key: &ComponentDefinitionKey,
@@ -6188,15 +6148,19 @@ fn component_dependency_order(
         stack: &mut Vec<ComponentDefinitionKey>,
         order: &mut Vec<ComponentDefinitionKey>,
         depth: usize,
-    ) -> Result<(), PackageLoadError> {
-        if depth > MAX_COMPONENT_NESTING_DEPTH {
-            return Err(PackageLoadError::new(
+    ) -> Result<usize, PackageLoadError> {
+        let depth_error = || {
+            PackageLoadError::new(
                 PackageErrorKind::ComponentNestingLimit,
                 format!("component dependency depth exceeds {MAX_COMPONENT_NESTING_DEPTH}"),
-            ));
-        }
+            )
+        };
+        let remaining = MAX_COMPONENT_NESTING_DEPTH
+            .checked_sub(depth)
+            .ok_or_else(depth_error)?;
         match states.get(key) {
-            Some(State::Resolved) => return Ok(()),
+            Some(State::Resolved(height)) if *height > remaining => return Err(depth_error()),
+            Some(State::Resolved(height)) => return Ok(*height),
             Some(State::Visiting) => {
                 let start = stack.iter().position(|item| item == key).unwrap_or(0);
                 let mut cycle = stack[start..]
@@ -6219,8 +6183,9 @@ fn component_dependency_order(
                 format!("component definition `{key}` is absent"),
             )
         })?;
+        let mut height = 0;
         for dependency in definitions[*index].dependencies() {
-            visit(
+            let child_height = visit(
                 dependency,
                 definitions,
                 indices,
@@ -6229,11 +6194,12 @@ fn component_dependency_order(
                 order,
                 depth + 1,
             )?;
+            height = height.max(child_height + 1);
         }
         stack.pop();
-        states.insert(key.clone(), State::Resolved);
+        states.insert(key.clone(), State::Resolved(height));
         order.push(key.clone());
-        Ok(())
+        Ok(height)
     }
 
     let mut states = BTreeMap::new();
@@ -6510,13 +6476,22 @@ fn validate_prepared_expansion(
     fn visit(
         nodes: &[ComponentTemplateNode],
         state: &mut Expansion<'_>,
-        depth: usize,
+        parent_depth: usize,
         path: &mut Vec<u32>,
         current_inputs: &ValidationInputs,
         active_projections: Option<&ValidationProjections<'_>>,
     ) -> Result<(), PackageLoadError> {
-        fn add_expanded(state: &mut Expansion<'_>, count: usize) -> Result<(), PackageLoadError> {
-            state.expanded = state.expanded.checked_add(count).ok_or_else(|| {
+        fn add_expanded(state: &mut Expansion<'_>, depth: usize) -> Result<(), PackageLoadError> {
+            if depth > crate::adapter::MAX_DOM_DEPTH {
+                return Err(PackageLoadError::new(
+                    PackageErrorKind::DocumentDepthLimit,
+                    format!(
+                        "expanded document nesting exceeds {} levels",
+                        crate::adapter::MAX_DOM_DEPTH
+                    ),
+                ));
+            }
+            state.expanded = state.expanded.checked_add(1).ok_or_else(|| {
                 PackageLoadError::new(
                     PackageErrorKind::ComponentExpandedNodeLimit,
                     "expanded component node count overflowed",
@@ -6531,8 +6506,23 @@ fn validate_prepared_expansion(
             Ok(())
         }
 
-        for node in nodes {
-            add_expanded(state, 1)?;
+        // Walk ordinary DOM children iteratively. Only host and slot boundaries
+        // switch input scopes, and neither materializes an extra DOM level.
+        let mut pending = vec![(nodes, parent_depth)];
+        while let Some((siblings, parent_depth)) = pending.pop() {
+            let Some((node, rest)) = siblings.split_first() else {
+                continue;
+            };
+            if !rest.is_empty() {
+                pending.push((rest, parent_depth));
+            }
+            let depth = match node {
+                ComponentTemplateNode::Host { .. } | ComponentTemplateNode::Slot { .. } => {
+                    parent_depth
+                }
+                _ => parent_depth + 1,
+            };
+            add_expanded(state, depth)?;
             match node {
                 ComponentTemplateNode::ActionConsumer {
                     children,
@@ -6574,24 +6564,10 @@ fn validate_prepared_expansion(
                         }
                         increment_state_consumer_binding_count(&mut state.state_consumer_bindings)?;
                     }
-                    visit(
-                        children,
-                        state,
-                        depth,
-                        path,
-                        current_inputs,
-                        active_projections,
-                    )?;
+                    pending.push((children, depth));
                 }
                 ComponentTemplateNode::Element { children, .. } => {
-                    visit(
-                        children,
-                        state,
-                        depth,
-                        path,
-                        current_inputs,
-                        active_projections,
-                    )?;
+                    pending.push((children, depth));
                 }
                 ComponentTemplateNode::ResourceImage { .. }
                 | ComponentTemplateNode::InputResourceImage { .. } => {}
@@ -6639,16 +6615,9 @@ fn validate_prepared_expansion(
                     }
                     // Both literal and live consumers materialize a text child.
                     if *consumer_kind != ComponentInputConsumerKind::BooleanEnabled {
-                        add_expanded(state, 1)?;
+                        add_expanded(state, depth + 1)?;
                     }
-                    visit(
-                        children,
-                        state,
-                        depth,
-                        path,
-                        current_inputs,
-                        active_projections,
-                    )?;
+                    pending.push((children, depth));
                 }
                 ComponentTemplateNode::Host {
                     reference,
@@ -6658,13 +6627,13 @@ fn validate_prepared_expansion(
                     source_ordinal,
                     ..
                 } => {
-                    let next_depth = depth.checked_add(1).ok_or_else(|| {
+                    let component_depth = path.len().checked_add(1).ok_or_else(|| {
                         PackageLoadError::new(
                             PackageErrorKind::ComponentNestingLimit,
                             "component nesting depth overflowed",
                         )
                     })?;
-                    if next_depth > MAX_COMPONENT_NESTING_DEPTH {
+                    if component_depth > MAX_COMPONENT_NESTING_DEPTH {
                         return Err(PackageLoadError::new(
                             PackageErrorKind::ComponentNestingLimit,
                             format!(
@@ -6672,7 +6641,7 @@ fn validate_prepared_expansion(
                             ),
                         ));
                     }
-                    state.maximum_depth = state.maximum_depth.max(next_depth);
+                    state.maximum_depth = state.maximum_depth.max(component_depth);
                     state.instances = state.instances.checked_add(1).ok_or_else(|| {
                         PackageLoadError::new(
                             PackageErrorKind::ComponentInstanceLimit,
@@ -6720,7 +6689,7 @@ fn validate_prepared_expansion(
                     visit(
                         &definition.nodes,
                         state,
-                        next_depth,
+                        depth,
                         path,
                         &child_inputs,
                         Some(&projection_context),

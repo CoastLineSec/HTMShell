@@ -1401,6 +1401,46 @@ fn export_instance_reference_and_nesting_limits_are_enforced() {
 }
 
 #[test]
+fn component_dependency_depth_applies_to_unused_exports_in_both_orders() {
+    let fixture = Fixture::new();
+    for depth in [MAX_COMPONENT_NESTING_DEPTH, MAX_COMPONENT_NESTING_DEPTH + 1] {
+        let names = (0..depth)
+            .map(|index| format!("level-{index:02}"))
+            .collect::<Vec<_>>();
+        let mut exports = names
+            .iter()
+            .map(|name| export(name, "components/chain.html"))
+            .collect::<Vec<_>>();
+        let templates = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let content = match names.get(index + 1) {
+                    Some(child) => format!(r#"<htm-use component="{child}"></htm-use>"#),
+                    None => "<span>leaf</span>".into(),
+                };
+                definition(name, &content)
+            })
+            .collect::<String>();
+        fixture.write("components/chain.html", templates);
+        for _ in 0..2 {
+            // Deliberately do not instantiate the chain. Export validation
+            // must enforce its own limit independently of root expansion.
+            fixture.write_shell("[]", &format!("[{}]", exports.join(",")), "<main></main>");
+            let result = PackageSnapshotLoader::new().build_headless_candidate(&fixture.root);
+            if depth == MAX_COMPONENT_NESTING_DEPTH {
+                result.unwrap();
+            } else {
+                assert!(
+                    matches!(result, Err(error) if error.kind() == PackageErrorKind::ComponentNestingLimit)
+                );
+            }
+            exports.reverse();
+        }
+    }
+}
+
+#[test]
 fn component_graph_export_limit_is_exact() {
     let fixture = Fixture::new();
     let dependency_count = MAX_COMPONENT_EXPORTS_PER_GRAPH / MAX_COMPONENT_EXPORTS_PER_PACKAGE;
@@ -1458,6 +1498,49 @@ fn component_graph_export_limit_is_exact() {
             .kind(),
         PackageErrorKind::ComponentGraphExportLimit
     );
+}
+
+#[test]
+fn expanded_dom_depth_counts_projected_and_generated_text_before_publication() {
+    let fixture = Fixture::new();
+    fixture.write_shell(
+        "[]",
+        r#"[{"name":"frame-wrap","source":"frame.html",
+             "inputs":[{"name":"label","type":"string","default":"Ready"}],
+             "slots":[{"name":"default","required":false}]}]"#,
+        "",
+    );
+    fixture.write(
+        "frame.html",
+        definition(
+            "frame-wrap",
+            &format!(
+                r#"{}<slot><span data-htm-element="state-text" data-htm-bind="input.label"></span></slot>{}"#,
+                "<div>".repeat(28),
+                "</div>".repeat(28),
+            ),
+        ),
+    );
+
+    // html + body + nine sets of 28 divs + span + text = 256 levels.
+    // Neither htm-use nor slot contributes a materialized node.
+    let mut loader = PackageSnapshotLoader::new();
+    for content in ["<span>Assigned</span>", ""] {
+        let nested = format!(
+            "{}{content}{}",
+            r#"<htm-use component="frame-wrap">"#.repeat(9),
+            "</htm-use>".repeat(9),
+        );
+        fixture.write("index.html", format!("<html><body>{nested}</body></html>"));
+        let current = loader.load_headless(&fixture.root).unwrap();
+        fixture.write(
+            "index.html",
+            format!("<html><body><main>{nested}</main></body></html>"),
+        );
+        let error = loader.load_headless(&fixture.root).unwrap_err();
+        assert_eq!(error.kind(), PackageErrorKind::DocumentDepthLimit);
+        assert!(Arc::ptr_eq(loader.current().unwrap(), &current));
+    }
 }
 
 #[test]

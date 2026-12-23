@@ -441,6 +441,51 @@ fn input_consumers_are_local_typed_and_non_subscribing() {
 }
 
 #[test]
+fn display_inputs_cannot_swallow_a_declared_slot_or_its_resource_fallback() {
+    let fixture = Fixture::new();
+    let export = r#"{
+        "name":"status-card","source":"components/card.html",
+        "slots":[{"name":"default","required":false}],
+        "inputs":[
+            {"name":"label","type":"string","default":"Ready"},
+            {"name":"count","type":"number","default":1},
+            {"name":"status","type":"state-reference","valueType":"token","required":true},
+            {"name":"enabled","type":"state-reference","valueType":"boolean","required":true},
+            {"name":"icon","type":"resource-reference","resourceTypes":["svg"],"required":true}
+        ]
+    }"#;
+    // Buttons keep their children; this slot and its fallback must survive.
+    let valid = r#"<button data-htm-enabled-bind="input.enabled"><slot><img src="input:icon"></slot></button>"#;
+    let mut loader = PackageSnapshotLoader::new();
+    fixture.write_package(export, valid, "");
+    let first = loader.load_headless(&fixture.root).unwrap();
+    assert_eq!(
+        first.components().definitions()[0].slots()[0].fallback_node_count(),
+        1
+    );
+    for (tag, consumer, input) in [
+        ("span", "state-text", "label"),
+        ("span", "state-token", "status"),
+        ("data", "state-value", "count"),
+    ] {
+        for child in ["<slot></slot>", r#"<slot><img src="input:icon"></slot>"#] {
+            let invalid = format!(
+                r#"<{tag} data-htm-element="{consumer}" data-htm-bind="input.{input}">{child}</{tag}>"#
+            );
+            fixture.write_package(export, &invalid, "");
+            assert_eq!(
+                loader
+                    .build_headless_candidate(&fixture.root)
+                    .unwrap_err()
+                    .kind(),
+                PackageErrorKind::ComponentInputConsumerTypeMismatch
+            );
+            assert!(Arc::ptr_eq(loader.current().unwrap(), &first));
+        }
+    }
+}
+
+#[test]
 fn nested_components_resolve_only_their_own_literal_inputs() {
     let fixture = Fixture::new();
     fixture.write(
