@@ -130,7 +130,8 @@ impl ElementCx<'_, '_> {
                 let y1 = oy + h - bottom;
 
                 if x1 <= x0 || y1 <= y0 {
-                    return None;
+                    // An empty inset clips the whole subtree. None disables clipping.
+                    return Some(BezPath::new());
                 }
 
                 // TODO: Support border-radius on inset()

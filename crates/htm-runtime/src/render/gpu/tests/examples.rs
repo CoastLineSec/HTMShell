@@ -3,6 +3,40 @@ use super::*;
 
 #[test]
 #[ignore = "requires a physical Vulkan or GLES adapter; run serially"]
+fn hardware_empty_inset_clips_hide_and_restore_paint() {
+    let mut renderer = VelloOffscreenRenderer::new(false).expect("physical GPU adapter");
+    assert_ne!(renderer.info().device_type, "Cpu");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/empty-inset");
+    let mut live =
+        LiveDocument::load_surface_document(&root, "panel.html", LiveDocumentKind::Panel, 600, 200)
+            .unwrap();
+    let request = crate::LiveRenderRequest::new(600, 200, crate::LIVE_SCALE_DENOMINATOR).unwrap();
+    for step in 0..3 {
+        match step {
+            1 => assert!(live.pointer_move(90.0, 90.0).unwrap()),
+            2 => assert!(live.pointer_leave()),
+            _ => {}
+        }
+        let frame = live
+            .prepare_gpu_pending_for(request, 44, 1)
+            .unwrap()
+            .unwrap();
+        let pixels = render_gpu_frame(&mut renderer, &frame);
+        let sample = |x: usize| &pixels[(90 * 600 + x) * 4..][..4];
+        let red = [255, 0, 0, 255];
+        let blue = [0, 0, 255, 255];
+        assert_eq!(sample(90), if step == 1 { blue } else { red });
+        assert_eq!(sample(38), [0, 255, 0, 255]);
+        for x in [178, 230, 370, 510] {
+            assert_eq!(sample(x), blue, "step {step} at {x}");
+        }
+        live.accept_gpu_frame(frame);
+    }
+    assert_eq!(renderer.statistics().fallback_requests, 0);
+}
+
+#[test]
+#[ignore = "requires a physical Vulkan or GLES adapter; run serially"]
 fn hardware_all_manifest_examples_render_both_documents_across_replacement() {
     struct ExampleFrame {
         surface: RenderSurfaceId,

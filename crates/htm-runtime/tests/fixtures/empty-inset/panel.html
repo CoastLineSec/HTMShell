@@ -1,0 +1,20 @@
+<!doctype html>
+<style>
+  html, body { margin: 0; background: black }
+  button, section { position: absolute; top: 40px; width: 100px; height: 100px; z-index: 2 }
+  button { padding: 0; border: 0; background: red; outline: 4px solid lime }
+  #back { left: 40px; width: 520px; z-index: 1; background: blue; outline: none }
+  #overlay-toggle { left: 40px; clip-path: none }
+  #overlay-toggle:hover { clip-path: inset(50%) }
+  section { left: 150px; transform: translateX(30px); clip-path: inset(0 50%) }
+  section button { top: 0; left: 0 }
+  #flat { left: 320px; clip-path: inset(50% 0) }
+  #overlap { left: 460px; clip-path: inset(60%) }
+</style>
+<body id="panel-root">
+  <button id="back" data-htm-element="action-button" data-htm-action="power_profile.set_balanced"></button>
+  <button id="overlay-toggle" data-htm-element="action-button" data-htm-action="overlay.toggle"></button>
+  <section><button id="child" data-htm-element="action-button" data-htm-action="overlay.toggle"></button></section>
+  <button id="flat" data-htm-element="action-button" data-htm-action="overlay.toggle"></button>
+  <button id="overlap" data-htm-element="action-button" data-htm-action="overlay.toggle"></button>
+</body>

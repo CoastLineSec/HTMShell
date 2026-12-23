@@ -24,6 +24,11 @@ override visibility inside it. A child lifted into another stacking context
 is visited through its actual paint parent.
 
 Basic-shape clipping follows the locked painter, not a broader browser profile.
+If the opposing edges of an `inset()` meet or overlap on either axis, the
+clip is empty. Unlike `clip-path: none`, this hides the element's contents and
+descendants and lets clicks reach controls underneath. The element's own
+outline can still paint, but a descendant's outline is clipped.
+
 Its current limitations include unrounded `inset(... round ...)` clipping and
 nonzero polygon fill. Unsupported URL clips and unsupported radius variants do
 not gain support through interaction or retained-scene metadata.

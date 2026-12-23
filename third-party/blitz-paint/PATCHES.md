@@ -9,11 +9,18 @@ Upstream source:
 - The original crate manifest is retained as `Cargo.toml.orig`.
 
 All source files are copied from that revision. The only source changes are in
-`src/lib.rs` and `src/render.rs`.
+`src/lib.rs`, `src/render.rs`, and `src/render/clip_path.rs`.
+
+## Empty inset clips
+
+When the opposing edges of an `inset()` meet or overlap, the clip conversion
+returns an empty path instead of no clip. Both recording modes keep the clip
+layer around the element and its descendants. This preserves the painter's
+separate own-outline pass and does not skip any nested filter commands.
 
 ## Complete SourceGraphic recording
 
-The ordinary `paint_scene` API retains the pinned painter's behavior. It
+The ordinary `paint_scene` API retains the pinned painter's culling policy. It
 delegates with default `PaintOptions`, whose `disable_culling` flag is false.
 
 The opt-in `paint_scene_with_options` API accepts

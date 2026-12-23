@@ -110,7 +110,8 @@ fn basic_shape_to_path(shape: &BasicShape, reference_box: ReferenceBox) -> Optio
             let y1 = oy + h - bottom;
 
             if x1 <= x0 || y1 <= y0 {
-                return None;
+                // Match the painter: an empty inset rejects every hit, unlike no clip.
+                return Some(BezPath::new());
             }
 
             // Match the pinned painter, which does not round inset() corners.
