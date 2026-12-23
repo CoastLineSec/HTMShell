@@ -41,6 +41,13 @@ such a panel or `#overlay-status` in such an overlay. Include initial text
 inside these elements, not just nested tags. The same applies to optional
 `#surface-id-label` and `#output-label` if present.
 
+On these older documents the host keeps `panel` on `#panel-root` and
+toggles `open` with the overlay. It keeps `overlay-card` on `#overlay-card`
+and sets `activated` when the activation count is positive. Other class
+tokens, such as `compact` in `class="panel compact"`, stay in place.
+Use class selectors rather than relying on exact class order or spacing.
+Documents with registered built-ins use their bindings instead.
+
 ## Panels
 
 A panel uses the layer-shell top layer and the top edge. Its `thickness` is a logical height. When `reserveSpace` is true, the compositor reserves that height for the panel.

@@ -48,6 +48,10 @@ A panel is a persistent top-edge layer-shell surface created on every eligible o
 
 ## Notes
 
+For [plain legacy markup](../../guide/surfaces.md#required-live-markup),
+the host maintains `panel` and `open` on `#panel-root` without removing
+other classes.
+
 The surface uses the top layer and top, left, and right anchors. Width is compositor-selected. Keyboard interactivity is disabled.
 
 Every output owns an independent parsed document, protocol role, input state, buffer pool, and frame schedule. The panel remains mapped while its overlay opens or closes.

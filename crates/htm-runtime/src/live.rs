@@ -42,6 +42,8 @@ use std::time::Instant;
 mod input_region;
 #[cfg(test)]
 mod input_region_tests;
+#[cfg(test)]
+mod legacy_tests;
 mod markup;
 mod pointer;
 
@@ -4361,10 +4363,7 @@ impl LiveDocument {
             format!("Overlay closed · {last_action}")
         };
         self.set_text("#panel-status", &text)?;
-        self.set_class(
-            "#panel-root",
-            if overlay_open { "panel open" } else { "panel" },
-        )?;
+        self.set_legacy_classes("#panel-root", "panel", "open", overlay_open)?;
         self.resolve();
         Ok(true)
     }
@@ -4386,13 +4385,11 @@ impl LiveDocument {
             "#overlay-status",
             &format!("Activated {activation_count} time(s) · {last_action}"),
         )?;
-        self.set_class(
+        self.set_legacy_classes(
             "#overlay-card",
-            if activation_count == 0 {
-                "overlay-card"
-            } else {
-                "overlay-card activated"
-            },
+            "overlay-card",
+            "activated",
+            activation_count > 0,
         )?;
         self.resolve();
         Ok(true)
@@ -4445,6 +4442,38 @@ impl LiveDocument {
         let parent = required_selector(&self.document, selector)?;
         let text = text_target(&self.document, parent, selector)?;
         self.document.mutate().set_node_text(text, value);
+        Ok(())
+    }
+
+    /// Legacy shells share the root's class list with the author. Read it
+    /// from this document, never a cached or previous generation's root.
+    fn set_legacy_classes(
+        &mut self,
+        selector: &str,
+        base: &str,
+        state: &str,
+        active: bool,
+    ) -> Result<(), RuntimeError> {
+        let slot = required_selector(&self.document, selector)?;
+        let identity = self.identities.identity_for_slot(&self.document, slot)?;
+        let current = self
+            .document
+            .get_node(slot)
+            .and_then(|node| node.element_data())
+            .and_then(|element| element.attr(local_name!("class")))
+            .unwrap_or_default();
+        let mut classes = String::from(base);
+        for token in current.split_ascii_whitespace() {
+            if token != base && token != state {
+                classes.push(' ');
+                classes.push_str(token);
+            }
+        }
+        if active {
+            classes.push(' ');
+            classes.push_str(state);
+        }
+        self.apply_attribute_to_node(identity, "class", Some(&classes))?;
         Ok(())
     }
 

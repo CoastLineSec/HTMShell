@@ -44,6 +44,10 @@ An overlay is a transient, output-local layer-shell surface.
 
 ## Notes
 
+For [plain legacy markup](../../guide/surfaces.md#required-live-markup),
+the host maintains `overlay-card` and `activated` on `#overlay-card`
+without removing other classes.
+
 The surface uses the overlay layer, all four anchors, no exclusive zone, and no keyboard interactivity. The compositor selects its full-output logical size.
 
 The input region is one axis-aligned rectangle enclosing the transformed

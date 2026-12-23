@@ -171,6 +171,42 @@ fn replacement_preserves_open_state_and_activations_but_drops_a_press() {
 }
 
 #[test]
+fn replacement_restores_host_state_on_the_new_legacy_classes_only() {
+    let (fixture, mut state) = recovery_fixture(true, 0, 0);
+    output(&mut state, 11);
+    let owner = state.output_instances[0].panel_owner;
+    let index = state.surface_index_by_owner(owner).unwrap();
+    state.surfaces[index].configures.receive(400, 40);
+    for (class, expected) in [("compact", [255, 0, 0, 255]), ("wide", [0, 255, 0, 255])] {
+        std::fs::write(
+            fixture.0.join("panel.html"),
+            format!(
+                r#"<!doctype html>
+            <style>
+              body {{margin:0;background:black}} main {{height:40px}}
+              .panel.wide.open {{background:lime}}
+              .panel.compact.open {{background:red}}
+            </style>
+            <main id="panel-root" class="{class}">
+              <span id="panel-status">Ready</span><button id="overlay-toggle">Details</button>
+            </main>"#
+            ),
+        )
+        .unwrap();
+        let next = state.prepare_replacement().unwrap();
+        state.commit_replacement(next).unwrap();
+        let frame = state.surfaces[index]
+            .runtime
+            .as_mut()
+            .unwrap()
+            .render()
+            .unwrap();
+        let i = (35 * frame.buffer_width as usize + 380) * 4;
+        assert_eq!(&frame.premultiplied_rgba[i..i + 4], &expected);
+    }
+}
+
+#[test]
 fn replacement_rehits_the_focused_point_not_the_previous_button() {
     let (fixture, mut state) = recovery_fixture(true, 0, 0);
     output(&mut state, 11);
