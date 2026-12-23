@@ -884,11 +884,12 @@ impl NumericValue {
             Self::Integer(value) => value as f64,
             Self::Decimal(value) => value,
         };
-        if !value.is_finite() || value < 0.0 {
+        let percent = value * 100.0;
+        if !percent.is_finite() || value < 0.0 {
             return Err(ValueFormatError::OutOfRange);
         }
         Ok(FormattedValue {
-            display: format!("{:.0}%", value * 100.0),
+            display: format!("{percent:.0}%"),
             value: Some(canonical_decimal(value)),
         })
     }
@@ -942,7 +943,9 @@ fn format_number(
         }
         StateValueFormat::Power => format!("{value:.1} W"),
         StateValueFormat::Duration => {
-            if value < 0.0 || value > u64::MAX as f64 {
+            // u64::MAX rounds up to 2^64 as an f64; casting that value
+            // back would silently saturate to a different duration.
+            if !(0.0..u64::MAX as f64).contains(&value) {
                 return Err(ValueFormatError::OutOfRange);
             }
             format_duration(value.round() as u64)
@@ -1086,6 +1089,25 @@ impl PipeWireDocumentDemand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numeric_formatting_rejects_nonrepresentable_scaled_results() {
+        assert_eq!(
+            NumericValue::Decimal(f64::MAX).format_volume(StateValueFormat::Percent),
+            Err(ValueFormatError::OutOfRange)
+        );
+        assert_eq!(
+            NumericValue::Decimal(u64::MAX as f64).format(StateValueFormat::Duration),
+            Err(ValueFormatError::OutOfRange)
+        );
+        assert_eq!(
+            NumericValue::Decimal(2.5)
+                .format_volume(StateValueFormat::Percent)
+                .unwrap()
+                .display,
+            "250%"
+        );
+    }
 
     #[test]
     fn numeric_formats_are_finite_and_deterministic() {

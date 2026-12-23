@@ -145,6 +145,12 @@ replaces it. Link-state and relation-label updates retain graph clone identity.
 
 Instances are inserted before the retained template marker. Source keys and document generations provide identity. A property update preserves the item subtree. Insertions, removals, and deterministic moves are incremental.
 
+The runtime checks row keys, contextual generations, numeric projections,
+clone limits and enabled monitor counts before applying a provider batch.
+For example, duplicate channel keys under one node reject the update before
+new scalar labels can appear beside stale rows. Two different nodes may each
+have a channel with the same key.
+
 The current limits are 32 top-level repeats per document, 16,384 source items
 per repeat, 64 registered descendants per template, depth 32, 4,096 cloned
 nodes per repeat, and 16,384 cloned nodes per document. A document may contain at

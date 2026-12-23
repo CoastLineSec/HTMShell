@@ -3332,7 +3332,7 @@ impl LiveDocument {
         if !self.accepts_state_provider_versions(batch.versions) {
             return Ok(ProviderBatchUpdate::default());
         }
-        self.validate_provider_batch(&batch)?;
+        let repeat_plans = self.validate_provider_batch(&batch)?;
         if !self.record_state_provider_versions(batch.versions) {
             return Ok(ProviderBatchUpdate::default());
         }
@@ -3345,8 +3345,8 @@ impl LiveDocument {
                 .changed_elements
                 .saturating_add(values.changed_elements)
                 .saturating_add(booleans.changed_elements);
-            for repeat in batch.repeats {
-                let mutation = self.apply_repeat_source(repeat)?;
+            for (repeat, plan) in batch.repeats.iter().zip(repeat_plans) {
+                let mutation = self.apply_repeat_plan(repeat, plan)?;
                 changed = changed
                     .saturating_add(mutation.insertions)
                     .saturating_add(mutation.removals)
@@ -3382,7 +3382,10 @@ impl LiveDocument {
         result
     }
 
-    fn validate_provider_batch(&self, batch: &ProviderUpdateBatch<'_>) -> Result<(), RuntimeError> {
+    fn validate_provider_batch(
+        &self,
+        batch: &ProviderUpdateBatch<'_>,
+    ) -> Result<Vec<Vec<String>>, RuntimeError> {
         let mut seen = BTreeSet::new();
         for (key, kind) in batch
             .text
@@ -3465,6 +3468,7 @@ impl LiveDocument {
             self.validate_clock_output(clock.identity, clock.enabled)?;
         }
         let mut repeats = BTreeSet::new();
+        let mut plans = Vec::new();
         let mut budget = None;
         for repeat in batch.repeats {
             if !repeats.insert(repeat.source) {
@@ -3473,9 +3477,9 @@ impl LiveDocument {
                 ));
             }
             let budget = budget.get_or_insert_with(|| self.repeat_projection_budget());
-            self.repeat_projection_plan(repeat, budget)?;
+            plans.push(self.repeat_projection_plan(repeat, budget)?);
         }
-        Ok(())
+        Ok(plans)
     }
 
     pub fn apply_bound_text(
@@ -3896,7 +3900,7 @@ impl LiveDocument {
         }
         let mut keys = BTreeSet::new();
         for item in &snapshot.items {
-            if item.key.is_empty() || !keys.insert(item.key.clone()) {
+            if item.key.is_empty() || !keys.insert(item.key.as_str()) {
                 return Err(RuntimeError::InvalidMutationTarget(format!(
                     "repeat source `{}` contains an empty or duplicate item key",
                     snapshot.source.as_str()
@@ -3909,6 +3913,13 @@ impl LiveDocument {
             .filter(|(_, repeat)| repeat.declaration.source == snapshot.source)
             .map(|(id, _)| id.clone())
             .collect();
+        // All repeated monitors belong to pipewire.nodes. Count the desired
+        // rows of every template alongside the non-repeated declarations.
+        let mut enabled_peaks = self
+            .peak_monitors
+            .values()
+            .filter(|monitor| monitor.enabled)
+            .count();
         for repeat_id in &repeat_ids {
             let repeat = &self.repeats[repeat_id];
             if snapshot.source_generation < repeat.source_generation {
@@ -3932,8 +3943,16 @@ impl LiveDocument {
                     &repeat.declaration.descendants,
                     &snapshot.items,
                 )?;
+            } else {
+                validate_repeat_numeric_projections(
+                    &repeat.declaration.descendants,
+                    &snapshot.items,
+                )?;
             }
-            Self::plan_contextual_component_rows(repeat, snapshot, budget)?;
+            if !repeat.declaration.peak_monitors.is_empty() {
+                enabled_peaks = Self::project_enabled_peaks(repeat, snapshot, enabled_peaks)?;
+            }
+            Self::plan_contextual_rows(repeat, snapshot, budget)?;
             budget.nodes = budget
                 .nodes
                 .checked_sub(current)
@@ -3941,37 +3960,59 @@ impl LiveDocument {
                 .ok_or_else(|| {
                     RuntimeError::LimitExceeded("projected repeat node count overflow".into())
                 })?;
+            // Templates reconcile in this same order. Check intermediate
+            // allocations too, before a later template can release its rows.
+            budget.validate(snapshot.source)?;
         }
-        budget.validate(snapshot.source)?;
         Ok(repeat_ids)
     }
 
-    fn plan_contextual_component_rows(
+    fn project_enabled_peaks(
+        repeat: &LiveRepeat,
+        snapshot: &RepeatSourceSnapshot,
+        enabled: usize,
+    ) -> Result<usize, RuntimeError> {
+        let authored_enabled = repeat
+            .declaration
+            .peak_monitors
+            .iter()
+            .filter(|monitor| monitor.enabled)
+            .count();
+        let enabled = snapshot.items.iter().try_fold(enabled, |count, item| {
+            let retained = if repeat.source_generation == snapshot.source_generation {
+                repeat.items.get(&item.key)
+            } else {
+                None
+            };
+            let item_enabled = retained.map_or(authored_enabled, |item| {
+                item.peak_monitors
+                    .values()
+                    .filter(|monitor| monitor.enabled)
+                    .count()
+            });
+            count.checked_add(item_enabled).ok_or_else(|| {
+                RuntimeError::LimitExceeded("enabled peak monitor count overflow".into())
+            })
+        })?;
+        if enabled > crate::MAX_PIPEWIRE_ENABLED_PEAK_MONITORS_PER_DOCUMENT {
+            return Err(RuntimeError::LimitExceeded(format!(
+                "repeat projection would exceed the document limit of {} enabled peak monitors",
+                crate::MAX_PIPEWIRE_ENABLED_PEAK_MONITORS_PER_DOCUMENT
+            )));
+        }
+        Ok(enabled)
+    }
+
+    fn plan_contextual_rows(
         repeat: &LiveRepeat,
         snapshot: &RepeatSourceSnapshot,
         budget: &mut RepeatProjectionBudget,
     ) -> Result<(), RuntimeError> {
-        if repeat.contextual_components.is_empty() {
-            return Ok(());
-        }
-        let replace_parent =
-            repeat.source_generation != 0 && repeat.source_generation != snapshot.source_generation;
+        let replace_parent = repeat.source_generation != snapshot.source_generation;
         // A child key belongs to a single parent incarnation and marker; a
         // key shared by another parent is intentionally a different row.
         for declaration in &repeat.declaration.contextual_repeats {
             let component = repeat.contextual_components.get(&declaration.id);
-            let current = repeat.items.values().try_fold(0usize, |count, parent| {
-                count
-                    .checked_add(
-                        parent
-                            .contextual_repeats
-                            .get(&declaration.id)
-                            .map_or(0, |nested| nested.items.len()),
-                    )
-                    .ok_or_else(|| {
-                        RuntimeError::LimitExceeded("contextual item count overflow".into())
-                    })
-            })?;
             let mut desired = 0usize;
             for parent in &snapshot.items {
                 let Some(nested) = parent.contextual(declaration.source) else {
@@ -3987,16 +4028,24 @@ impl LiveDocument {
                         .map_or(0, |prior| prior.source_generation)
                 };
                 validate_contextual_snapshot(declaration.source, old_generation, nested)?;
-                validate_contextual_component_projections(
-                    declaration,
-                    &nested.items,
-                    component.is_some(),
-                )?;
+                validate_contextual_projections(declaration, &nested.items, component.is_some())?;
                 desired = desired.checked_add(nested.items.len()).ok_or_else(|| {
                     RuntimeError::LimitExceeded("contextual item count overflow".into())
                 })?;
             }
             if let Some(component) = component {
+                let current = repeat.items.values().try_fold(0usize, |count, parent| {
+                    count
+                        .checked_add(
+                            parent
+                                .contextual_repeats
+                                .get(&declaration.id)
+                                .map_or(0, |nested| nested.items.len()),
+                        )
+                        .ok_or_else(|| {
+                            RuntimeError::LimitExceeded("contextual item count overflow".into())
+                        })
+                })?;
                 budget.replace_rows(component, current, desired)?;
             }
         }
@@ -4007,9 +4056,17 @@ impl LiveDocument {
         &mut self,
         snapshot: &RepeatSourceSnapshot,
     ) -> Result<RepeatMutation, RuntimeError> {
-        let started = Instant::now();
         let repeat_ids =
             self.repeat_projection_plan(snapshot, &mut self.repeat_projection_budget())?;
+        self.apply_repeat_plan(snapshot, repeat_ids)
+    }
+
+    fn apply_repeat_plan(
+        &mut self,
+        snapshot: &RepeatSourceSnapshot,
+        repeat_ids: Vec<String>,
+    ) -> Result<RepeatMutation, RuntimeError> {
+        let started = Instant::now();
         let mut total = RepeatMutation::default();
         for repeat_id in repeat_ids {
             let update = self.reconcile_repeat(&repeat_id, snapshot)?;
@@ -4293,63 +4350,10 @@ impl LiveDocument {
                 repeat.source_generation
             )));
         }
-        let desired_repeat_nodes = Self::desired_repeat_node_count(&repeat.declaration, snapshot)?;
-        if desired_repeat_nodes > MAX_CLONED_NODES_PER_REPEAT {
-            return Err(RuntimeError::LimitExceeded(format!(
-                "repeat clone would exceed the per-repeat node limit of {MAX_CLONED_NODES_PER_REPEAT}"
-            )));
-        }
-        let desired_document_nodes = self
-            .total_repeated_nodes()
-            .checked_add(desired_repeat_nodes)
-            .ok_or_else(|| RuntimeError::LimitExceeded("repeated node count overflow".into()))?;
-        if desired_document_nodes > MAX_CLONED_NODES_PER_DOCUMENT {
-            return Err(RuntimeError::LimitExceeded(format!(
-                "repeat clone would exceed the document node limit of {MAX_CLONED_NODES_PER_DOCUMENT}"
-            )));
-        }
-        if repeat.declaration.source == RepeatSource::PipeWireNodes {
-            let source_replacement = repeat.source_generation != 0
-                && repeat.source_generation != snapshot.source_generation;
-            let authored_enabled = repeat
-                .declaration
-                .peak_monitors
-                .iter()
-                .filter(|monitor| monitor.enabled)
-                .count();
-            let repeated_enabled = snapshot.items.iter().try_fold(0usize, |count, item| {
-                let item_enabled = if source_replacement {
-                    authored_enabled
-                } else {
-                    repeat
-                        .items
-                        .get(&item.key)
-                        .map_or(authored_enabled, |item| {
-                            item.peak_monitors
-                                .values()
-                                .filter(|monitor| monitor.enabled)
-                                .count()
-                        })
-                };
-                count.checked_add(item_enabled).ok_or_else(|| {
-                    RuntimeError::LimitExceeded("enabled peak monitor count overflow".into())
-                })
-            })?;
-            let enabled = self
-                .enabled_peak_monitor_count()
-                .checked_add(repeated_enabled)
-                .ok_or_else(|| {
-                    RuntimeError::LimitExceeded("enabled peak monitor count overflow".into())
-                })?;
-            if enabled > crate::MAX_PIPEWIRE_ENABLED_PEAK_MONITORS_PER_DOCUMENT {
-                return Err(RuntimeError::LimitExceeded(format!(
-                    "repeat projection would exceed the document limit of {} enabled peak monitors",
-                    crate::MAX_PIPEWIRE_ENABLED_PEAK_MONITORS_PER_DOCUMENT
-                )));
-            }
-        }
+        // Clone and monitor budgets were checked across all templates before
+        // any row, scalar projection, or provider version was updated.
         let mut update = RepeatMutation::default();
-        if repeat.source_generation != 0 && repeat.source_generation != snapshot.source_generation {
+        if repeat.source_generation != snapshot.source_generation {
             let old_keys = repeat.order.clone();
             for key in old_keys {
                 self.remove_repeat_item(repeat, &key)?;
@@ -4915,7 +4919,7 @@ impl LiveDocument {
             snapshot,
         )?;
         let mut changed = 0usize;
-        if repeat.source_generation != 0 && repeat.source_generation != snapshot.source_generation {
+        if !repeat.items.is_empty() && repeat.source_generation != snapshot.source_generation {
             if repeat.declaration.source == crate::ContextualRepeatSource::Channels {
                 self.measurements.channel_layout_replacements = self
                     .measurements
@@ -6089,7 +6093,7 @@ fn validate_device_component_projections(
     validate_repeat_numeric_projections(descendants, items)
 }
 
-fn validate_contextual_component_projections(
+fn validate_contextual_projections(
     declaration: &crate::ContextualRepeatDeclaration,
     items: &[RepeatItemSnapshot],
     typed: bool,
@@ -6156,7 +6160,7 @@ fn validate_repeat_numeric_projections(
             };
             formatted.map_err(|_| {
                 RuntimeError::InvalidMutationTarget(
-                    "component repeat snapshot contains an invalid numeric projection".into(),
+                    "repeat snapshot contains an invalid numeric projection".into(),
                 )
             })?;
         }
@@ -7423,6 +7427,128 @@ mod tests {
             links: None,
             link_groups: None,
         }
+    }
+
+    #[test]
+    fn plain_repeat_batch_validates_rows_and_shared_limits_before_advancing_state() {
+        let root = std::env::temp_dir().join(format!(
+            "htmshell-plain-repeat-preflight-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let template = |id: &str| {
+            format!(
+                r#"
+          <template id="{id}" data-htm-element="repeat" data-htm-source="pipewire.nodes">
+            <article>
+              <section data-htm-element="peak-monitor" data-htm-local-id="monitor" data-htm-enabled="true"></section>
+              <data data-htm-element="state-value" data-htm-local-id="volume" data-htm-bind="item.volume" data-htm-format="percent"></data>
+              <template data-htm-element="repeat" data-htm-source="item.channels">
+                <div>
+                  <data data-htm-element="state-value" data-htm-local-id="volume" data-htm-bind="item.volume" data-htm-format="percent"></data>
+                </div>
+              </template>
+            </article>
+          </template>"#
+            )
+        };
+        std::fs::write(root.join("panel.html"), format!(r#"<!doctype html><html><body>
+            <main id="panel-root">
+              <button id="overlay-toggle">Details</button>
+              <span id="status" data-htm-element="state-text" data-htm-bind="pipewire.availability"></span>
+              {}{}
+            </main></body></html>"#,template("first"),template("second"))).unwrap();
+        let mut live =
+            LiveDocument::load_surface(&root, LiveDocumentKind::Panel, 800, 200).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        let item = |index: usize| RepeatItemSnapshot {
+            key: format!("item-{index}"),
+            text: BTreeMap::new(),
+            tokens: BTreeMap::new(),
+            values: BTreeMap::from([(crate::ItemBindingKey::Volume, NumericValue::Decimal(0.25))]),
+            properties: BTreeMap::new(),
+            channels: None,
+            links: None,
+            link_groups: None,
+        };
+        let mut nodes = RepeatSourceSnapshot {
+            source: RepeatSource::PipeWireNodes,
+            source_generation: 1,
+            items: vec![item(1)],
+        };
+        nodes.items[0].channels = Some(crate::ContextualRepeatSnapshot {
+            source_generation: 3,
+            items: vec![item(1)],
+        });
+        live.apply_repeat_source(&nodes).unwrap();
+        let before = live.measurements().resolve_count;
+        let original = live.element_text("status").unwrap();
+        let versions = [(
+            crate::StateProviderIdentity::PipeWire,
+            crate::StateValueVersion {
+                incarnation: crate::StateProviderIncarnation {
+                    connection_epoch: 1,
+                    source_generation: 1,
+                },
+                semantic_sequence: 2,
+            },
+        )];
+        for fault in [
+            "duplicate",
+            "stale",
+            "nested-number",
+            "outer-number",
+            "peak-cap",
+        ] {
+            let mut bad = nodes.clone();
+            let channels = bad.items[0].channels.as_mut().unwrap();
+            match fault {
+                "duplicate" => channels.items.push(item(1)),
+                "stale" => channels.source_generation -= 1,
+                "nested-number" => {
+                    channels.items[0].values.insert(
+                        crate::ItemBindingKey::Volume,
+                        NumericValue::Decimal(f64::NAN),
+                    );
+                }
+                "outer-number" => {
+                    bad.items[0]
+                        .values
+                        .insert(crate::ItemBindingKey::Volume, NumericValue::Decimal(-1.0));
+                }
+                "peak-cap" => {
+                    bad.items = (0..=crate::MAX_PIPEWIRE_ENABLED_PEAK_MONITORS_PER_DOCUMENT / 2)
+                        .map(item)
+                        .collect()
+                }
+                _ => unreachable!(),
+            }
+            assert!(
+                live.apply_provider_batch(ProviderUpdateBatch {
+                    versions: &versions,
+                    text: &[(
+                        StateBindingKey::PipeWireAvailability,
+                        "must not apply".into()
+                    )],
+                    repeats: &[bad],
+                    ..Default::default()
+                })
+                .is_err(),
+                "{fault}"
+            );
+            assert_eq!(live.element_text("status").unwrap(), original, "{fault}");
+            assert!(live.state_provider_versions.is_empty(), "{fault}");
+            assert_eq!(live.measurements().resolve_count, before, "{fault}");
+            assert_eq!(live.pipewire_peak_demands(true).len(), 2, "{fault}");
+        }
+        nodes.items = (0..crate::MAX_PIPEWIRE_ENABLED_PEAK_MONITORS_PER_DOCUMENT / 2)
+            .map(item)
+            .collect();
+        live.apply_repeat_source(&nodes).unwrap();
+        assert_eq!(
+            live.pipewire_peak_demands(true).len(),
+            crate::MAX_PIPEWIRE_ENABLED_PEAK_MONITORS_PER_DOCUMENT
+        );
     }
 
     #[test]
