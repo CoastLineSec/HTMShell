@@ -3356,6 +3356,27 @@ mod tests {
         source
     }
 
+    impl PipeWireSource {
+        pub(crate) fn modeled_mute_deadline(start: Instant) -> (Self, Instant) {
+            let mut source = source_with_audio_node();
+            let node = source.snapshot().nodes[0].id;
+            source.writes.entry(node).or_default().mute = Some(PendingWrite {
+                sent: true,
+                queued: None,
+                started: start,
+                layout_generation: None,
+                controls: pending_control(control("test")),
+            });
+            (source, start + CONTROL_TIMEOUT)
+        }
+
+        pub(crate) fn modeled_peak_deadline(start: Instant) -> (Self, Instant) {
+            let mut source = source_with_ready_peak(start);
+            source.reconcile_peak_events(vec![], vec![peak_sample(0.75)], start);
+            (source, start + PEAK_PUBLICATION_INTERVAL)
+        }
+    }
+
     #[test]
     fn peak_demand_releases_a_target_that_stops_being_monitorable() {
         let now = Instant::now();

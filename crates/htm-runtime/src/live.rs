@@ -1557,7 +1557,7 @@ impl LiveDocument {
         let point = checked_point(x, y)?;
         self.last_pointer = Some(point);
         if self.pressed_range.is_some() {
-            return self.update_pressed_range(point.x);
+            return self.update_pressed_range(point);
         }
         let changed = self.document.set_hover_to(point.x, point.y);
         if changed {
@@ -1601,7 +1601,7 @@ impl LiveDocument {
                             point.x, point.y, true,
                         )));
                     self.pressed_range = Some(range);
-                    self.update_pressed_range(point.x)?;
+                    self.update_pressed_range(point)?;
                     self.resolve();
                     return Ok(true);
                 }
@@ -1634,7 +1634,7 @@ impl LiveDocument {
                 Ok(true)
             }
             false if self.pressed_range.is_some() => {
-                self.update_pressed_range(point.x)?;
+                self.update_pressed_range(point)?;
                 self.document
                     .handle_ui_event(UiEvent::PointerUp(pointer_event(point.x, point.y, false)));
                 self.pressed_range = None;
@@ -5729,13 +5729,21 @@ impl LiveDocument {
                 .is_some_and(crate::hit::control_accepts_pointer)
     }
 
-    fn update_pressed_range(&mut self, x: f32) -> Result<bool, RuntimeError> {
+    fn update_pressed_range(&mut self, point: Point<f32>) -> Result<bool, RuntimeError> {
         let Some(mut pending) = self.pressed_range.take() else {
             return Ok(false);
         };
         let bounds = self.bounds_for_identity(pending.node)?;
+        let Some(local_x) =
+            crate::hit::captured_control_x(&self.document, pending.node.slot, point.x, point.y)
+        else {
+            // A style change can make the transform singular mid-drag.
+            // Preserve capture for pointer-up, but issue no volume request.
+            self.pressed_range = Some(pending);
+            return Ok(false);
+        };
         let span = f64::from(bounds.width.max(1.0));
-        let position = ((f64::from(x) - f64::from(bounds.x)) / span).clamp(0.0, 1.0);
+        let position = (f64::from(local_x) / span).clamp(0.0, 1.0);
         let minimum = pending.range.minimum.get();
         let maximum = pending.range.maximum.get();
         let step = pending.range.step.get();
@@ -9199,8 +9207,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn one_thousand_range_motion_events_retain_only_the_latest_intent() {
+    fn enabled_output_range() -> LiveDocument {
         let mut overlay = LiveDocument::load_surface_document(
             audio_fixture(),
             "overlay.html",
@@ -9218,6 +9225,82 @@ mod tests {
         overlay
             .apply_bound_booleans(&[(StateBindingKey::PipeWireDefaultSinkCanSetVolume, Some(true))])
             .unwrap();
+        overlay
+    }
+
+    #[test]
+    fn transformed_range_uses_local_pointer_position_on_press_drag_and_release() {
+        let mut overlay = enabled_output_range();
+        let node = overlay
+            .builtins
+            .indexed_node("default-output-range")
+            .unwrap();
+        let parent = overlay
+            .document
+            .get_node(node.slot)
+            .unwrap()
+            .parent
+            .unwrap();
+        let parent = overlay
+            .identities
+            .identity_for_slot(&overlay.document, parent)
+            .unwrap();
+        overlay
+            .apply_attribute_to_node(parent, "style", Some("transform:translateX(20px)"))
+            .unwrap();
+        overlay
+            .apply_attribute_to_node(node, "style", Some("transform:rotate(90deg) scaleX(0.5)"))
+            .unwrap();
+        overlay.resolve();
+        let bounds = selector_bounds(&overlay, "#default-output-range");
+        let x = f64::from(bounds.x + bounds.width * 0.5 + 20.0);
+        let y = f64::from(bounds.y + bounds.height * 0.5);
+        let quarter = f64::from(bounds.width * 0.125);
+        // Rotation means only Y changes across the visible track. The
+        // vertical span is half the untransformed width.
+        for (index, (pointer_y, expected)) in [(y - quarter, 0.25), (y + quarter, 0.75)]
+            .into_iter()
+            .enumerate()
+        {
+            overlay.pointer_move(x, pointer_y).unwrap();
+            if index == 0 {
+                assert!(overlay.pointer_primary(true).unwrap());
+            }
+            let Some(LiveAction::PipeWireAudio(request)) = overlay.take_action() else {
+                panic!("expected range movement to select {expected}");
+            };
+            assert_eq!(request.volume.unwrap().get(), expected);
+        }
+        assert!(overlay.pointer_primary(false).unwrap());
+        assert!(overlay.take_action().is_none());
+    }
+
+    #[test]
+    fn singular_range_transform_during_drag_cannot_emit_another_write() {
+        let mut overlay = enabled_output_range();
+        let bounds = selector_bounds(&overlay, "#default-output-range");
+        let x = f64::from(bounds.x + bounds.width * 0.5);
+        let y = f64::from(bounds.y + bounds.height * 0.5);
+        overlay.pointer_move(x, y).unwrap();
+        assert!(overlay.pointer_primary(true).unwrap());
+        assert!(overlay.take_action().is_some());
+        let node = overlay
+            .builtins
+            .indexed_node("default-output-range")
+            .unwrap();
+        overlay
+            .apply_attribute_to_node(node, "style", Some("transform:scaleX(0)"))
+            .unwrap();
+        overlay.resolve();
+        overlay.pointer_move(x + 75.0, y).unwrap();
+        assert!(overlay.take_action().is_none());
+        overlay.pointer_primary(false).unwrap();
+        assert!(overlay.take_action().is_none());
+    }
+
+    #[test]
+    fn one_thousand_range_motion_events_retain_only_the_latest_intent() {
+        let mut overlay = enabled_output_range();
         let bounds = selector_bounds(&overlay, "#default-output-range");
         let y = f64::from(bounds.y + bounds.height * 0.5);
         assert!(overlay.pointer_move(f64::from(bounds.x + 1.0), y).unwrap());

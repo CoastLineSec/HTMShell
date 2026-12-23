@@ -15,7 +15,9 @@ These are build-time requirements, including for a CPU-only build. PipeWire is a
 host build dependency even when no audio service is used at runtime.
 
 Running native surfaces additionally requires a Wayland compositor with layer
-shell. The GPU renderer requires a compatible Vulkan or OpenGL ES driver; a
+shell, an ARGB8888 shared-memory buffer format and a seat with a pointer.
+See [output eligibility](surfaces.md#outputs-and-scaling) if a display is missing.
+The GPU renderer requires a compatible Vulkan or OpenGL ES driver; a
 Wayland session is not needed for manifest validation or ordinary unit tests.
 
 The locked workspace also contains pinned Git dependencies. Cargo must fetch them once before an offline build can succeed.

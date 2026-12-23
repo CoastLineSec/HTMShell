@@ -44,6 +44,7 @@ A panel is a persistent top-edge layer-shell surface created on every eligible o
 | `reserveSpace` | Reserves `thickness` when true, otherwise reserves no space. |
 | `resources` | Optional ordered strict raster or simple SVG catalog, at most 32 declarations. |
 | `stateReferences` | Optional ordered finite state aliases, at most 64 declarations. |
+| [`actionReferences`](../HTMShell.Component/ActionReferenceInput.md) | Up to 64 optional schema-v2 aliases. For example, authorize `overlay.toggle` as `show-details` and assign `action:show-details` from the panel. |
 
 ## Notes
 
@@ -51,7 +52,7 @@ The surface uses the top layer and top, left, and right anchors. Width is compos
 
 Every output owns an independent parsed document, protocol role, input state, buffer pool, and frame schedule. The panel remains mapped while its overlay opens or closes.
 
-Scale 1 is the fallback. Compositor-preferred fractional presentation is used when fractional-scale and viewporter are both available.
+Compositor-preferred fractional presentation requires both fractional-scale and viewporter. Without that pair, only outputs advertising scale 1 are eligible.
 
 Only one top panel template is supported. Other edges, multiple panels, keyboard focus, and persistent output selection are unavailable.
 

@@ -40,12 +40,14 @@ An overlay is a transient, output-local layer-shell surface.
 | `initiallyOpen` | Controls initial mapping. |
 | `resources` | Optional ordered strict raster or simple SVG catalog, at most 32 declarations. |
 | `stateReferences` | Optional ordered finite state aliases, at most 64 declarations. |
+| [`actionReferences`](../HTMShell.Component/ActionReferenceInput.md) | Up to 64 optional schema-v2 aliases. For example, authorize `overlay.close` as `dismiss` and assign `action:dismiss` from the overlay. |
 
 ## Notes
 
 The surface uses the overlay layer, all four anchors, no exclusive zone, and no keyboard interactivity. The compositor selects its full-output logical size.
 
-The input region follows visible overlay content. Transparent space outside that region remains click-through.
+The input region follows the rectangle of `#overlay-card`, not individual
+painted pixels. Space outside that rectangle remains click-through.
 
 Closing attaches a null buffer and removes the transient role after presentation resources are released. The parsed document and its element index remain available. Reopening creates a fresh Wayland role and configure lifecycle for that document.
 

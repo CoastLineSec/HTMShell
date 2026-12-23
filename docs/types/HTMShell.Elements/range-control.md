@@ -59,6 +59,11 @@ and raw node IDs cannot target the control.
 
 ## Interaction
 
+Press, drag and release use the local horizontal position on the track, even
+when the control or its parent is translated, scaled or rotated. If the
+transform cannot be inverted during a drag (for example, at zero scale),
+the pointer cannot issue a new volume request at that position.
+
 Pointer press, drag, release, cancellation, dynamic disable, target removal, document replacement, and surface destruction are contained. The thumb may follow the pointer while `data-htm-state` is `pending`. Public volume remains authoritative PipeWire state.
 
 Control state is `idle`, `pending`, `failed`, or `unavailable`. A failed control

@@ -1,6 +1,31 @@
 # Surfaces
 
-Manifest versions 1 and 2 define one panel template and one overlay template. HTMShell expands both templates for every eligible output. A schema version 2 surface may also declare a strict local raster or simple SVG catalog and a strict finite state alias table used only for typed component-input assignment.
+Manifest versions 1 and 2 define one panel template and one overlay template. HTMShell expands both templates for every eligible output. In schema version 2, each surface can authorize component inputs independently:
+
+| Surface field | Maximum entries | Assignment in the surface document |
+| --- | ---: | --- |
+| [`resources`](../types/HTMShell.Component/ResourceReferenceInput.md) | 32 | `input-icon="resource:status-symbol"` |
+| [`stateReferences`](../types/HTMShell.Component/StateReferenceInput.md) | 64 | `input-time="state:current-time"` |
+| [`actionReferences`](../types/HTMShell.Component/ActionReferenceInput.md) | 64 | `input-open="action:show-details"` |
+
+These are assignment examples, not built-in names. Declare the corresponding
+input in the component and the named entry on that surface. The action
+alias selects one action and its exact target when required. An unused alias
+does not create demand, register a button or invoke an action.
+
+## Required live markup
+
+The host looks for these IDs when it creates each live document. Manifest
+validation alone does not check them. See the [first shell](first-shell.md)
+for the matching button attributes.
+
+| Document | Required elements | Action buttons |
+| --- | --- | --- |
+| Panel | `#panel-root` | `#overlay-toggle` (`overlay.toggle`) |
+| Overlay | `#overlay-card`, `#overlay-status` | `#overlay-close` (`overlay.close`), `#overlay-action` (`overlay.activate`) |
+
+A component button consuming the corresponding [action reference](../types/HTMShell.Component/ActionReferenceInput.md)
+can replace a button ID. It cannot replace the root, card or status element.
 
 ## Panels
 
@@ -14,7 +39,9 @@ Panel state aliases are visible only to `state-reference` assignments made by th
 
 ## Overlays
 
-An overlay uses the overlay layer and covers the configured output. Its input region is restricted to visible overlay content, so transparent space remains click-through.
+An overlay uses the overlay layer and covers the configured output. The input
+region follows the rectangle of `#overlay-card`. Space outside that rectangle
+is click-through. Transparent pixels inside it are not holes in the input region.
 
 Overlay state is output-local. A panel action on one output does not open an overlay on another output. Closing an overlay unmaps its Wayland role while retaining the parsed document for a later reopen.
 
@@ -38,6 +65,6 @@ other outputs running. HTMShell needs concrete dimensions and does not use
 the layer-shell hint that asks the client to choose a dimension. Recovery
 does not reconnect after losing the Wayland connection or retry on a timer.
 
-Manifest dimensions are logical pixels. When fractional-scale and viewporter are available, the compositor supplies a preferred scale and HTMShell renders a scaled physical buffer. Layout, input coordinates, and input regions remain logical. Scale 1 is the fallback when the complete protocol pair is unavailable.
+Manifest dimensions are logical pixels. When fractional-scale and viewporter are available, the compositor supplies a preferred scale and HTMShell renders a scaled physical buffer. Layout, input coordinates, and input regions remain logical. Without both protocols, only outputs advertising scale 1 are eligible. Other outputs are skipped, not forced to scale 1.
 
 See [`ShellManifest`](../types/HTMShell/ShellManifest.md), [`PanelSurface`](../types/HTMShell/PanelSurface.md), [`OverlaySurface`](../types/HTMShell/OverlaySurface.md), [resource-reference inputs](../types/HTMShell.Component/ResourceReferenceInput.md), and [state-reference inputs](../types/HTMShell.Component/StateReferenceInput.md).

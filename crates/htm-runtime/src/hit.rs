@@ -49,6 +49,50 @@ pub(crate) fn control_accepts_pointer(node: &Node) -> bool {
     })
 }
 
+fn local_point(node: &Node, parent_x: f32, parent_y: f32, scale: f64) -> Option<(f32, f32)> {
+    let mut x = parent_x - node.final_layout.location.x + node.scroll_offset.x as f32;
+    let mut y = parent_y - node.final_layout.location.y + node.scroll_offset.y as f32;
+    if let Some(transform) = node.transform {
+        let point = transform.inverse() * Point::new(f64::from(x) * scale, f64::from(y) * scale);
+        x = (point.x / scale) as f32;
+        y = (point.y / scale) as f32;
+    }
+    (x.is_finite() && y.is_finite()).then_some((x, y))
+}
+
+/// Keep dragging in the captured control's coordinates even outside its
+/// bounds. Recompute from current layout rather than caching a transform
+/// across style updates or searching every control on each motion.
+pub(crate) fn captured_control_x(
+    document: &HtmlDocument,
+    slot: usize,
+    mut x: f32,
+    mut y: f32,
+) -> Option<f32> {
+    let mut chain = Vec::new();
+    let mut current = Some(slot);
+    while let Some(id) = current {
+        if chain.len() >= document.tree().len() {
+            return None;
+        }
+        let node = document.get_node(id)?;
+        chain.push(node);
+        current = node.layout_parent.get();
+    }
+    let scale = document.viewport().scale_f64();
+    for node in chain.into_iter().rev() {
+        (x, y) = local_point(node, x, y, scale)?;
+        if node.id == slot {
+            return Some(x - node.scroll_offset.x as f32);
+        }
+        if node.flags.is_inline_root() {
+            x -= node.final_layout.padding.left + node.final_layout.border.left;
+            y -= node.final_layout.padding.top + node.final_layout.border.top;
+        }
+    }
+    None
+}
+
 fn hit_node(
     document: &HtmlDocument,
     node: &Node,
@@ -71,16 +115,7 @@ fn hit_node(
     {
         return None;
     }
-    let mut x = parent_x - node.final_layout.location.x + node.scroll_offset.x as f32;
-    let mut y = parent_y - node.final_layout.location.y + node.scroll_offset.y as f32;
-    if let Some(transform) = node.transform {
-        let point = transform.inverse() * Point::new(f64::from(x) * scale, f64::from(y) * scale);
-        x = (point.x / scale) as f32;
-        y = (point.y / scale) as f32;
-    }
-    if !x.is_finite() || !y.is_finite() {
-        return None;
-    }
+    let (mut x, mut y) = local_point(node, parent_x, parent_y, scale)?;
     let box_x = x - node.scroll_offset.x as f32;
     let box_y = y - node.scroll_offset.y as f32;
     let box_point = Point::new(f64::from(box_x), f64::from(box_y));

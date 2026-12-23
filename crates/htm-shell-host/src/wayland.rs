@@ -1348,8 +1348,9 @@ impl State {
                 0,
             ),
         };
+        // A new wl_surface already uses unit buffer scale. set_buffer_scale
+        // is not available before v3. Fractional scaling uses the viewport.
         let surface = compositor.create_surface(&qh, SurfaceData { owner });
-        surface.set_buffer_scale(1);
         let (viewport, fractional_scale) = match (viewporter, fractional_manager) {
             (Some(viewporter), Some(fractional_manager)) => (
                 Some(viewporter.get_viewport(&surface, &qh, ())),
@@ -4031,13 +4032,15 @@ impl State {
             eprintln!("htmshell-live: PipeWire request was contained: {error}");
             return Ok(());
         }
-        self.fanout_pipewire_control_outcomes();
+        self.fanout_pipewire_results(false);
         Ok(())
     }
 
-    fn fanout_pipewire_control_outcomes(&mut self) {
+    fn fanout_pipewire_results(&mut self, snapshot_changed: bool) -> bool {
+        let outcomes = self.pipewire.take_control_outcomes();
+        let had_outcomes = !outcomes.is_empty();
         let mut restore_authoritative_values = false;
-        for outcome in self.pipewire.take_control_outcomes() {
+        for outcome in outcomes {
             restore_authoritative_values |= matches!(
                 outcome.state,
                 htm_runtime::PipeWireControlState::Failed
@@ -4054,9 +4057,15 @@ impl State {
                 }
             }
         }
-        if restore_authoritative_values {
+        if snapshot_changed || restore_authoritative_values {
             self.fanout_current_pipewire_snapshot();
         }
+        snapshot_changed || had_outcomes
+    }
+
+    fn handle_pipewire_deadlines(&mut self, now: Instant) -> bool {
+        let changed = self.pipewire.reconnect_if_due(now);
+        self.fanout_pipewire_results(changed)
     }
 
     fn handle_clock_action(
@@ -5201,9 +5210,10 @@ fn wait_for_event_sources(
     event_queue: &mut wayland_client::EventQueue<State>,
     state: &mut State,
 ) -> Result<(), ShellHostError> {
-    if state.pipewire.reconnect_if_due(Instant::now()) {
-        state.fanout_pipewire_control_outcomes();
-        state.fanout_current_pipewire_snapshot();
+    // A final control timeout or peak publication can become due while
+    // drawing. Return to the render pass before sleeping without a deadline.
+    if state.handle_pipewire_deadlines(Instant::now()) {
+        return Ok(());
     }
     if state.battery.needs_immediate_dispatch() {
         state.handle_battery_immediate_dispatch();
@@ -5337,17 +5347,9 @@ fn wait_for_event_sources(
             Ok(false) => false,
             Err(error) => state.pipewire.handle_poll_error(error),
         };
-        state.fanout_pipewire_control_outcomes();
-        if changed {
-            state.fanout_current_pipewire_snapshot();
-        }
+        state.fanout_pipewire_results(changed);
     }
-    if state.pipewire.reconnect_if_due(Instant::now()) {
-        state.fanout_pipewire_control_outcomes();
-        state.fanout_current_pipewire_snapshot();
-    } else {
-        state.fanout_pipewire_control_outcomes();
-    }
+    state.handle_pipewire_deadlines(Instant::now());
     Ok(())
 }
 
@@ -5725,6 +5727,13 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
+        if state
+            .seat
+            .as_ref()
+            .is_none_or(|current| current.id() != seat.id())
+        {
+            return;
+        }
         let wl_seat::Event::Capabilities { capabilities } = event else {
             return;
         };
@@ -5754,6 +5763,15 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
+        // Motion and button events carry no surface. Queued events for a
+        // retired pointer must not dispatch against its replacement's focus.
+        if state
+            .pointer
+            .as_ref()
+            .is_none_or(|current| current.id() != pointer.id())
+        {
+            return;
+        }
         match event {
             wl_pointer::Event::Enter {
                 serial,
@@ -6169,7 +6187,7 @@ mod tests {
         connection: Connection,
         queue: wayland_client::EventQueue<State>,
         registry: wl_registry::WlRegistry,
-        _peer: std::os::unix::net::UnixStream,
+        peer: std::os::unix::net::UnixStream,
     }
 
     impl LayerEventFixture {
@@ -6189,7 +6207,7 @@ mod tests {
                 connection,
                 queue,
                 registry,
-                _peer: peer,
+                peer,
             }
         }
 
@@ -6263,6 +6281,120 @@ mod tests {
                 &self.queue.handle(),
             );
         }
+    }
+
+    #[test]
+    #[ignore = "requires sendmsg on an isolated Unix socket pair; no compositor"]
+    fn initial_bufferless_commit_uses_only_negotiated_surface_requests() {
+        use std::io::{ErrorKind, Read};
+
+        for version in [1, 2, 3, 6] {
+            let (_fixture, mut state) = recovery_fixture(false, 0, 0);
+            let mut events = LayerEventFixture::new(&mut state);
+            state.compositor = Some(
+                events
+                    .registry
+                    .bind(10, version, &events.queue.handle(), ()),
+            );
+            let key = events.advertise(&mut state, 42);
+            let surface = state.surfaces[0].surface.as_ref().unwrap();
+            assert_eq!(surface.version(), version);
+            events.connection.flush().unwrap();
+            // Read only our own client requests on the private socket. Check
+            // their negotiated version using the generated protocol table.
+            events.peer.set_nonblocking(true).unwrap();
+            let mut bytes = Vec::new();
+            assert_eq!(
+                events.peer.read_to_end(&mut bytes).unwrap_err().kind(),
+                ErrorKind::WouldBlock
+            );
+            let mut requests = bytes.as_slice();
+            let mut committed = false;
+            while !requests.is_empty() {
+                let id = u32::from_ne_bytes(requests[..4].try_into().unwrap());
+                let header = u32::from_ne_bytes(requests[4..8].try_into().unwrap());
+                let size = (header >> 16) as usize;
+                assert!(size >= 8);
+                if id == surface.id().protocol_id() {
+                    let request =
+                        &wl_surface::WlSurface::interface().requests[(header & 0xffff) as usize];
+                    assert!(
+                        request.since <= version,
+                        "{} on wl_surface v{version}",
+                        request.name
+                    );
+                    committed |= request.name == "commit";
+                }
+                requests = &requests[size..];
+            }
+            assert!(committed);
+            state.destroy_output_instance(key);
+        }
+    }
+
+    #[test]
+    fn retired_seat_and_pointer_events_do_not_reach_replacement_focus() {
+        let (_fixture, mut state) = recovery_fixture(false, 0, 0);
+        let events = LayerEventFixture::new(&mut state);
+        let key = events.advertise(&mut state, 42);
+        let qh = events.queue.handle();
+        let capabilities = |state: &mut State, seat: &wl_seat::WlSeat, caps| {
+            <State as Dispatch<wl_seat::WlSeat, ()>>::event(
+                state,
+                seat,
+                wl_seat::Event::Capabilities {
+                    capabilities: WEnum::Value(caps),
+                },
+                &(),
+                &events.connection,
+                &qh,
+            );
+        };
+        let advertise_seat = |state: &mut State, name| {
+            events.registry_event(
+                state,
+                wl_registry::Event::Global {
+                    name,
+                    interface: "wl_seat".into(),
+                    version: 9,
+                },
+            );
+            let seat = state.seat.clone().unwrap();
+            capabilities(state, &seat, wl_seat::Capability::Pointer);
+            (seat, state.pointer.clone().unwrap())
+        };
+        let (old_seat, old_pointer) = advertise_seat(&mut state, 12);
+        events.registry_event(&mut state, wl_registry::Event::GlobalRemove { name: 12 });
+        assert!(state.pointer.is_none());
+        let (seat, pointer) = advertise_seat(&mut state, 13);
+        let owner = state.output_instances[0].panel_owner;
+        state.pointer_focus = Some(owner);
+        let index = state.surface_index_by_owner(owner).unwrap();
+        let motion = |state: &mut State, pointer| {
+            <State as Dispatch<wl_pointer::WlPointer, ()>>::event(
+                state,
+                pointer,
+                wl_pointer::Event::Motion {
+                    time: 12,
+                    surface_x: 0.0,
+                    surface_y: 1.0,
+                },
+                &(),
+                &events.connection,
+                &qh,
+            );
+        };
+        motion(&mut state, &old_pointer);
+        assert_eq!(state.surfaces[index].summary.pointer_motions, 0);
+        capabilities(&mut state, &old_seat, wl_seat::Capability::empty());
+        assert_eq!(state.pointer.as_ref().unwrap().id(), pointer.id());
+        assert_eq!(state.pointer_focus, Some(owner));
+        motion(&mut state, &pointer);
+        assert_eq!(state.surfaces[index].summary.pointer_motions, 1);
+        capabilities(&mut state, &seat, wl_seat::Capability::empty());
+        assert!(state.pointer.is_none());
+        assert!(state.pointer_focus.is_none());
+        state.destroy_output_instance(key);
     }
 
     #[test]
@@ -6897,6 +7029,23 @@ mod tests {
         );
         assert!(classify_poll_readiness(PollFlags::NVAL, None).is_err());
         assert!(classify_poll_readiness(PollFlags::empty(), Some(PollFlags::NVAL)).is_err());
+    }
+
+    #[test]
+    fn pipewire_deadlines_return_to_render_before_waiting_for_more_input() {
+        let start = Instant::now();
+        for (source, due) in [
+            PipeWireSource::modeled_mute_deadline(start),
+            PipeWireSource::modeled_peak_deadline(start),
+        ] {
+            let mut state = modeled_provider_state(PathBuf::new());
+            state.pipewire = source;
+            assert!(!state.handle_pipewire_deadlines(start));
+            assert!(state.handle_pipewire_deadlines(due));
+            assert!(state.pipewire.take_control_outcomes().is_empty());
+            assert!(state.pipewire.retry_timeout(due).is_none());
+            assert!(!state.handle_pipewire_deadlines(due));
+        }
     }
 
     #[test]
