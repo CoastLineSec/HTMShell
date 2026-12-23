@@ -9,7 +9,7 @@ For placement, see [grid, flex and window geometry](layout.md).
 
 | What you want to build | Where to start in HTMShell | What changes |
 | --- | --- | --- |
-| A [panel](https://quickshell.org/docs/v0.2.1/types/Quickshell/PanelWindow/) on each screen | [Surfaces](surfaces.md), [multi-output example](../../examples/multi-output-shell/shell.json) | One top panel and one output-local overlay per eligible screen. Choose panel thickness and space reservation, not arbitrary anchors or window counts. |
+| A [panel](https://quickshell.org/docs/v0.2.1/types/Quickshell/PanelWindow/) on each screen | [Panel placement](surfaces.md#panels), [top](../../examples/multi-output-shell/shell.json) and [bottom](../../examples/bottom-panel/shell.json) examples | Each eligible screen gets one full-width panel and one local overlay. Choose the same edge (`top` or `bottom`), thickness and space reservation for all screens. |
 | A popup opened from the bar | [First shell](first-shell.md), [overlay type](../types/HTMShell/OverlaySurface.md) | The overlay covers the output. Position the card in CSS. Its rectangle receives input. Closing it retains its document. |
 | Reusable widgets with caller content | [Components](components.md), [package graph](../../examples/package-graph/shell.json) | Export HTML templates in a version 2 package. Pass typed inputs and use slots. A component cannot find surrounding services, IDs or actions. |
 | Live text and buttons | [State and actions](state-and-actions.md), [built-in example](../../examples/built-in-panel/shell.json) | Pick a supported binding and a separate action. A component needs explicit authorization from the surface. There is no general expression or script language. |

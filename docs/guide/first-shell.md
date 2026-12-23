@@ -25,7 +25,9 @@ examples/static-panel/
 
 ## Manifest
 
-The manifest defines one top panel and one initially closed overlay:
+This example puts the panel at the top and starts with the overlay closed.
+To [place the panel at the bottom](surfaces.md#panels), change only
+`"edge": "top"` to `"edge": "bottom"` before starting the shell.
 
 ```json
 {

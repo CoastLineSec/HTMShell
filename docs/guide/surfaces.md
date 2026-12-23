@@ -52,7 +52,29 @@ Documents with registered built-ins use their bindings instead.
 
 ## Panels
 
-A panel uses the layer-shell top layer and the top edge. Its `thickness` is a logical height. When `reserveSpace` is true, the compositor reserves that height for the panel.
+Set the panel's `edge` to `"top"` or `"bottom"` in `shell.json`. Both manifest
+versions require this field. Each eligible output gets one full-width
+horizontal panel at the same edge. Set `thickness` to a height from 1 through
+512 logical pixels. With `"reserveSpace": true`, the panel requests that much
+space at the chosen edge. With `false`, the panel keeps its height but
+reserves no space.
+
+Validate the [bottom panel](../../examples/bottom-panel/shell.json) without
+opening any windows:
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  manifest examples/bottom-panel/shell.json --validate-live
+```
+
+In a [Wayland session](running-from-source.md#requirements), omit
+`--validate-live` to launch it. Check that maximized windows leave 48 logical
+pixels for the bar at the bottom of each eligible output. Click **Details**
+to open the overlay on that output. Changing the panel edge does not move
+the card. Use [CSS for card placement](layout.md#position-an-overlay-card).
+
+Restart to switch edges. During [development reload](packages.md#development-reload),
+`--watch` rejects the change and keeps the previous shell running.
 
 Panels remain mapped while their overlays open and close. Each output receives an independent document, buffer pool, input state, and frame schedule.
 

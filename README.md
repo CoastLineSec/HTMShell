@@ -40,8 +40,9 @@ Wayland compositor
 
 Feature and documentation [parity with Quickshell](docs/guide/from-quickshell.md) is a goal. HTMShell does
 not run Quickshell configurations. The authoring API, runtime, and supported
-CSS profile are experimental. A shell currently defines one top panel and
-one overlay per eligible output.
+CSS profile are experimental. A shell defines one full-width panel and one
+overlay per eligible output. Choose the [top or bottom edge](docs/guide/surfaces.md#panels)
+for all panels.
 
 Rendering uses one retained renderer-neutral scene with a CPU reference path.
 An optional experimental Vello backend supports offscreen rendering, direct

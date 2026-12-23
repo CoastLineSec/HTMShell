@@ -296,7 +296,13 @@ closed retained overlays, which do not render until reopened.
 
 ## Compatibility
 
-Schema version 1 manifests remain valid without edits. A schema version 1 shell ID is represented internally as `local.<shell-id>`, with no version or dependencies. Its panel, overlay, namespaces, resources, and multi-output behavior remain unchanged.
+Existing top panels stay in place without edits. Both schema versions support
+[bottom panels](surfaces.md#panels). Older builds that only accept
+`"edge": "top"` reject `"edge": "bottom"` instead of falling back to the top.
+
+A schema version 1 shell ID is represented internally as `local.<shell-id>`,
+with no version or dependencies. Its panel, overlay, namespaces, resources,
+and multi-output behavior remain unchanged.
 
 A manifestless headless directory containing `index.html` remains valid and uses the reserved compatibility identity `local.headless-root`. A manifest-backed headless package validates the same schema version 2 graph as live loading and still renders its root `index.html`.
 

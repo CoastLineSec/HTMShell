@@ -1,7 +1,7 @@
 use super::{Fixture, v1, v2_shell};
 use crate::{
     LiveDocument, LiveDocumentKind, PackageErrorKind, PackageLoadError, PackageSnapshot,
-    PackageSnapshotLoader, ValidatedManifest,
+    PackageSnapshotLoader, PanelEdge, PanelTemplate, ValidatedManifest,
 };
 use std::fs;
 use std::sync::Arc;
@@ -214,6 +214,88 @@ fn replacement_preserves_native_topology_but_allows_new_content_and_initial_stat
     assert!(popup.overlay().unwrap().initially_open);
     assert_eq!(popup.document(), std::path::Path::new("details.html"));
     assert_eq!(next.snapshot().generation().get(), 2);
+}
+
+#[test]
+fn both_manifest_versions_accept_horizontal_panel_edges_but_require_restart_to_switch() {
+    let fixture = fixture();
+    for top in [v1("demo"), v2_shell("org.example.live", None, "[]")] {
+        let bottom = top.replace(r#""top""#, r#""bottom""#);
+        for (source, changed, edge) in [
+            (&top, &bottom, PanelEdge::Top),
+            (&bottom, &top, PanelEdge::Bottom),
+        ] {
+            fs::write(fixture.manifest(), source).unwrap();
+            let current = ValidatedManifest::load_live(fixture.manifest()).unwrap();
+            assert_eq!(
+                current.surface("panel").unwrap().panel().unwrap().edge,
+                edge
+            );
+            fs::write(fixture.manifest(), changed).unwrap();
+            let err = current.prepare_replacement().unwrap_err();
+            assert_eq!(err.kind(), PackageErrorKind::RootTopologyFailure);
+            assert!(err.to_string().contains("restart"), "{err}");
+
+            fs::write(fixture.manifest(), source).unwrap();
+            let next = current.prepare_replacement().unwrap();
+            assert_eq!(current.snapshot().generation().get(), 1);
+            assert_eq!(next.snapshot().generation().get(), 2);
+            assert_eq!(next.surface("panel").unwrap().panel().unwrap().edge, edge);
+        }
+    }
+}
+
+#[test]
+fn invalid_panel_settings_leave_the_last_good_bottom_snapshot_current() {
+    let fixture = fixture();
+    for source in [v1("demo"), v2_shell("org.example.live", None, "[]")] {
+        let bottom = source.replace(r#""top""#, r#""bottom""#);
+        let mut loader = PackageSnapshotLoader::new();
+        fs::write(fixture.manifest(), &bottom).unwrap();
+        let first = publish(&mut loader, &fixture).unwrap();
+        for invalid in [
+            bottom.replace(r#""edge":"bottom","#, ""),
+            bottom.replace(r#""bottom""#, r#""left""#),
+            bottom.replace(r#""bottom""#, r#""right""#),
+            bottom.replace(r#""bottom""#, r#""Bottom""#),
+            bottom.replace(r#""bottom""#, "null"),
+            bottom.replace(r#""bottom""#, r#"{"bottom":null}"#),
+            bottom.replace(r#""thickness":52"#, r#""thickness":0"#),
+            bottom.replace(r#""thickness":52"#, r#""thickness":513"#),
+            bottom.replacen(r#""all""#, r#""primary""#, 1),
+            bottom.replace(r#""reserveSpace":true"#, r#""reserveSpace":1"#),
+            bottom.replace(r#""initiallyOpen""#, r#""edge":"bottom","initiallyOpen""#),
+        ] {
+            fs::write(fixture.manifest(), &invalid).unwrap();
+            assert!(
+                publish(&mut loader, &fixture).is_err(),
+                "accepted {invalid}"
+            );
+            assert!(Arc::ptr_eq(loader.current().unwrap(), &first));
+        }
+
+        for (thickness, reserve_space) in [(1, false), (512, true)] {
+            let valid = bottom
+                .replace(r#""thickness":52"#, &format!(r#""thickness":{thickness}"#))
+                .replace(
+                    r#""reserveSpace":true"#,
+                    &format!(r#""reserveSpace":{reserve_space}"#),
+                );
+            fs::write(fixture.manifest(), valid).unwrap();
+            let snapshot = publish(&mut loader, &fixture).unwrap();
+            let manifest = snapshot.root_manifest().unwrap();
+            let panel = manifest.surfaces.iter().find_map(|s| s.panel()).unwrap();
+            assert_eq!(
+                *panel,
+                PanelTemplate {
+                    edge: PanelEdge::Bottom,
+                    thickness,
+                    reserve_space,
+                }
+            );
+        }
+        assert_eq!(loader.current().unwrap().generation().get(), 3);
+    }
 }
 
 #[test]

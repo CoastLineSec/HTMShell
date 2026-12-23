@@ -122,7 +122,9 @@ Shared surface fields (both versions unless marked otherwise):
 | `stateReferences` | Version 2 only. Optional ordered surface-local state aliases, at most 64. |
 | `actionReferences` | Version 2 only. Optional ordered surface-local parameterless action aliases, at most 64. |
 
-Panel fields are `edge`, `thickness`, and `reserveSpace`. Overlay fields use `initiallyOpen`.
+In both versions, a [panel](PanelSurface.md) requires `edge` (`"top"` or
+`"bottom"`), `thickness` and `reserveSpace`. An [overlay](OverlaySurface.md)
+requires `initiallyOpen` and does not accept panel fields.
 
 ### Version 2 surface tables
 

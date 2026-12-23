@@ -493,14 +493,19 @@ fn watch_package_graph_keeps_both_library_button_colors_until_topology_recovers(
 
     let active = serials(&state);
     let original = fs::read_to_string(&root).unwrap();
-    let mut changed: serde_json::Value = serde_json::from_str(&original).unwrap();
-    changed["surfaces"][0]["thickness"] = 64.into();
-    fs::write(&root, changed.to_string()).unwrap();
-    fs::write(&sheet, css).unwrap();
-    drive(&mut watch, &mut state);
-    assert_eq!(generation(&state), 2);
-    assert_eq!(serials(&state), active);
-    check_panels(&mut state, true);
+    for (field, value) in [
+        ("thickness", serde_json::json!(64)),
+        ("edge", serde_json::json!("bottom")),
+    ] {
+        let mut changed: serde_json::Value = serde_json::from_str(&original).unwrap();
+        changed["surfaces"][0][field] = value;
+        fs::write(&root, changed.to_string()).unwrap();
+        fs::write(&sheet, &css).unwrap();
+        drive(&mut watch, &mut state);
+        assert_eq!(generation(&state), 2);
+        assert_eq!(serials(&state), active);
+        check_panels(&mut state, true);
+    }
 
     fs::write(&root, original).unwrap();
     drive(&mut watch, &mut state);

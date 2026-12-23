@@ -452,6 +452,10 @@ fn public_documentation_links_and_example_paths_resolve() {
         "examples/static-panel/assets/shell.svg",
         "examples/static-panel/assets/htmshell-icon.png",
         "examples/static-panel/assets/overlay.svg",
+        "examples/bottom-panel/shell.json",
+        "examples/bottom-panel/panel.html",
+        "examples/bottom-panel/overlay.html",
+        "examples/bottom-panel/style.css",
         "examples/clock-panel/shell.json",
         "examples/formatted-clock/shell.json",
         "examples/formatted-clock/panel.html",
@@ -1821,6 +1825,7 @@ fn documented_manifests_validate_without_wayland() {
     let root = workspace_root();
     for path in [
         "examples/static-panel/shell.json",
+        "examples/bottom-panel/shell.json",
         "examples/clock-panel/shell.json",
         "examples/formatted-clock/shell.json",
         "examples/battery-panel/shell.json",

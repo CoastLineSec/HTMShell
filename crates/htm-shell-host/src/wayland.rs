@@ -9,7 +9,9 @@ use crate::ShellHostError;
 use crate::buffer::{BufferData, BufferPoolStats, ShmBufferPool};
 use crate::clock::{ClockService, ClockServiceSummary, ClockUpdate};
 use crate::lifecycle::LayerLifecycle;
-use crate::manifest::{SurfaceKind as ManifestSurfaceKind, ValidatedManifest};
+use crate::manifest::{
+    PanelEdge, PanelTemplate, SurfaceKind as ManifestSurfaceKind, ValidatedManifest,
+};
 use crate::output::{OutputCatalog, OutputEligibility, OutputKey};
 use crate::pipewire::{PipeWireDemand, PipeWireSnapshot, PipeWireSource, duration_to_timespec};
 use crate::power::{
@@ -56,8 +58,8 @@ use wayland_protocols::wp::{
     viewporter::client::{wp_viewport, wp_viewporter},
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{
-    zwlr_layer_shell_v1::{self, ZwlrLayerShellV1},
-    zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
+    zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
+    zwlr_layer_surface_v1::{self, Anchor, ZwlrLayerSurfaceV1},
 };
 
 const SINGLE_OWNER: u64 = 1;
@@ -690,8 +692,7 @@ struct ShellSurfaceState {
     kind: SurfaceKind,
     package: PathBuf,
     namespace: String,
-    panel_height: u32,
-    reserve_space: bool,
+    panel: Option<PanelTemplate>,
     surface: Option<wl_surface::WlSurface>,
     layer_surface: Option<ZwlrLayerSurfaceV1>,
     viewport: Option<wp_viewport::WpViewport>,
@@ -840,6 +841,32 @@ enum GpuFrameAttempt {
 }
 
 impl ShellSurfaceState {
+    // Layer, anchors, requested height and exclusive zone. Both horizontal
+    // edges span the output; height and reservation are always logical pixels.
+    fn layer_placement(&self) -> (Layer, Anchor, u32, i32) {
+        let horizontal = Anchor::Left | Anchor::Right;
+        match &self.panel {
+            Some(panel) => {
+                let edge = match panel.edge {
+                    PanelEdge::Top => Anchor::Top,
+                    PanelEdge::Bottom => Anchor::Bottom,
+                };
+                let zone = if panel.reserve_space {
+                    panel.thickness as i32
+                } else {
+                    0
+                };
+                (Layer::Top, horizontal | edge, panel.thickness, zone)
+            }
+            None => (
+                Layer::Overlay,
+                horizontal | Anchor::Top | Anchor::Bottom,
+                0,
+                0,
+            ),
+        }
+    }
+
     fn all_released(&self) -> bool {
         self.pool.all_released()
     }
@@ -1123,8 +1150,11 @@ impl State {
             namespace,
             None,
             desired_mapped,
-            panel_height,
-            true,
+            (kind == SurfaceKind::Panel).then_some(PanelTemplate {
+                edge: PanelEdge::Top,
+                thickness: panel_height,
+                reserve_space: true,
+            }),
         );
         if desired_mapped && let Err(error) = self.ensure_surface_role(owner) {
             self.remove_surface_owner(owner);
@@ -1145,9 +1175,9 @@ impl State {
         namespace: &str,
         instance_context: Option<(String, String)>,
         desired_mapped: bool,
-        panel_height: u32,
-        reserve_space: bool,
+        panel: Option<PanelTemplate>,
     ) -> &mut ShellSurfaceState {
+        debug_assert_eq!(kind == SurfaceKind::Panel, panel.is_some());
         self.surfaces.push(ShellSurfaceState {
             owner,
             output_key,
@@ -1159,8 +1189,7 @@ impl State {
             kind,
             package,
             namespace: namespace.into(),
-            panel_height,
-            reserve_space,
+            panel,
             surface: None,
             layer_surface: None,
             viewport: None,
@@ -1265,34 +1294,7 @@ impl State {
         let fractional_manager = self.fractional_scale_manager.clone();
         let fractional_available = viewporter.is_some() && fractional_manager.is_some();
         let surface_generation = self.surfaces[index].role_generation.saturating_add(1);
-        let kind = self.surfaces[index].kind;
-        let panel_height = self.surfaces[index].panel_height;
-        let reserve_space = self.surfaces[index].reserve_space;
-        let (layer, anchors, width, height, exclusive_zone) = match kind {
-            SurfaceKind::Panel => (
-                zwlr_layer_shell_v1::Layer::Top,
-                zwlr_layer_surface_v1::Anchor::Top
-                    | zwlr_layer_surface_v1::Anchor::Left
-                    | zwlr_layer_surface_v1::Anchor::Right,
-                0,
-                panel_height,
-                if reserve_space {
-                    panel_height as i32
-                } else {
-                    0
-                },
-            ),
-            SurfaceKind::SingleOverlay | SurfaceKind::Overlay => (
-                zwlr_layer_shell_v1::Layer::Overlay,
-                zwlr_layer_surface_v1::Anchor::Top
-                    | zwlr_layer_surface_v1::Anchor::Bottom
-                    | zwlr_layer_surface_v1::Anchor::Left
-                    | zwlr_layer_surface_v1::Anchor::Right,
-                0,
-                0,
-                0,
-            ),
-        };
+        let (layer, anchors, height, exclusive_zone) = self.surfaces[index].layer_placement();
         // A new wl_surface already uses unit buffer scale. set_buffer_scale
         // is not available before v3. Fractional scaling uses the viewport.
         let surface = compositor.create_surface(&qh, SurfaceData { owner });
@@ -1319,7 +1321,7 @@ impl State {
             LayerData { owner },
         );
         layer_surface.set_anchor(anchors);
-        layer_surface.set_size(width, height);
+        layer_surface.set_size(0, height);
         layer_surface.set_exclusive_zone(exclusive_zone);
         layer_surface
             .set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
@@ -2045,8 +2047,7 @@ impl State {
             panel.namespace(),
             Some((panel.id().into(), diagnostic_label.clone())),
             true,
-            panel_preset.thickness,
-            panel_preset.reserve_space,
+            Some(panel_preset.clone()),
         )
         .instance_generation = panel_generation;
         self.stage_surface_for_output(
@@ -2059,8 +2060,7 @@ impl State {
             overlay.namespace(),
             Some((overlay.id().into(), diagnostic_label.clone())),
             overlay_initially_open,
-            0,
-            false,
+            None,
         )
         .instance_generation = overlay_generation;
 
@@ -6062,6 +6062,7 @@ delegate_noop!(State: ignore wp_viewport::WpViewport);
 
 #[cfg(test)]
 mod tests {
+    mod placement;
     mod replacement;
     mod scroll;
     #[cfg(feature = "gpu-renderer")]
@@ -6107,6 +6108,14 @@ mod tests {
         }
     }
 
+    fn test_panel() -> PanelTemplate {
+        PanelTemplate {
+            edge: PanelEdge::Top,
+            thickness: 40,
+            reserve_space: false,
+        }
+    }
+
     fn recovery_fixture(
         initially_open: bool,
         panel_clocks: usize,
@@ -6122,13 +6131,23 @@ mod tests {
         panel_clocks: usize,
         overlay_clocks: usize,
     ) -> (TestPackage, ManifestHostOptions) {
+        recovery_options_for_panel(initially_open, panel_clocks, overlay_clocks, "top", true)
+    }
+
+    fn recovery_options_for_panel(
+        initially_open: bool,
+        panel_clocks: usize,
+        overlay_clocks: usize,
+        edge: &str,
+        reserve_space: bool,
+    ) -> (TestPackage, ManifestHostOptions) {
         let fixture = TestPackage::new("output-recovery");
         let manifest_path = fixture.0.join("shell.json");
         let manifest = serde_json::json!({
             "version": 2, "package": {"id": "test.htmshell.recovery", "kind": "shell"},
             "surfaces": [
                 {"id": "panel", "kind": "panel", "document": "panel.html", "outputs": "all",
-                    "edge": "top", "thickness": 40, "reserveSpace": true},
+                    "edge": edge, "thickness": 40, "reserveSpace": reserve_space},
                 {"id": "overlay", "kind": "overlay", "document": "overlay.html", "outputs": "all",
                     "initiallyOpen": initially_open}
             ]
@@ -6216,6 +6235,37 @@ mod tests {
             }
         }
 
+        // Flush only to the private peer. Expose the object, opcode and
+        // native-endian argument words of each complete Wayland request.
+        fn requests(&mut self) -> Vec<(u32, usize, Vec<u32>)> {
+            use std::io::{ErrorKind, Read};
+            self.connection.flush().unwrap();
+            self.peer.set_nonblocking(true).unwrap();
+            let mut bytes = Vec::new();
+            assert_eq!(
+                self.peer.read_to_end(&mut bytes).unwrap_err().kind(),
+                ErrorKind::WouldBlock
+            );
+            let mut records = Vec::new();
+            let mut bytes = bytes.as_slice();
+            while !bytes.is_empty() {
+                let id = u32::from_ne_bytes(bytes[..4].try_into().unwrap());
+                let header = u32::from_ne_bytes(bytes[4..8].try_into().unwrap());
+                let size = (header >> 16) as usize;
+                assert!((8..=bytes.len()).contains(&size) && size.is_multiple_of(4));
+                let args = bytes[8..size]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u32::from_ne_bytes)
+                    .collect();
+                records.push((id, (header & 0xffff) as usize, args));
+                bytes = &bytes[size..];
+            }
+            records
+        }
+
         fn registry_event(&self, state: &mut State, event: wl_registry::Event) {
             <State as Dispatch<wl_registry::WlRegistry, ()>>::event(
                 state,
@@ -6291,8 +6341,6 @@ mod tests {
     #[test]
     #[ignore = "requires sendmsg on an isolated Unix socket pair; no compositor"]
     fn initial_bufferless_commit_uses_only_negotiated_surface_requests() {
-        use std::io::{ErrorKind, Read};
-
         for version in [1, 2, 3, 6] {
             let (_fixture, mut state) = recovery_fixture(false, 0, 0);
             let mut events = LayerEventFixture::new(&mut state);
@@ -6304,25 +6352,11 @@ mod tests {
             let key = events.advertise(&mut state, 42);
             let surface = state.surfaces[0].surface.as_ref().unwrap();
             assert_eq!(surface.version(), version);
-            events.connection.flush().unwrap();
-            // Read only our own client requests on the private socket. Check
-            // their negotiated version using the generated protocol table.
-            events.peer.set_nonblocking(true).unwrap();
-            let mut bytes = Vec::new();
-            assert_eq!(
-                events.peer.read_to_end(&mut bytes).unwrap_err().kind(),
-                ErrorKind::WouldBlock
-            );
-            let mut requests = bytes.as_slice();
+            let id = surface.id().protocol_id();
             let mut committed = false;
-            while !requests.is_empty() {
-                let id = u32::from_ne_bytes(requests[..4].try_into().unwrap());
-                let header = u32::from_ne_bytes(requests[4..8].try_into().unwrap());
-                let size = (header >> 16) as usize;
-                assert!(size >= 8);
-                if id == surface.id().protocol_id() {
-                    let request =
-                        &wl_surface::WlSurface::interface().requests[(header & 0xffff) as usize];
+            for (sender, opcode, _) in events.requests() {
+                if sender == id {
+                    let request = &wl_surface::WlSurface::interface().requests[opcode];
                     assert!(
                         request.since <= version,
                         "{} on wl_surface v{version}",
@@ -6330,7 +6364,6 @@ mod tests {
                     );
                     committed |= request.name == "commit";
                 }
-                requests = &requests[size..];
             }
             assert!(committed);
             state.destroy_output_instance(key);
@@ -6548,6 +6581,15 @@ mod tests {
             )
             .unwrap();
         let panel = &state.surfaces[0];
+        assert_eq!(
+            panel.layer_placement(),
+            (
+                Layer::Top,
+                Anchor::Top | Anchor::Left | Anchor::Right,
+                40,
+                40
+            )
+        );
         let role = panel.layer_surface.clone().unwrap();
         events.configure(&mut state, &role, 1, 0, 40);
         assert!(!state.running);
@@ -6767,8 +6809,7 @@ mod tests {
                 "panel",
                 None,
                 true,
-                40,
-                false,
+                Some(test_panel()),
             );
             surface.runtime = Some(
                 LiveDocument::load_surface_document(
@@ -6847,8 +6888,7 @@ mod tests {
                 "test",
                 None,
                 false,
-                40,
-                false,
+                (kind == SurfaceKind::Panel).then(test_panel),
             );
             // This is the real lazy-installation helper, without Wayland
             // objects or rendering. Installing the runtime activates demand.
@@ -6958,8 +6998,7 @@ mod tests {
             "test",
             None,
             false,
-            40,
-            false,
+            Some(test_panel()),
         );
         state.initialize_surface_runtime(0, 1280, 40, None).unwrap();
         let declarations = state.surfaces[0]
@@ -7039,8 +7078,7 @@ mod tests {
             "test",
             None,
             false,
-            0,
-            false,
+            None,
         );
         // Keep provider activation out of this pure fanout test. This uses the
         // existing snapshot projector, not a real bus connection or action.

@@ -61,7 +61,7 @@ impl State {
             let (width, height) = surface
                 .configures
                 .latest()
-                .unwrap_or((1, surface.panel_height.max(1)));
+                .unwrap_or_else(|| (1, surface.panel.as_ref().map_or(1, |panel| panel.thickness)));
             let mut runtime = LiveDocument::load_surface_snapshot(
                 Arc::clone(manifest.snapshot()),
                 template,

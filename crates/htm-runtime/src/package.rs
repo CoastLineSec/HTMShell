@@ -643,6 +643,7 @@ pub struct PanelTemplate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelEdge {
     Top,
+    Bottom,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1458,7 +1459,7 @@ impl ValidatedManifest {
                     && new.panel() == surface.panel()
             }) {
                 return Err(incompatible(format!(
-                    "replacement must preserve surface `{}` and its native settings",
+                    "replacement must preserve surface `{}` and its native settings; restart to change them",
                     surface.id()
                 )));
             }
@@ -1862,7 +1863,8 @@ struct RawPanelTemplate {
     id: String,
     document: String,
     outputs: RawOutputScope,
-    edge: RawPanelEdge,
+    #[serde(deserialize_with = "deserialize_panel_edge")]
+    edge: PanelEdge,
     thickness: u32,
     reserve_space: bool,
     #[serde(default, deserialize_with = "deserialize_present")]
@@ -1894,10 +1896,15 @@ enum RawOutputScope {
     All,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum RawPanelEdge {
-    Top,
+// The manifest accepts strings only, not Serde's externally tagged enum objects.
+fn deserialize_panel_edge<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<PanelEdge, D::Error> {
+    match String::deserialize(deserializer)?.as_str() {
+        "top" => Ok(PanelEdge::Top),
+        "bottom" => Ok(PanelEdge::Bottom),
+        value => Err(serde::de::Error::unknown_variant(value, &["top", "bottom"])),
+    }
 }
 
 #[derive(Debug)]
@@ -2309,9 +2316,7 @@ impl<'a> GraphBuilder<'a> {
                         panel.document,
                         output_scope(panel.outputs),
                         SurfacePreset::Panel(PanelTemplate {
-                            edge: match panel.edge {
-                                RawPanelEdge::Top => PanelEdge::Top,
-                            },
+                            edge: panel.edge,
                             thickness: panel.thickness,
                             reserve_space: panel.reserve_space,
                         }),

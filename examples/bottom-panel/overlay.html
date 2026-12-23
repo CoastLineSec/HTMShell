@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Display details</title>
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <main id="overlay-root">
+      <section id="overlay-card">
+        <header>
+          <strong>Display details</strong>
+          <button id="overlay-close" type="button" data-htm-element="action-button"
+                  data-htm-action="overlay.close">Close</button>
+        </header>
+        <p class="output" id="output-label" data-htm-element="state-text"
+           data-htm-bind="output.label">Output</p>
+        <p id="output-scale" data-htm-element="state-text" data-htm-bind="output.scale">Scale</p>
+        <p id="overlay-status" data-htm-element="state-text" data-htm-bind="overlay.status">Overlay</p>
+        <footer>
+          <span id="overlay-count" data-htm-element="state-text"
+                  data-htm-bind="overlay.activation_count">Activations: 0</span>
+          <button id="overlay-action" type="button" data-htm-element="action-button"
+                  data-htm-action="overlay.activate">Update</button>
+        </footer>
+      </section>
+    </main>
+  </body>
+</html>

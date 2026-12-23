@@ -5,7 +5,7 @@ The `HTMShell` module describes the local manifest and its portable layer-shell 
 ## Types
 
 - [`ShellManifest`](ShellManifest.md): Version 1 compatibility and version 2 package manifest.
-- [`PanelSurface`](PanelSurface.md): Persistent top panel.
+- [`PanelSurface`](PanelSurface.md): Persistent full-width panel at the top or bottom.
 - [`OverlaySurface`](OverlaySurface.md): Output-local transient overlay.
 
 See [create the first shell](../../guide/first-shell.md) for a complete package.
