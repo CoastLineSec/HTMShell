@@ -9,7 +9,6 @@ Bounded CSS rendering behavior.
 - [`blur()`](HTMShell.CSS/Blur.md)
 - [`drop-shadow()`](HTMShell.CSS/DropShadow.md)
 
-
 ## `HTMShell`
 
 Manifest and surface types.
@@ -48,6 +47,7 @@ Validated behavior declarations on ordinary HTML.
 - [`state-value`](HTMShell.Elements/state-value.md)
 - [`repeat`](HTMShell.Elements/repeat.md)
 - [`range-control`](HTMShell.Elements/range-control.md)
+- [`peak-monitor`](HTMShell.Elements/PeakMonitor.md)
 
 ## `HTMShell.State`
 
@@ -60,12 +60,14 @@ Output, overlay, surface, and shell state.
 
 ## `HTMShell.Actions`
 
-Typed actions accepted from built-in buttons.
+Typed actions for built-in buttons and audio range controls.
 
 - [`Overlay`](HTMShell.Actions/Overlay.md)
 - [`Clock`](HTMShell.Actions/Clock.md)
 - [`PowerProfile`](HTMShell.Actions/PowerProfile.md)
 - [`PipeWireAudio`](HTMShell.Actions/PipeWireAudio.md)
+- [`PipeWireDefaults`](HTMShell.Actions/PipeWireDefaults.md)
+- [`PipeWirePeaks`](HTMShell.Actions/PipeWirePeaks.md)
 
 ## `HTMShell.Services.Clock`
 
@@ -79,8 +81,15 @@ Process-scoped UPower devices and power-profile state.
 
 - [`UPower`](HTMShell.Services.UPower/UPower.md)
 - [`Battery`](HTMShell.Services.UPower/Battery.md)
+- [`DisplayDevice`](HTMShell.Services.UPower/DisplayDevice.md)
+- [`DeviceCollection`](HTMShell.Services.UPower/DeviceCollection.md)
 - [`UPowerDevice`](HTMShell.Services.UPower/UPowerDevice.md)
+- [`UPowerDeviceState`](HTMShell.Services.UPower/UPowerDeviceState.md)
+- [`UPowerDeviceType`](HTMShell.Services.UPower/UPowerDeviceType.md)
 - [`PowerProfiles`](HTMShell.Services.UPower/PowerProfiles.md)
+- [`PowerProfile`](HTMShell.Services.UPower/PowerProfile.md)
+- [`PowerProfileHold`](HTMShell.Services.UPower/PowerProfileHold.md)
+- [`PerformanceDegradationReason`](HTMShell.Services.UPower/PerformanceDegradationReason.md)
 
 ## `HTMShell.Services.PipeWire`
 
@@ -91,6 +100,7 @@ Process-scoped PipeWire graph and audio state.
 - [`NodeType`](HTMShell.Services.PipeWire/NodeType.md)
 - [`NodeState`](HTMShell.Services.PipeWire/NodeState.md)
 - [`Defaults`](HTMShell.Services.PipeWire/Defaults.md)
+- [`DefaultControls`](HTMShell.Services.PipeWire/DefaultControls.md)
 - [`Properties`](HTMShell.Services.PipeWire/Properties.md)
 - [`AudioNode`](HTMShell.Services.PipeWire/AudioNode.md)
 - [`AudioControls`](HTMShell.Services.PipeWire/AudioControls.md)
@@ -103,3 +113,6 @@ Process-scoped PipeWire graph and audio state.
 - [`LinkState`](HTMShell.Services.PipeWire/LinkState.md)
 - [`Relations`](HTMShell.Services.PipeWire/Relations.md)
 - [`NodeLinks`](HTMShell.Services.PipeWire/NodeLinks.md)
+- [`PeakMonitoring`](HTMShell.Services.PipeWire/PeakMonitoring.md)
+- [`PeakMonitor`](HTMShell.Services.PipeWire/PeakMonitor.md)
+- [`PeakChannel`](HTMShell.Services.PipeWire/PeakChannel.md)

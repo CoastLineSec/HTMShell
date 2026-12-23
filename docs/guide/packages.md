@@ -8,7 +8,11 @@ Package loading is offline. Manifests cannot select network locations, global pa
 
 A `shell` package owns the graph root, entry documents, and surface topology. It may depend on libraries. A shell cannot be imported.
 
-A `library` package may depend on other libraries and export inert static component definitions. Loading a library cannot declare surfaces, create service demand, load presentation CSS or assets, or affect root topology. An unused definition creates no document or visual work.
+A `library` package can export inert component definitions and depend on
+other libraries. Validation reads the declared component stylesheets and image
+assets even when the component is unused. A library cannot declare surfaces
+or change root topology. An unused definition creates no document, provider
+demand, GPU upload or frame.
 
 ## Schema version 2
 
@@ -135,7 +139,7 @@ Component stylesheet paths are relative to the package that owns the export. The
 
 Component resource declarations contain exactly `name`, `type`, and `source`. Supported types are `raster` and `svg`. Sources resolve from the owning package root, are opened without following any symlink component, and are eagerly validated even when the definition is unused. Raster sources accept PNG, JPEG, and static WebP and decode during candidate construction. Simple SVG sources parse once under a geometry-only allowlist with no CSS, text, fonts, images, references, IDs, fragments, subresources, scripts, or animation. See [component resources](../types/HTMShell.Component/Resource.md).
 
-A schema version 2 panel or overlay may declare up to 32 strict local resources with the same entry shape and loader. Its catalog is visible only when that surface root assigns `resource:name` to a declared component `resource-reference` input. A component may assign one of its own resources in the same way or forward a received value with `input:name`; the callee consumes it through `<img src="input:name">`. The source stays caller-owned and the image usage is callee-owned. No path or catalog authority crosses the input boundary, and no read, decode, or parse occurs after catalog construction. Root document-relative loading remains separate from strict catalogs and follows the [root SVG resource policy](#root-svg-resources). See [resource-reference inputs](../types/HTMShell.Component/ResourceReferenceInput.md).
+A schema version 2 panel or overlay may declare up to 32 strict local resources with the same entry shape and loader. Its catalog is visible only when that surface root assigns `resource:name` to a declared component `resource-reference` input. A component may assign one of its own resources in the same way or forward a received value with `input:name`; the callee consumes it through `<img src="input:name">`. The source stays caller-owned and the image usage is callee-owned. No path or catalog authority crosses the input boundary, and no read, decode, or parse occurs after catalog construction. Ordinary root file loading remains separate from strict catalogs and follows the [root SVG resource policy](#root-svg-resources). See [resource-reference inputs](../types/HTMShell.Component/ResourceReferenceInput.md).
 
 A schema version 2 panel or overlay may also declare up to 64 strict local state aliases in `stateReferences`. Each entry contains exactly `name`, `source`, and `valueType`. Sources use the finite eligible non-contextual state table, and the declared `valueType` must match the source projection. The surface root assigns an alias with `state:name`; a component forwards only a received value with `input:name`; exact existing consumers use `data-htm-bind="input.name"`. Aliases do not change existing root state bindings and create no live demand until a final consumer is instantiated after publication. See [state-reference inputs](../types/HTMShell.Component/StateReferenceInput.md).
 
@@ -165,7 +169,7 @@ document came from the same instant on disk.
 
 ## Root SVG resources
 
-Root documents may load self-contained SVG files through the legacy document-relative resource provider. This is separate from the stricter geometry-only component SVG catalog. The root provider retains its own image lookup, caching, font, and symlink policies.
+Root documents may load self-contained SVG files through the [root file provider](#ordinary-root-files). This is separate from the stricter geometry-only component SVG catalog. The root provider retains its own image lookup, caching, font, and symlink policies.
 
 An SVG cannot load secondary images or other files. This restriction is checked on SVG content, including renamed files detected as SVG and inline SVG, not just on a `.svg` filename. DTDs, scripts, foreign objects, external references, and compressed SVG inputs are rejected. Local fragment references may be used only within a self-contained root SVG; they do not grant filesystem or network access.
 

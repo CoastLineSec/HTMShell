@@ -2,6 +2,13 @@
 
 The tracked [`examples/static-panel`](../../examples/static-panel/shell.json) package provides a panel, an overlay, CSS, and local PNG and SVG assets.
 
+To build a smaller version from scratch, place the four snippets below in
+`shell.json`, `panel.html`, `overlay.html` and `style.css` in the same folder.
+Copy [the PNG](../../examples/static-panel/assets/htmshell-icon.png) to
+`assets/htmshell-icon.png`. The two SVGs in the full example are optional
+for this walkthrough. Keep the [required element IDs](surfaces.md#required-live-markup):
+the live host uses them when opening the panel and overlay.
+
 ## Project files
 
 ```text
@@ -56,8 +63,8 @@ The panel binds its output label and opens its output-local overlay:
     <link rel="stylesheet" href="style.css">
   </head>
   <body>
-    <main class="panel">
-      <img src="assets/htmshell-icon.png" alt="">
+    <main id="panel-root" class="panel">
+      <img src="assets/htmshell-icon.png" alt="" width="18" height="18">
       <span id="output-label"
             data-htm-element="state-text"
             data-htm-bind="output.label"></span>
@@ -80,7 +87,8 @@ also applies when SVG is stored under a non-SVG filename. It prevents the SVG
 decoder from opening files outside the root resource provider. Use ordinary
 HTML image nodes for separate raster resources.
 
-The overlay exposes its state and a close action:
+The overlay shows its state and a counter. Each click on Update increments
+the counter on this output only. Close hides the overlay.
 
 ```html
 <!doctype html>
@@ -94,6 +102,14 @@ The overlay exposes its state and a close action:
         <span id="overlay-status"
               data-htm-element="state-text"
               data-htm-bind="overlay.status"></span>
+        <span id="overlay-count"
+              data-htm-element="state-text"
+              data-htm-bind="overlay.activation_count"></span>
+        <button id="overlay-action"
+                data-htm-element="action-button"
+                data-htm-action="overlay.activate">
+          Update
+        </button>
         <button id="overlay-close"
                 data-htm-element="action-button"
                 data-htm-action="overlay.close">
@@ -144,11 +160,16 @@ html, body {
 
 ## Run
 
+From the repository root, run the full example or substitute the path to
+your own `shell.json`:
+
 ```sh
 cargo run -p htmshell-live --release --locked -- \
   manifest examples/static-panel/shell.json
 ```
 
 Each eligible output receives an independent panel and overlay document. The panel reserves its configured height. Clicking its button opens only the overlay on that output.
+
+Next, [center a clock and position your overlay card](layout.md).
 
 See [local packages](packages.md), [`ShellManifest`](../types/HTMShell/ShellManifest.md), [`PanelSurface`](../types/HTMShell/PanelSurface.md), [`OverlaySurface`](../types/HTMShell/OverlaySurface.md), [`state-text`](../types/HTMShell.Elements/state-text.md), and [`action-button`](../types/HTMShell.Elements/action-button.md).

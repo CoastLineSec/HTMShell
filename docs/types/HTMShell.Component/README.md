@@ -19,18 +19,6 @@ A package exports a definition from its ordered manifest `components` table:
           "name": "label",
           "type": "string",
           "required": true
-        },
-        {
-          "name": "icon",
-          "type": "resource-reference",
-          "resourceTypes": ["raster", "svg"],
-          "required": true
-        },
-        {
-          "name": "time",
-          "type": "state-reference",
-          "valueType": "string",
-          "required": true
         }
       ],
       "slots": [
@@ -41,21 +29,6 @@ A package exports a definition from its ordered manifest `components` table:
         {
           "name": "icon",
           "required": false
-        }
-      ],
-      "styles": [
-        "components/status-card.css"
-      ],
-      "resources": [
-        {
-          "name": "status-icon",
-          "type": "raster",
-          "source": "assets/status-icon.png"
-        },
-        {
-          "name": "status-symbol",
-          "type": "svg",
-          "source": "assets/status-symbol.svg"
         }
       ]
     }
@@ -70,7 +43,8 @@ The source declares the exported definition exactly once:
 ```html
 <template data-htm-component="status-card">
   <article class="status-card">
-    <strong>Ready</strong>
+    <slot name="icon"></slot>
+    <span data-htm-element="state-text" data-htm-bind="input.label"></span>
     <slot><p>No content</p></slot>
   </article>
 </template>
@@ -116,7 +90,7 @@ References are resolved before publication. Unknown aliases, unknown exports, di
 </htm-use>
 ```
 
-It requires one `component` attribute. Its only additional attributes are `input-<declared-name>` assignments. Literal declarations accept typed literals. Resource-reference declarations accept caller-local `resource:name` or static forwarding from `input:name`. State-reference declarations accept surface-local `state:name` at the root or static forwarding from `input:name`. Action-reference declarations accept surface-local `action:name` at the root or static forwarding from `input:name`. Renderable direct children are accepted only when they route to a declared slot. Unqualified children route to `default`; direct child `slot="<name>"` attributes route to named slots. Unprefixed inputs, undeclared inputs, host attributes, unknown slots, nested routing attributes, and content without a matching slot are invalid. Invalid uses reject the complete package candidate before rendering.
+It requires one `component` attribute. Use `input-<declared-name>` for assignments. A direct child of another use can also carry `slot` for named routing. Literal declarations accept typed literals. Resource-reference declarations accept caller-local `resource:name` or static forwarding from `input:name`. State-reference declarations accept surface-local `state:name` at the root or static forwarding from `input:name`. Only the supported [component row profiles](../HTMShell.Elements/repeat.md) can assign `item:` projections. Action-reference declarations accept surface-local `action:name` at the root or static forwarding from `input:name`. Renderable direct children are accepted only when they route to a declared slot. Unqualified children route to `default`; direct child `slot="<name>"` attributes route to named slots. Unprefixed inputs, undeclared inputs, host attributes, unknown slots, nested routing attributes, and content without a matching slot are invalid. Invalid uses reject the complete package candidate before rendering.
 
 Each use creates an internal `ComponentInstance` host with one resolved definition and cloned normalized template children. The source and associated stylesheets are not reparsed per instance, and no string substitution occurs.
 

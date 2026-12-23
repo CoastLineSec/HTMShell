@@ -61,6 +61,140 @@ fn workspace_root() -> PathBuf {
         .expect("workspace root")
 }
 
+// Parsing a manifest alone misses live selector requirements. Construct the
+// same two document kinds as the host, without connecting to any services.
+fn render_manifest(path: &Path) {
+    let manifest =
+        ValidatedManifest::load(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    for surface in &manifest.manifest().surfaces {
+        let (kind, height) = match surface.panel() {
+            Some(panel) => (LiveDocumentKind::Panel, panel.thickness),
+            None => (LiveDocumentKind::TransientOverlay, 960),
+        };
+        let mut document = LiveDocument::load_surface_snapshot(
+            manifest.snapshot().clone(),
+            surface,
+            kind,
+            1440,
+            height,
+        )
+        .unwrap_or_else(|error| panic!("{} {}: {error}", path.display(), surface.id()));
+        document
+            .render_for(LiveRenderRequest::new(1440, height, 120).unwrap())
+            .unwrap_or_else(|error| panic!("{} {}: {error}", path.display(), surface.id()));
+    }
+}
+
+#[test]
+fn all_example_shells_create_and_render_both_live_documents() {
+    let mut manifests: Vec<_> = fs::read_dir(workspace_root().join("examples"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("shell.json"))
+        .filter(|path| path.is_file())
+        .collect();
+    manifests.sort();
+    assert!(!manifests.is_empty());
+    for path in manifests {
+        render_manifest(&path);
+    }
+}
+
+fn snippet<'a>(page: &'a str, section: &str, language: &str) -> &'a str {
+    let section_text = page
+        .split_once(&format!("{section}\n"))
+        .unwrap()
+        .1
+        .split("\n## ")
+        .next()
+        .unwrap();
+    section_text
+        .split_once(&format!("```{language}\n"))
+        .unwrap()
+        .1
+        .split_once("\n```")
+        .unwrap()
+        .0
+}
+
+#[test]
+fn first_shell_and_component_walkthroughs_render_as_written() {
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = workspace_root();
+    let path = std::env::temp_dir().join(format!("htmshell-first-shell-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let _scratch = Scratch(path.clone());
+    let page = fs::read_to_string(root.join("docs/guide/first-shell.md")).unwrap();
+    let manifest = path.join("shell.json");
+    let json = snippet(&page, "Manifest", "json");
+    let panel = snippet(&page, "Panel HTML", "html");
+    fs::write(&manifest, json).unwrap();
+    fs::write(path.join("panel.html"), panel).unwrap();
+    fs::write(
+        path.join("overlay.html"),
+        snippet(&page, "Overlay HTML", "html"),
+    )
+    .unwrap();
+    fs::write(path.join("style.css"), snippet(&page, "CSS", "css")).unwrap();
+    fs::create_dir(path.join("assets")).unwrap();
+    fs::copy(
+        root.join("examples/static-panel/assets/htmshell-icon.png"),
+        path.join("assets/htmshell-icon.png"),
+    )
+    .unwrap();
+    render_manifest(&manifest);
+
+    let guide = fs::read_to_string(root.join("docs/guide/components.md")).unwrap();
+    let reference =
+        fs::read_to_string(root.join("docs/types/HTMShell.Component/README.md")).unwrap();
+    let library = path.join("controls");
+    fs::create_dir_all(library.join("components")).unwrap();
+    fs::write(
+        library.join("shell.json"),
+        snippet(&guide, "Export a definition", "json"),
+    )
+    .unwrap();
+    fs::write(
+        library.join("components/status-card.html"),
+        snippet(&guide, "Define a template", "html"),
+    )
+    .unwrap();
+    fs::create_dir(path.join("components")).unwrap();
+    fs::write(
+        path.join("components/status-card.html"),
+        snippet(&reference, "Component definition", "html"),
+    )
+    .unwrap();
+    let definitions: serde_json::Value =
+        serde_json::from_str(snippet(&reference, "Component definition", "json")).unwrap();
+    let first: serde_json::Value = serde_json::from_str(json).unwrap();
+    let shell = serde_json::json!({
+        "version": 2, "package": {"id":"org.example.demo", "kind":"shell"},
+        "dependencies": [{"id":"org.example.controls","alias":"controls","path":"controls"}],
+        "surfaces": first["surfaces"], "components": definitions["components"]
+    });
+    fs::write(&manifest, shell.to_string()).unwrap();
+    let uses = format!(
+        "{}{}{}",
+        snippet(&guide, "Instantiate a component", "html"),
+        snippet(&guide, "Use a library component", "html"),
+        snippet(&reference, "Component use", "html")
+    );
+    let (main, tail) = panel
+        .split_once("</main>")
+        .expect("first-shell panel has a main element");
+    fs::write(
+        path.join("panel.html"),
+        format!("{main}{uses}</main>{tail}"),
+    )
+    .unwrap();
+    render_manifest(&manifest);
+}
+
 fn markdown_files(root: &Path) -> Vec<PathBuf> {
     fn visit(directory: &Path, files: &mut Vec<PathBuf>) {
         let mut entries: Vec<_> = fs::read_dir(directory)
@@ -137,6 +271,19 @@ fn markdown_targets(text: &str) -> Vec<&str> {
 fn public_documentation_links_and_example_paths_resolve() {
     let root = workspace_root();
     let docs = root.join("docs");
+    // A page can exist and have valid outgoing links yet be impossible to
+    // find from its section index. Check both directions.
+    for section in ["guide", "types"] {
+        let directory = docs.join(section);
+        let index = fs::read_to_string(directory.join("README.md")).unwrap();
+        let links = markdown_targets(&index);
+        for page in markdown_files(&directory) {
+            if !page.ends_with("README.md") {
+                let path = page.strip_prefix(&directory).unwrap().to_str().unwrap();
+                assert!(links.contains(&path), "{section} index omits {path}");
+            }
+        }
+    }
     let mut files = markdown_files(&docs);
     files.push(root.join("README.md"));
 
@@ -144,7 +291,6 @@ fn public_documentation_links_and_example_paths_resolve() {
         let text = fs::read_to_string(&file).expect("Markdown is UTF-8");
         for target in markdown_targets(&text) {
             if target.is_empty()
-                || target.starts_with('#')
                 || target.starts_with("https://")
                 || target.starts_with("http://")
                 || target.starts_with("mailto:")
@@ -156,13 +302,35 @@ fn public_documentation_links_and_example_paths_resolve() {
                 "{} links to private material: {target}",
                 file.display()
             );
-            let target = target.split('#').next().expect("link target");
-            let resolved = file.parent().expect("Markdown parent").join(target);
+            let (path, anchor) = target.split_once('#').unwrap_or((target, ""));
+            let resolved = if path.is_empty() {
+                file.clone()
+            } else {
+                file.parent().expect("Markdown parent").join(path)
+            };
             assert!(
                 resolved.exists(),
                 "{} has unresolved link {target}",
                 file.display()
             );
+            if !anchor.is_empty() {
+                // Public anchors target simple, unique Markdown headings.
+                let destination = fs::read_to_string(&resolved).unwrap();
+                assert!(
+                    destination
+                        .lines()
+                        .filter(|line| line.starts_with('#'))
+                        .any(|line| {
+                            line.trim_start_matches('#')
+                                .trim()
+                                .to_ascii_lowercase()
+                                .replace(' ', "-")
+                                == anchor
+                        }),
+                    "{} has unresolved heading {target}",
+                    file.display()
+                );
+            }
         }
     }
 

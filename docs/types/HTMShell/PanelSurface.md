@@ -56,7 +56,7 @@ Compositor-preferred fractional presentation requires both fractional-scale and 
 
 Only one top panel template is supported. Other edges, multiple panels, keyboard focus, and persistent output selection are unavailable.
 
-The surface catalog is assignment-only. The panel root may pass `resource:name` to a declared component `resource-reference` input. Ordinary root images keep the existing document-relative provider and cannot use `resource:name`. The source remains panel-template-owned while the receiving component image owns its usage. See [resource-reference inputs](../HTMShell.Component/ResourceReferenceInput.md).
+The surface catalog is assignment-only. The panel root may pass `resource:name` to a declared component `resource-reference` input. Ordinary root images keep the [root file provider](../../guide/packages.md#ordinary-root-files) and cannot use `resource:name`. The source remains panel-template-owned while the receiving component image owns its usage. See [resource-reference inputs](../HTMShell.Component/ResourceReferenceInput.md).
 
 The state alias table is also assignment-only. The panel root may pass `state:name` to a matching required `state-reference` component input. Every alias resolves one eligible finite source with an exact `string`, `number`, `boolean`, or `token` projection. Components cannot enumerate or directly name this table. Existing root state consumers remain unchanged. Alias-only declarations create no live demand. See [state-reference inputs](../HTMShell.Component/StateReferenceInput.md).
 

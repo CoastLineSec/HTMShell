@@ -38,16 +38,6 @@ Both `shell` and `library` packages may declare an optional ordered `components`
           "name": "default",
           "required": false
         }
-      ],
-      "styles": [
-        "components/status-card.css"
-      ],
-      "resources": [
-        {
-          "name": "status-icon",
-          "type": "raster",
-          "source": "assets/status-icon.png"
-        }
       ]
     }
   ]
@@ -72,7 +62,8 @@ A source document contains one or more top-level declarations:
 <!doctype html>
 <template data-htm-component="status-card">
   <article class="status-card">
-    <strong>Ready</strong>
+    <span data-htm-element="state-text" data-htm-bind="input.label"></span>
+    <data data-htm-element="state-value" data-htm-bind="input.count"></data>
     <slot><p>No content was supplied.</p></slot>
   </article>
 </template>
@@ -98,18 +89,22 @@ Root shell documents retain their existing built-ins, state, actions, repeats, s
 A root schema version 2 document can use a same-package export by name:
 
 ```html
-<htm-use component="status-card"></htm-use>
+<htm-use component="status-card" input-label="Connected"></htm-use>
 ```
 
-It can use a direct library dependency through the declaring package's alias:
+### Use a library component
+
+If the library above lives in `controls/`, add
+`{"alias":"controls","id":"org.example.controls","path":"controls"}` to the
+root package's [dependencies](packages.md). Qualify the name with that alias:
 
 ```html
-<htm-use component="controls.status-card"></htm-use>
+<htm-use component="controls.status-card" input-label="Connected"></htm-use>
 ```
 
 A nested component resolves references in its definition owner's package scope. Bare references select an export in that package. Qualified references use one direct dependency alias from that package. Parent aliases, transitive aliases, package IDs, filesystem paths, `self`, and `root` do not leak into the scope.
 
-`htm-use` requires one `component` attribute. Its only other accepted attributes are declared `input-*` assignments. Literal inputs accept typed literals. Resource-reference inputs accept caller-local `resource:name` or static `input:name` forwarding. Scalar state-reference inputs accept surface-local `state:name` assignment at a root or static `input:name` forwarding inside a component. The repeat row profiles below also support explicit `item:` assignments. Action-reference inputs accept surface-local `action:name` assignment at a root or static `input:name` forwarding inside a component. It accepts no `id`, `class`, `style`, or unprefixed input. Renderable direct children are accepted only when they route to a declared slot. Unknown references, attributes, inputs, slots, or unroutable content reject the complete candidate. Schema version 1 and manifestless headless roots cannot use `htm-use`.
+`htm-use` requires one `component` attribute. Supply declared inputs as `input-*` attributes. A direct child of another `htm-use` can also carry `slot` for named routing. Literal inputs accept typed literals. Resource-reference inputs accept caller-local `resource:name` or static `input:name` forwarding. Scalar state-reference inputs accept surface-local `state:name` assignment at a root or static `input:name` forwarding inside a component. The repeat row profiles below also support explicit `item:` assignments. Action-reference inputs accept surface-local `action:name` assignment at a root or static `input:name` forwarding inside a component. It accepts no `id`, `class`, `style`, or unprefixed input. Renderable direct children are accepted only when they route to a declared slot. Unknown references, attributes, inputs, slots, or unroutable content reject the complete candidate. Schema version 1 and manifestless headless roots cannot use `htm-use`.
 
 ## Repeat a component row
 

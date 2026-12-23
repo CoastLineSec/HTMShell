@@ -5,8 +5,10 @@ HTMShell is an experimental native shell runtime authored with local HTML, CSS, 
 ## Usage Guide
 
 - [Introduction](guide/introduction.md)
+- [Building a shell if you know Quickshell](guide/from-quickshell.md)
 - [Running from source](guide/running-from-source.md)
 - [Create the first shell](guide/first-shell.md)
+- [Lay out a panel and an overlay](guide/layout.md)
 - [Local packages](guide/packages.md)
 - [Components](guide/components.md)
 - [Surfaces](guide/surfaces.md)
@@ -19,6 +21,8 @@ HTMShell is an experimental native shell runtime authored with local HTML, CSS, 
 
 ## HTMShell API
 
+Browse the [full type reference](types/README.md) or start with a module:
+
 - [`HTMShell`](types/HTMShell/README.md)
 - [`HTMShell.Package`](types/HTMShell.Package/README.md)
 - [`HTMShell.Component`](types/HTMShell.Component/README.md)
@@ -26,6 +30,7 @@ HTMShell is an experimental native shell runtime authored with local HTML, CSS, 
   - [Resource-reference inputs](types/HTMShell.Component/ResourceReferenceInput.md)
   - [State-reference inputs](types/HTMShell.Component/StateReferenceInput.md)
   - [Action-reference inputs](types/HTMShell.Component/ActionReferenceInput.md)
+  - [Default and named slots](types/HTMShell.Component/Slot.md)
   - [Component styles](types/HTMShell.Component/Style.md)
   - [Component resources](types/HTMShell.Component/Resource.md)
 - [`HTMShell.Elements`](types/HTMShell.Elements/README.md)

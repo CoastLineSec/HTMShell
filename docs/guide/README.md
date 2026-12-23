@@ -2,6 +2,26 @@
 
 Start with the [introduction](introduction.md), then [run HTMShell from source](running-from-source.md).
 
-The [first shell](first-shell.md) guide builds on the tracked static panel example. [Local packages](packages.md) covers package identity, schema version 2, local dependency graphs, and compatibility loading. [Components](components.md) covers inert manifest-owned templates, literal and typed reference inputs, content slots, package-owned scoped stylesheets, declared raster and simple SVG resources, and explicit component use. [Surfaces](surfaces.md) explains panels, overlays, outputs, and scaling. [State and actions](state-and-actions.md) covers the built-in HTML declarations, explicit live state, and bounded actions passed into components. [Native state](native-state.md) introduces process state. [Clocks and dates](clock.md) covers semantic time elements. [Power state](power.md) covers UPower devices and power profiles. [PipeWire audio](audio.md) covers node and routing inspection, volume, mute, channels, and typed controls. [Foreground filters](visual-effects.md) covers the complete bounded foreground-filter profile.
+If you know Quickshell, [compare common tasks and limits](from-quickshell.md).
+
+## Build a shell
+
+1. [Create the first shell](first-shell.md) with a panel and an overlay.
+2. [Arrange the layout](layout.md) with grid and flex.
+3. [Choose surface settings](surfaces.md) for sizing, outputs and scaling.
+4. [Connect state and actions](state-and-actions.md) to HTML controls.
+
+## Reuse and style
+
+- [Local packages](packages.md): manifests, libraries, dependencies and asset paths.
+- [Components](components.md): templates, inputs, slots, scoped styles and images.
+- [Foreground filters](visual-effects.md): colors, blur, shadows and rendering limits.
+
+## Connect native data
+
+- [Native state](native-state.md): shared services and update behavior.
+- [Clocks and dates](clock.md): formats, time zones and pause controls.
+- [Power state](power.md): battery, devices and power profiles.
+- [PipeWire audio](audio.md): nodes, links, volume, mute, channels and peak monitors.
 
 Exact fields, values, and limitations are listed in the [type reference](../types/README.md).

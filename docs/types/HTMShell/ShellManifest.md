@@ -33,7 +33,7 @@
 
 ## Members
 
-Root fields:
+Schema version 1 root fields:
 
 | Field | Requirement |
 | --- | --- |
@@ -110,19 +110,25 @@ Schema version 2 replaces the root `id` with package metadata and may add local 
 
 The `package.id` uses the bounded reverse-DNS syntax, `package.kind` must be `shell` at the root, and `package.version` is optional SemVer 2.0.0 metadata. The optional ordered `components` array contains `name`, `source`, optional typed `inputs`, optional content `slots`, optional package-owned `styles`, and optional named `resources`. Resource types are `raster` and `svg`, both consumed by component-owned `<img src="resource:name">`. A component may instead receive either kind through a required resource-reference input.
 
-Shared surface fields:
+Shared surface fields (both versions unless marked otherwise):
 
 | Field | Requirement |
 | --- | --- |
-| `id` | Stable surface ID with the root ID character rules. |
+| `id` | Unique surface ID with the schema version 1 root ID character rules, even in version 2. |
 | `kind` | `panel` or `overlay`. |
 | `document` | Local relative HTML path, maximum 512 bytes. |
 | `outputs` | Only `all`. |
-| `resources` | Optional ordered strict surface-local raster or simple SVG declarations, at most 32. |
-| `stateReferences` | Optional ordered strict surface-local state aliases, at most 64. |
-| `actionReferences` | Optional ordered strict surface-local parameterless action aliases, at most 64. |
+| `resources` | Version 2 only. Optional ordered surface-local raster or simple SVG declarations, at most 32. |
+| `stateReferences` | Version 2 only. Optional ordered surface-local state aliases, at most 64. |
+| `actionReferences` | Version 2 only. Optional ordered surface-local parameterless action aliases, at most 64. |
 
-Panel fields are `edge`, `thickness`, and `reserveSpace`. Overlay fields use `initiallyOpen`. Surface resource entries contain exactly `name`, `type`, and `source`; use the component resource name, path, filesystem, raster, and SVG contract. The catalog is visible only to typed `resource-reference` assignments made by that surface root. Ordinary root image URLs remain on the existing document-relative provider, and `<img src="resource:name">` remains invalid in root markup.
+Panel fields are `edge`, `thickness`, and `reserveSpace`. Overlay fields use `initiallyOpen`.
+
+### Version 2 surface tables
+
+Omit all three tables in version 1. Even empty arrays are invalid there.
+
+Surface resource entries contain exactly `name`, `type`, and `source`; use the component resource name, path, filesystem, raster, and SVG contract. The catalog is visible only to typed `resource-reference` assignments made by that surface root. Ordinary root image URLs resolve from the shell package root, even for HTML in a subdirectory. See [ordinary root files](../../guide/packages.md#ordinary-root-files). An `<img src="resource:name">` remains invalid in root markup.
 
 Surface state-reference entries contain exactly `name`, `source`, and `valueType`. The source is one eligible finite non-contextual state binding, and its projection must exactly match `string`, `number`, `boolean`, or `token`. The alias is visible only to a typed `state-reference` assignment made by that surface root. Existing root state bindings remain unchanged. Alias validation alone creates no live binding or provider demand.
 
@@ -147,6 +153,18 @@ snapshot or remove instances on other outputs. See the [surfaces guide](../../gu
 
 Dimensions are logical pixels. Scale is compositor-provided and cannot be selected by the manifest. Output names are not manifest selectors.
 
-Manifest hot reload, optional or dynamic reference inputs, parameterized or component-local actions, dynamic state rebinding, contextual state forwarding, host and slotted selectors, package-global library styles, advanced or subresource-bearing component SVG, CSS URL assets, fonts, persistent output selection, scale overrides, additional surface kinds, and more than one panel or overlay template are unavailable. Component exports may declare up to 32 default or named slots, 16 scoped stylesheet paths, and 32 static image resources.
+The [source inventory](../HTMShell.Package/README.md#source-inventory) does
+not enable manifest hot reload. Persistent output selection, scale overrides,
+additional surface kinds, and more than one panel or overlay template are
+unavailable.
+
+Each component export may declare up to 32 default or named slots, 16 scoped
+stylesheet paths, and 32 static image resources. Component stylesheets cannot
+load CSS URL assets or fonts, use host or slotted selectors, or style a whole
+package. Component SVG must be simple and self-contained. Optional or dynamic
+reference inputs, parameterized or component-local actions, dynamic state
+rebinding, and contextual state forwarding are unavailable. Direct item
+assignments are limited to [device rows](../HTMShell.Elements/repeat.md#component-device-rows)
+and [channel rows](../HTMShell.Elements/repeat.md#component-channel-rows).
 
 See the tracked [static panel manifest](../../../examples/static-panel/shell.json), [`PanelSurface`](PanelSurface.md), and [`OverlaySurface`](OverlaySurface.md).

@@ -8,7 +8,7 @@
 
 The goal is to make it possible to build panels, launchers, widgets, overlays, notifications, and other shell components using familiar web-style markup and styling without embedding a browser, WebView, Electron, GTK, Qt, or QML.
 
-[Developer documentation](docs/README.md)
+[First shell](docs/guide/first-shell.md) | [Developer documentation](docs/README.md) | [Type reference](docs/types/README.md)
 
 ## Vision
 
@@ -38,7 +38,10 @@ Wayland compositor
 
 ## Project status
 
-The authoring API, runtime, and supported CSS profile are experimental and may change as development continues.
+Feature and documentation [parity with Quickshell](docs/guide/from-quickshell.md) is a goal. HTMShell does
+not run Quickshell configurations. The authoring API, runtime, and supported
+CSS profile are experimental. A shell currently defines one top panel and
+one overlay per eligible output.
 
 Rendering uses one retained renderer-neutral scene with a CPU reference path.
 An optional experimental Vello backend supports offscreen rendering, direct
@@ -48,26 +51,27 @@ through both the CPU reference renderer and native experimental Vello passes.
 GPU surface population remains full target, and backdrop filters are
 unsupported.
 
+The [native state guide](docs/guide/native-state.md) covers clocks, UPower
+devices, Power Profiles and PipeWire. The two reusable row examples show
+how to display [power devices](examples/upower-device-rows/shell.json)
+and [audio channels](examples/pipewire-channel-rows/shell.json).
+
 HTMShell includes direct native PipeWire integration for nodes, application
 streams, actual and configured defaults, volume, mute, ordered channels,
 read-only routing links and groups, and explicit scalar peak monitoring. The
 integration uses no subprocess wrapper, browser, or WebView.
 
-Local schema version 2 packages provide validated reverse-DNS identities,
-optional SemVer metadata, and bounded offline library dependency graphs.
-Only the root shell package creates panel and overlay surfaces. Shell and
-library packages may export inert static HTML components with explicit,
-deterministic instantiation, literal inputs, required static resource-reference,
-read-only state-reference, and parameterless action-reference inputs, bounded
-default or named content slots, package-owned scoped
-stylesheets, and declared static raster or simple SVG resources. Strict
-surface-local catalogs can pass caller-owned images into component image nodes
-without exposing path authority. Strict surface-local state aliases can pass
-finite provider-owned scalar state into exact component consumers without
-exposing registry authority. Strict surface-local action aliases pass one of 14
-existing finite actions and its exact target into component-owned buttons
-without granting registry, command, callback, or writable-state authority. See
-[action-reference inputs](docs/types/HTMShell.Component/ActionReferenceInput.md).
-SVG subresources, CSS URL assets, component fonts, optional or dynamic reference
-inputs, parameterized or component-local actions, and hot reload are not yet
-available.
+Schema version 2 [packages](docs/guide/packages.md) can import local libraries
+by validated reverse-DNS identity. Only the root shell creates surfaces.
+Shells and libraries can export [components](docs/guide/components.md) with
+literal inputs, slots, scoped styles, and declared raster or simple SVG images.
+Each surface can explicitly pass an image, a read-only scalar state source, or
+one of [14 parameterless actions](docs/types/HTMShell.Component/ActionReferenceInput.md)
+with its exact target. Components receive no filesystem paths or service registries.
+
+Component stylesheets cannot load URL assets or fonts. Ordinary root documents
+use a [separate local resource policy](docs/guide/packages.md#ordinary-root-files).
+Reference inputs are required and statically bound. Package loading tracks
+source files but does not watch them or reload a running shell. See
+[composition status](docs/architecture/composition-status.md) for the limits
+of current support and live testing.

@@ -65,7 +65,14 @@ cargo run -p htmshell-live --locked -- \
   manifest examples/static-panel/shell.json --validate-only
 ```
 
-A valid package reports `manifest_result=valid`.
+A valid package reports `manifest_result=valid`. This checks the package
+candidate, not [required live markup](surfaces.md#required-live-markup),
+compositor support or the appearance of a mapped window.
+
+For a package directory with an `index.html`, `htm-headless` renders that
+entry without a compositor. It writes JSON and PNG artifacts under the
+package's `output/` directory and can overwrite an earlier run there. This is
+not a preview of every surface in a manifest.
 
 ## Run an example
 

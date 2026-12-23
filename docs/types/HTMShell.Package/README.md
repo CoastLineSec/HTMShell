@@ -58,16 +58,36 @@ The graph is resolved in deterministic dependency-first order. Cycles, ID confli
 
 Validated package data is published as one immutable generation. Headless and live documents can share that generation while retaining independent document and surface identities.
 
-An internal source inventory accompanies each candidate and published
-snapshot. It records the already validated package files and their roles;
-failed candidates do not replace the current inventory. It neither changes
-filesystem authorization nor adds a watch or reload API. Ordinary root CSS
-and image URLs remain outside this inventory.
+## Source inventory
+
+The loader records the validated manifests, surface documents, headless
+entry when present, component documents and stylesheets, and declared raster
+and SVG files. Entries are ordered by package ID and logical path. For example,
+an `index.html` used for both a surface and a headless entry has one entry
+with both roles. Each entry also includes its path relative to the shell root.
+
+The inventory is ownership metadata, not a file cache or a list of everything
+painted on screen. It does not discover files by scanning directories, grant
+path access, or track requests for [ordinary root files](../../guide/packages.md#ordinary-root-files).
+The inventory becomes current with its snapshot. A failed candidate leaves
+both unchanged. No file watcher or live reload occurs.
 
 ## Limits
 
 The graph permits at most 64 packages, 32 direct dependencies per package, dependency depth 16, 256 component exports per package, and 4,096 component exports per graph. Each component declares at most 64 inputs, 32 slots, 16 stylesheet paths, and 32 image resources. Each surface declares at most 32 strict image resources, 64 strict state aliases, and 64 strict action aliases. One package may use 64 unique component stylesheet files, 4,096 total component and surface resource associations, and 256 unique image source files. One prepared root may contain 16,384 concrete values of each reference family, 50,000 state consumer bindings, and 50,000 action event bindings. Each manifest is at most 256 KiB, each component source document is at most 2 MiB, each component stylesheet is at most 1 MiB, each encoded raster is at most 8 MiB, each SVG is at most 2 MiB, and one candidate may read at most 256 MiB.
 
-There is no network resolution, package registry, version solver, optional dependency, global search path, dynamic component binding, package-global library style, SVG subresource access, CSS URL asset, font loading, or hot reload. Schema version 2 components support caller-owned projection, selector-isolated component styles, declared PNG, JPEG, and static WebP images, simple self-contained SVG geometry, and required resource-, state-, and parameterless action-reference inputs without `:host`, `::slotted()`, or Shadow DOM. Resource references grant no path or catalog authority and add no read, decode, or parse after candidate construction. State and action references grant no provider or registry access, resolve statically, and activate only final live consumer or event bindings after publication. Actions grant no arbitrary target, command, callback, or writable state authority. See [action-reference inputs](../HTMShell.Component/ActionReferenceInput.md).
+There is no network resolution, package registry, version solver, optional
+dependency, global search path, or hot reload.
+
+Component stylesheets are selector-isolated. They cannot load CSS URL assets
+or fonts, style a whole package, or use `:host`, `::slotted()`, or Shadow DOM.
+Component images support declared PNG, JPEG, static WebP, and simple SVG
+geometry without subresources. Resource references grant no path or catalog
+authority and add no read, decode, or parse after candidate construction.
+
+State and action references resolve statically. Only final live consumer
+or event bindings activate after publication. Components cannot access a
+provider or registry, choose a different target, invoke arbitrary commands
+or callbacks, or write state. See [action-reference inputs](../HTMShell.Component/ActionReferenceInput.md).
 
 See [local packages](../../guide/packages.md), [components](../../guide/components.md), [component inputs](../HTMShell.Component/Input.md), [resource-reference inputs](../HTMShell.Component/ResourceReferenceInput.md), [state-reference inputs](../HTMShell.Component/StateReferenceInput.md), [component styles](../HTMShell.Component/Style.md), [component resources](../HTMShell.Component/Resource.md), and [`ShellManifest`](../HTMShell/ShellManifest.md).
