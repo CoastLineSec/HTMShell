@@ -2839,6 +2839,7 @@ struct RawManifestV2 {
     dependencies: Vec<RawDependency>,
     #[serde(default)]
     components: Vec<RawComponentExport>,
+    #[serde(default, deserialize_with = "deserialize_present")]
     surfaces: Option<Vec<RawSurfaceTemplate>>,
 }
 
@@ -2847,6 +2848,7 @@ struct RawManifestV2 {
 struct RawPackageMetadata {
     id: String,
     kind: String,
+    #[serde(default, deserialize_with = "deserialize_present")]
     version: Option<String>,
 }
 
@@ -2956,12 +2958,12 @@ struct RawPanelTemplate {
     edge: RawPanelEdge,
     thickness: u32,
     reserve_space: bool,
-    #[serde(default)]
-    resources: Vec<RawComponentResource>,
-    #[serde(default)]
-    state_references: Vec<RawSurfaceStateReference>,
-    #[serde(default)]
-    action_references: Vec<RawSurfaceActionReference>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    resources: Option<Vec<RawComponentResource>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    state_references: Option<Vec<RawSurfaceStateReference>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    action_references: Option<Vec<RawSurfaceActionReference>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2971,12 +2973,12 @@ struct RawOverlayTemplate {
     document: String,
     outputs: RawOutputScope,
     initially_open: bool,
-    #[serde(default)]
-    resources: Vec<RawComponentResource>,
-    #[serde(default)]
-    state_references: Vec<RawSurfaceStateReference>,
-    #[serde(default)]
-    action_references: Vec<RawSurfaceActionReference>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    resources: Option<Vec<RawComponentResource>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    state_references: Option<Vec<RawSurfaceStateReference>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    action_references: Option<Vec<RawSurfaceActionReference>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3006,7 +3008,7 @@ struct ParsedPackage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VisitState {
     Visiting,
-    Resolved,
+    Resolved { height: usize },
 }
 
 #[derive(Debug)]
@@ -3051,13 +3053,16 @@ impl<'a> GraphBuilder<'a> {
         expected_id: Option<&PackageId>,
         root: bool,
         depth: usize,
-    ) -> Result<PackageId, PackageLoadError> {
-        if depth > MAX_DEPENDENCY_DEPTH {
-            return Err(PackageLoadError::new(
+    ) -> Result<(PackageId, usize), PackageLoadError> {
+        let depth_error = || {
+            PackageLoadError::new(
                 PackageErrorKind::DependencyDepthLimit,
                 format!("dependency depth exceeds {MAX_DEPENDENCY_DEPTH}"),
-            ));
-        }
+            )
+        };
+        let remaining = MAX_DEPENDENCY_DEPTH
+            .checked_sub(depth)
+            .ok_or_else(depth_error)?;
         if let Some(seen) = self.locations.get(&package_root) {
             if let Some(expected_id) = expected_id
                 && &seen.id != expected_id
@@ -3071,15 +3076,20 @@ impl<'a> GraphBuilder<'a> {
                 )
                 .at(logical_location(&self.composition_root, &package_root)));
             }
-            if seen.state == VisitState::Visiting {
+            let VisitState::Resolved { height } = seen.state else {
                 let mut cycle: Vec<_> = self.stack.iter().map(ToString::to_string).collect();
                 cycle.push(seen.id.to_string());
                 return Err(PackageLoadError::new(
                     PackageErrorKind::DependencyCycle,
                     format!("dependency cycle: {}", cycle.join(" -> ")),
                 ));
+            };
+            // Sharing saves a traversal, not the edges under this dependency.
+            // A second parent can reach the same subtree by a longer path.
+            if height > remaining {
+                return Err(depth_error());
             }
-            return Ok(seen.id.clone());
+            return Ok((seen.id.clone(), height));
         }
         if self.locations.len() >= MAX_PACKAGES_PER_GRAPH {
             return Err(PackageLoadError::new(
@@ -3184,6 +3194,7 @@ impl<'a> GraphBuilder<'a> {
         self.stack.push(parsed.id.clone());
 
         let mut resolved_dependencies = Vec::with_capacity(parsed.dependencies.len());
+        let mut height = 0;
         for dependency in &parsed.dependencies {
             if dependency.expected_id == parsed.id {
                 return Err(PackageLoadError::new(
@@ -3197,13 +3208,14 @@ impl<'a> GraphBuilder<'a> {
                 &package_root,
                 dependency,
             )?;
-            let target = self.resolve(
+            let (target, child_height) = self.resolve(
                 dependency_root.clone(),
                 dependency_root.join(PACKAGE_MANIFEST_FILE),
                 Some(&dependency.expected_id),
                 false,
                 depth + 1,
             )?;
+            height = height.max(child_height + 1);
             resolved_dependencies.push(ResolvedPackageDependency {
                 alias: dependency.alias.clone(),
                 target,
@@ -3215,7 +3227,7 @@ impl<'a> GraphBuilder<'a> {
             .locations
             .get_mut(&package_root)
             .expect("location inserted before dependency traversal");
-        seen.state = VisitState::Resolved;
+        seen.state = VisitState::Resolved { height };
         let resolved = Arc::new(ResolvedPackage {
             id: parsed.id.clone(),
             kind: parsed.kind,
@@ -3229,7 +3241,7 @@ impl<'a> GraphBuilder<'a> {
             components: parsed.components,
         });
         self.ordered.push(resolved);
-        Ok(parsed.id)
+        Ok((parsed.id, height))
     }
 
     fn normalize_v1(
@@ -3418,21 +3430,21 @@ impl<'a> GraphBuilder<'a> {
                 ));
             }
             if schema != SCHEMA_V2 {
-                if !raw_resources.is_empty() {
+                if raw_resources.is_some() {
                     return Err(PackageLoadError::new(
                         PackageErrorKind::InvalidSurfaceResourceDeclaration,
                         "surface resources require a schema-v2 shell package",
                     )
                     .in_package(package_id.to_string()));
                 }
-                if !raw_state_references.is_empty() {
+                if raw_state_references.is_some() {
                     return Err(PackageLoadError::new(
                         PackageErrorKind::InvalidSurfaceStateReferenceDeclaration,
                         "surface state references require a schema-v2 shell package",
                     )
                     .in_package(package_id.to_string()));
                 }
-                if !raw_action_references.is_empty() {
+                if raw_action_references.is_some() {
                     return Err(PackageLoadError::new(
                         PackageErrorKind::InvalidSurfaceActionReferenceDeclaration,
                         "surface action references require a schema-v2 shell package",
@@ -3440,11 +3452,12 @@ impl<'a> GraphBuilder<'a> {
                     .in_package(package_id.to_string()));
                 }
             }
-            let resources = validate_surface_resources(raw_resources, package_id, &id)?;
+            let resources =
+                validate_surface_resources(raw_resources.unwrap_or_default(), package_id, &id)?;
             let state_reference_owner =
                 SurfaceStateReferenceOwner::new(package_id.clone(), id.clone());
             let state_references = validate_surface_state_references(
-                raw_state_references,
+                raw_state_references.unwrap_or_default(),
                 package_id,
                 &id,
                 &state_reference_owner,
@@ -3456,7 +3469,7 @@ impl<'a> GraphBuilder<'a> {
                 SurfacePreset::Overlay(_) => SurfaceKind::Overlay,
             };
             let action_references = validate_surface_action_references(
-                raw_action_references,
+                raw_action_references.unwrap_or_default(),
                 package_id,
                 &id,
                 surface_kind,
@@ -4386,6 +4399,12 @@ fn build_manifest_candidate(
             "manifest has no package directory",
         )
     })?;
+    // Path::parent returns an empty path for a bare filename.
+    let requested_root = if requested_root.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        requested_root
+    };
     ensure_existing_path_has_no_symlink(file_system, requested_root, false)?;
     let composition_root = file_system.canonicalize(requested_root).map_err(|error| {
         io_package_error(
@@ -7307,6 +7326,86 @@ mod tests {
                 relative.to_str().unwrap(),
                 &v2_library(&format!("org.example.d{depth}"), None, &dependencies),
             );
+        }
+    }
+
+    #[test]
+    fn shared_dependency_depth_is_independent_of_visit_order() {
+        let fixture = Fixture::new();
+        let mut loader = PackageSnapshotLoader::new();
+        let shortcut = dependency("shortcut", "org.example.d1", "d0/d1");
+        let chain = dependency("chain", "org.example.d0", "d0");
+        for count in [MAX_DEPENDENCY_DEPTH, MAX_DEPENDENCY_DEPTH + 1] {
+            write_chain(&fixture, count);
+            for deps in [
+                format!("[{chain},{shortcut}]"),
+                format!("[{shortcut},{chain}]"),
+            ] {
+                fixture.write_root(&v2_shell("org.example.shell", None, &deps));
+                let result = loader.load_manifest(fixture.manifest());
+                if count == MAX_DEPENDENCY_DEPTH {
+                    assert_eq!(result.unwrap().packages().len(), count + 1);
+                } else {
+                    assert_eq!(
+                        result.unwrap_err().kind(),
+                        PackageErrorKind::DependencyDepthLimit
+                    );
+                    assert_eq!(loader.current().unwrap().generation().get(), 2);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn optional_package_fields_reject_explicit_nulls() {
+        let fixture = Fixture::new();
+        let shell = v2_shell("org.example.shell", None, "[]");
+        fixture.write_root(&shell.replace(r#""kind":"shell""#, r#""kind":"shell","version":null"#));
+        assert!(ValidatedManifest::load(fixture.manifest()).is_err());
+        fixture.write_root(&v2_shell(
+            "org.example.shell",
+            None,
+            &format!("[{}]", dependency("lib", "org.example.lib", "lib")),
+        ));
+        fixture.write_library(
+            "lib",
+            r#"{"version":2,"package":{"kind":"library","id":"org.example.lib"},"surfaces":null}"#,
+        );
+        assert!(ValidatedManifest::load(fixture.manifest()).is_err());
+    }
+
+    #[test]
+    fn schema_one_cannot_declare_empty_version_two_tables() {
+        let fixture = Fixture::new();
+        for (field, kind) in [
+            (
+                "resources",
+                PackageErrorKind::InvalidSurfaceResourceDeclaration,
+            ),
+            (
+                "stateReferences",
+                PackageErrorKind::InvalidSurfaceStateReferenceDeclaration,
+            ),
+            (
+                "actionReferences",
+                PackageErrorKind::InvalidSurfaceActionReferenceDeclaration,
+            ),
+        ] {
+            for surface in ["panel", "overlay"] {
+                let original = format!(r#""kind":"{surface}""#);
+                let replacement = format!(r#"{original},"{field}":[]"#);
+                fixture.write_root(&v1("demo").replace(&original, &replacement));
+                assert_eq!(
+                    ValidatedManifest::load(fixture.manifest())
+                        .unwrap_err()
+                        .kind(),
+                    kind
+                );
+                fixture.write_root(
+                    &v2_shell("org.example.shell", None, "[]").replace(&original, &replacement),
+                );
+                ValidatedManifest::load(fixture.manifest()).unwrap();
+            }
         }
     }
 

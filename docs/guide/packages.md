@@ -124,7 +124,10 @@ The corresponding library manifest is:
 
 Package versions are optional SemVer 2.0.0 metadata. HTMShell records a declared version but does not solve ranges or select among versions.
 
-Unknown fields are rejected. Library manifests must omit `surfaces`.
+Unknown fields are rejected. Omit optional fields instead of setting them to
+`null`. Library manifests must omit `surfaces`. In schema version 1, omit the
+surface fields `resources`, `stateReferences`, and `actionReferences` even
+when the tables are empty.
 
 The optional ordered `components` array is accepted only by schema version 2. Each entry has a `name`, a package-relative `source`, an optional ordered `inputs` array, an optional ordered `slots` array with up to 32 unique default or named declarations, an optional ordered `styles` array with up to 16 component-owned stylesheet paths, and an optional ordered `resources` array with up to 32 named raster or simple SVG declarations. Inputs may use the six literal types or the required `resource-reference`, `state-reference`, and `action-reference` types. The manifest export, input, slot, stylesheet, and resource association tables are authoritative. Every exported name must match exactly one inert template declaration, and every declaration must be exported. Inputs, slot projections, contained stylesheet sources, selector ownership, image sources, assignments, forwarding, and consumers resolve before publication. See [components](components.md).
 
@@ -181,7 +184,7 @@ Search directories and network retrieval are not consulted. A manifest names the
 
 ## Graph behavior
 
-Dependencies retain declaration order. The validated graph uses deterministic dependency-first order, with the root shell last. A shared dependency at the same canonical directory, with the same package ID and version, appears once even when multiple parents reference it.
+Dependencies retain declaration order. The validated graph uses deterministic dependency-first order, with the root shell last. A shared dependency at the same canonical directory, with the same package ID and version, appears once even when multiple parents reference it. The depth limit of 16 applies to every path from the shell, including paths through a shared dependency.
 
 Package dependency cycles are rejected. The complete graph is also rejected when:
 
