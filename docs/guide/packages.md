@@ -354,6 +354,10 @@ cargo run -p htmshell-live --locked --offline -- \
 
 The diagnostic lists the immutable snapshot generation and dependency-first package order. Its JSON is intended for development and deterministic testing, not as a stable package interchange format.
 
+To check the panel and overlay controls as well, replace `--validate-only`
+with [`--validate-live`](running-from-source.md#validate-a-manifest). This
+prints a summary without requesting the optional JSON graph dump.
+
 Expanded component-input diagnostics use a conservative 256 MiB payload budget.
 Repeated defaults, values, semantic versions, record overhead, and worst-case
 JSON escaping count toward it before output records are allocated. A valid

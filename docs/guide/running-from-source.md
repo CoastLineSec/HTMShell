@@ -75,7 +75,26 @@ cargo build --workspace --locked
 
 ## Validate a manifest
 
-Manifest validation does not connect to Wayland:
+To check a shell before you start it, run:
+
+```sh
+cargo run -p htmshell-live --locked -- \
+  manifest examples/static-panel/shell.json --validate-live
+```
+
+`--validate-live` checks the package and the [required live markup](surfaces.md#required-live-markup)
+of both expanded documents, even if the overlay starts closed. It uses the
+same checks as startup, then exits without connecting to Wayland or services,
+invoking actions, rendering frames or watching files. It does not test your
+compositor, display sizes, service availability or visual layout.
+
+Success prints `manifest_result=valid`, `manifest_validation=live` and a summary
+listing the two templates. On failure the command exits nonzero. For example,
+if the error names `overlay.html` and `#overlay-status`, add the missing status
+element to that document and check again. Use `--validate-live` by itself
+after the manifest path, not with `--validate-only`, `--watch` or `--exit-after-*`.
+
+For a package-only check and the full package graph diagnostic, use:
 
 ```sh
 cargo run -p htmshell-live --locked -- \
@@ -107,7 +126,7 @@ cargo run -p htmshell-live --release --locked -- \
 Change a label and save. Look for `installed package generation` on standard
 error. If you break a required live ID, the host reports `reload rejected`
 and keeps the prior shell. Restore the ID and save the file again to recover.
-Do not combine `--watch` with `--validate-only`. Restart to change the panel
+Do not combine `--watch` with either validation flag. Restart to change the panel
 geometry or other native settings. See [development reload](packages.md#development-reload)
 for the watched files, limits and state that survives an edit.
 
@@ -120,9 +139,8 @@ cargo run -p htmshell-live --release --locked -- \
   manifest examples/static-panel/shell.json
 ```
 
-Unlike `--validate-only`, startup checks [both live documents](surfaces.md#required-live-markup)
-before connecting to Wayland. If the check names a missing `#overlay-status`,
-for example, fix the overlay document even if the overlay starts closed.
+Startup repeats the live checks on the files as they are now, then connects
+to Wayland.
 
 The process creates one panel and one initially closed overlay for every eligible output. Use the panel button to open the overlay. Exit the process to remove its surfaces and panel reservation.
 

@@ -22,6 +22,7 @@ The native failed-edit and recovery sequence still needs direct verification.
 | --- | --- | --- |
 | Headless package | Renders the root `index.html` where present | Run it again. It does not host a panel or overlay. |
 | Manifest with `--validate-only` | Validates the local package graph and prepared roots | Run it again. It does not check all required live controls. |
+| Manifest with [`--validate-live`](../guide/running-from-source.md#validate-a-manifest) | Also checks both expanded live templates without a desktop or services | Run it again. It does not watch files or test a specific output. |
 | Live manifest, schema 1 or 2 | Checks both live documents, then creates an output-local pair on each eligible output | Existing documents keep their snapshot. Restart to pick up changes. |
 | Live manifest with `--watch` | Also checks new generations against the existing surface settings and aggregate provider limits | A valid edit replaces all documents. A rejected edit leaves the previous generation active. |
 

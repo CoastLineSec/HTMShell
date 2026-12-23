@@ -150,7 +150,9 @@ The manifest is limited to 256 KiB. Document paths cannot be absolute, remote, o
 Package validation, checking [required live markup](../../guide/surfaces.md#required-live-markup)
 and assigning the pair to an output are separate steps. A live launch checks
 both expanded templates, their required controls and declared action targets
-before connecting to Wayland. `--validate-only` remains package-only.
+before connecting to Wayland. [`--validate-live`](../../guide/running-from-source.md#validate-a-manifest)
+performs the same checks and exits before that connection. `--validate-only`
+remains package-only.
 A rejected output pair does not replace the validated package
 snapshot or remove instances on other outputs. See the [surfaces guide](../../guide/surfaces.md#outputs-and-scaling).
 

@@ -17,8 +17,10 @@ does not create demand, register a button or invoke an action.
 
 When you start a manifest, HTMShell checks the expanded panel and overlay
 together before connecting to Wayland. This includes an initially closed
-overlay. The package-only `--validate-only` command does not require these
-IDs. See the [first shell](first-shell.md) for the matching button attributes.
+overlay. Run [`--validate-live`](running-from-source.md#validate-a-manifest)
+to check the same markup without starting the shell. The package-only
+`--validate-only` command does not require these IDs. See the
+[first shell](first-shell.md) for the matching button attributes.
 
 | Document | Required elements | Action buttons |
 | --- | --- | --- |

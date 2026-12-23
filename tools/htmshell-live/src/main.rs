@@ -111,13 +111,22 @@ fn run_pipewire_graph(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[derive(PartialEq, Eq)]
+enum ManifestMode {
+    Run,
+    ValidateOnly,
+    ValidateLive,
+}
+
 fn run_manifest(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     let mut args = arguments.into_iter();
     let path = PathBuf::from(
         args.next()
+            .filter(|path| path != "--validate-live")
             .ok_or("manifest mode requires a path to shell.json")?,
     );
-    let mut validate_only = false;
+    let option_count = args.len();
+    let mut mode = ManifestMode::Run;
     let mut watch = false;
     let mut exit_after_initial_frames = false;
     let mut exit_after_output_events = None;
@@ -127,7 +136,13 @@ fn run_manifest(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     let mut exit_after_battery_updates = None;
     while let Some(argument) = args.next() {
         match argument.as_str() {
-            "--validate-only" => validate_only = true,
+            "--validate-only" => mode = ManifestMode::ValidateOnly,
+            "--validate-live" if option_count != 1 => {
+                return Err(
+                    "--validate-live must be the only option after the manifest path".into(),
+                );
+            }
+            "--validate-live" => mode = ManifestMode::ValidateLive,
             "--watch" if watch => return Err("--watch may only be specified once".into()),
             "--watch" => watch = true,
             "--exit-after-initial-frames" => exit_after_initial_frames = true,
@@ -169,7 +184,7 @@ fn run_manifest(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
             _ => return Err(format!("unknown manifest argument: {argument}").into()),
         }
     }
-    if watch && validate_only {
+    if watch && mode == ManifestMode::ValidateOnly {
         return Err("--watch cannot be combined with --validate-only".into());
     }
     if exit_after_output_events == Some(0) {
@@ -187,9 +202,15 @@ fn run_manifest(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     if exit_after_battery_updates == Some(0) {
         return Err("--exit-after-battery-updates must be positive".into());
     }
-    if validate_only {
-        let manifest = ValidatedManifest::load(&path)?;
+    let manifest = match mode {
+        ManifestMode::ValidateOnly => ValidatedManifest::load(&path)?,
+        ManifestMode::ValidateLive | ManifestMode::Run => ValidatedManifest::load_live(&path)?,
+    };
+    if mode != ManifestMode::Run {
         println!("manifest_result=valid");
+        if mode == ManifestMode::ValidateLive {
+            println!("manifest_validation=live");
+        }
         println!("manifest_id={}", manifest.manifest().id);
         println!("manifest_version={}", manifest.manifest().version);
         println!("manifest_parse_count={}", manifest.parse_count());
@@ -222,11 +243,14 @@ fn run_manifest(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
                 surface.namespace()
             );
         }
-        print!("{}", manifest.deterministic_package_graph_json()?);
+        // The optional graph dump has its own size limit, unrelated to startup.
+        if mode == ManifestMode::ValidateOnly {
+            print!("{}", manifest.deterministic_package_graph_json()?);
+        }
         return Ok(());
     }
     let options = ManifestHostOptions {
-        manifest: ValidatedManifest::load_live(&path)?,
+        manifest,
         exit_after_initial_frames,
         exit_after_output_events,
         exit_after_actions,

@@ -160,6 +160,10 @@ html, body {
 
 ## Run
 
+To check your files without opening windows, append
+[`--validate-live`](running-from-source.md#validate-a-manifest) to the command
+below. Remove the flag to launch the shell.
+
 From the repository root, run the full example or substitute the path to
 your own `shell.json`:
 

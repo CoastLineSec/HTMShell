@@ -1,15 +1,29 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+fn offline_manifest() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_htmshell-live"));
+    // A regression into host startup must never connect to the user's desktop.
+    command
+        .arg("manifest")
+        .env_remove("WAYLAND_SOCKET")
+        .env_remove("WAYLAND_DISPLAY")
+        .env("XDG_RUNTIME_DIR", "/dev/null")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/dev/null")
+        .env("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/dev/null")
+        .env("PIPEWIRE_RUNTIME_DIR", "/dev/null")
+        .env_remove("PIPEWIRE_REMOTE");
+    command
+}
 
 #[test]
 fn validate_only_accepts_a_bare_manifest_name_from_its_own_directory() {
-    let example =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/static-panel");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/static-panel");
     let validate = |name| {
-        Command::new(env!("CARGO_BIN_EXE_htmshell-live"))
+        offline_manifest()
             .current_dir(&example)
-            .args(["manifest", name, "--validate-only"])
+            .args([name, "--validate-only"])
             .output()
             .unwrap()
     };
@@ -22,6 +36,50 @@ fn validate_only_accepts_a_bare_manifest_name_from_its_own_directory() {
     );
     assert!(relative.status.success());
     assert_eq!(bare.stdout, relative.stdout);
+    let report = String::from_utf8(bare.stdout).unwrap();
+    assert!(report.starts_with("manifest_result=valid\nmanifest_id=static-panel-demo\n"));
+    assert!(report.contains("\n{"));
+}
+
+#[test]
+fn validate_live_checks_all_example_shells_without_a_desktop_or_services() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut shells: Vec<_> = fs::read_dir(examples)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|dir| dir.join("shell.json").is_file())
+        .collect();
+    shells.sort();
+    assert!(shells.iter().any(|dir| dir.ends_with("package-graph")));
+    for dir in shells {
+        let output = offline_manifest()
+            .current_dir(&dir)
+            .args(["shell.json", "--validate-live"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}: {}",
+            dir.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report = String::from_utf8(output.stdout).unwrap();
+        for line in [
+            "manifest_result=valid",
+            "manifest_validation=live",
+            "manifest_parse_count=1",
+            "surface_templates=2",
+        ] {
+            assert!(
+                report.lines().any(|s| s == line),
+                "{}: {report}",
+                dir.display()
+            );
+        }
+        assert_eq!(report.matches("surface=").count(), 2);
+        assert!(!report.contains("manifest_live_result="));
+        assert!(!report.contains("\n{"));
+    }
 }
 
 #[test]
@@ -32,8 +90,8 @@ fn watch_rejects_duplicate_and_validation_flags_before_loading_a_package() {
         (["--watch", "--validate-only"], conflict),
         (["--validate-only", "--watch"], conflict),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_htmshell-live"))
-            .args(["manifest", "Cargo.toml"])
+        let output = offline_manifest()
+            .arg("Cargo.toml")
             .args(flags)
             .output()
             .unwrap();
@@ -44,15 +102,53 @@ fn watch_rejects_duplicate_and_validation_flags_before_loading_a_package() {
 }
 
 #[test]
-fn live_manifest_rejects_missing_overlay_status_before_wayland_but_validate_only_accepts_it() {
-    struct Fixture(PathBuf);
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+fn validate_live_requires_a_manifest_path() {
+    let output = offline_manifest().arg("--validate-live").output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("requires a path to shell.json"));
+}
+
+#[test]
+fn validate_live_is_a_standalone_check_in_either_argument_order() {
+    for other in [
+        &["--validate-only"][..],
+        &["--validate-live"],
+        &["--watch"],
+        &["--exit-after-initial-frames"],
+        &["--exit-after-output-events", "1"],
+        &["--exit-after-actions", "1"],
+        &["--exit-after-scale-changes", "1"],
+        &["--exit-after-clock-updates", "1"],
+        &["--exit-after-battery-updates", "1"],
+    ] {
+        let check = &["--validate-live"][..];
+        for flags in [[check, other].concat(), [other, check].concat()] {
+            let output = offline_manifest()
+                .arg("does-not-exist.json")
+                .args(&flags)
+                .output()
+                .unwrap();
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success());
+            assert!(output.stdout.is_empty());
+            assert!(
+                error.contains("--validate-live must be the only option"),
+                "{flags:?}: {error}"
+            );
         }
     }
+}
 
-    let fixture = (0..1000)
+struct Fixture(PathBuf);
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture() -> Fixture {
+    (0..1000)
         .find_map(|ordinal| {
             let path = std::env::temp_dir().join(format!(
                 "htmshell-live-preflight-{}-{ordinal}",
@@ -64,7 +160,12 @@ fn live_manifest_rejects_missing_overlay_status_before_wayland_but_validate_only
                 Err(error) => panic!("create test package: {error}"),
             }
         })
-        .expect("unique test package directory");
+        .expect("unique test package directory")
+}
+
+#[test]
+fn live_manifest_rejects_missing_overlay_status_before_wayland_but_validate_only_accepts_it() {
+    let fixture = fixture();
     fs::write(
         fixture.0.join("shell.json"),
         r#"{"version":1,"id":"live-preflight","surfaces":[
@@ -91,14 +192,10 @@ fn live_manifest_rejects_missing_overlay_status_before_wayland_but_validate_only
     )
     .unwrap();
 
-    // Even if preflight regresses, no child can reach the desktop.
     let run = |flag: &str| {
-        Command::new(env!("CARGO_BIN_EXE_htmshell-live"))
+        offline_manifest()
             .current_dir(&fixture.0)
-            .env_remove("WAYLAND_SOCKET")
-            .env_remove("WAYLAND_DISPLAY")
-            .env("XDG_RUNTIME_DIR", &fixture.0)
-            .args(["manifest", "shell.json", flag])
+            .args(["shell.json", flag])
             .output()
             .unwrap()
     };
@@ -110,11 +207,65 @@ fn live_manifest_rejects_missing_overlay_status_before_wayland_but_validate_only
     );
     assert!(String::from_utf8_lossy(&package.stdout).contains("manifest_result=valid"));
 
-    for flag in ["--exit-after-initial-frames", "--watch"] {
+    for flag in ["--exit-after-initial-frames", "--watch", "--validate-live"] {
         let live = run(flag);
         let error = String::from_utf8_lossy(&live.stderr);
         assert!(!live.status.success());
+        assert!(live.stdout.is_empty());
         assert!(error.contains("overlay.html"), "{flag}: {error}");
         assert!(error.contains("overlay-status"), "{flag}: {error}");
     }
+}
+
+#[test]
+fn live_validation_requires_a_panel_button_not_just_an_action_alias() {
+    let fixture = fixture();
+    fs::write(
+        fixture.0.join("shell.json"),
+        r#"{"version":2,"package":{"id":"org.example.preflight","kind":"shell"},"dependencies":[],
+          "surfaces":[
+            {"id":"panel","kind":"panel","document":"bar.html","outputs":"all",
+             "edge":"top","thickness":40,"reserveSpace":true,
+             "actionReferences":[{"name":"details","source":"overlay.toggle"}]},
+            {"id":"overlay","kind":"overlay","document":"overlay.html","outputs":"all",
+             "initiallyOpen":false}
+        ]}"#,
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("bar.html"),
+        r#"<main id="panel-root"><p id="panel-status">Ready</p></main>"#,
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("overlay.html"),
+        r#"<main id="overlay-card">
+            <p id="overlay-status">Closed</p>
+            <button id="overlay-close">Close</button>
+            <button id="overlay-action">Update</button>
+        </main>"#,
+    )
+    .unwrap();
+
+    let run = |flag| {
+        offline_manifest()
+            .current_dir(&fixture.0)
+            .args(["./shell.json", flag])
+            .output()
+            .unwrap()
+    };
+    let package = run("--validate-only");
+    assert!(
+        package.status.success(),
+        "{}",
+        String::from_utf8_lossy(&package.stderr)
+    );
+    let live = run("--validate-live");
+    assert!(!live.status.success());
+    assert!(live.stdout.is_empty());
+    let error = String::from_utf8_lossy(&live.stderr);
+    assert!(
+        error.contains("bar.html") && error.contains("overlay-toggle"),
+        "{error}"
+    );
 }

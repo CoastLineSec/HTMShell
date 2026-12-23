@@ -61,7 +61,8 @@ Validated package data is published as one immutable generation. Headless and li
 ## Live document checks
 
 `ValidatedManifest::load` and `--validate-only` check the package.
-`ValidatedManifest::load_live` also checks the [required live markup](../../guide/surfaces.md#required-live-markup)
+`ValidatedManifest::load_live` and [`--validate-live`](../../guide/running-from-source.md#validate-a-manifest)
+also check the [required live markup](../../guide/surfaces.md#required-live-markup)
 of both expanded templates. The host checks a package-only manifest against
 its captured documents before starting a session.
 

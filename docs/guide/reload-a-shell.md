@@ -1,13 +1,13 @@
 # Edit a running shell
 
-Use a copy of the example files for this walkthrough. You need a Wayland
-session with layer shell and the [source build prerequisites](running-from-source.md).
-The first command only checks the package. The second opens the panel on
-each eligible output and keeps running until you stop it.
+Use a copy of the example files and the [source build prerequisites](running-from-source.md).
+The first command checks the package and both live templates without a
+desktop. The second requires a Wayland session with layer shell. It opens
+the panel on each eligible output and keeps running until you stop it.
 
 ```sh
 cargo run -p htmshell-live --release --locked -- \
-  manifest examples/package-graph/shell.json --validate-only
+  manifest examples/package-graph/shell.json --validate-live
 cargo run -p htmshell-live --release --locked -- \
   manifest examples/package-graph/shell.json --watch
 ```
