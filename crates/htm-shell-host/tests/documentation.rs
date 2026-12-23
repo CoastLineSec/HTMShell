@@ -65,22 +65,52 @@ fn workspace_root() -> PathBuf {
 fn render_manifest(path: &Path) {
     let manifest = ValidatedManifest::load_live(path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let next = manifest
+        .prepare_replacement()
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    assert_eq!(
+        next.snapshot().generation().get(),
+        manifest.snapshot().generation().get() + 1
+    );
     for surface in &manifest.manifest().surfaces {
         let (kind, height) = match surface.panel() {
             Some(panel) => (LiveDocumentKind::Panel, panel.thickness),
             None => (LiveDocumentKind::TransientOverlay, 960),
         };
-        let mut document = LiveDocument::load_surface_snapshot(
-            manifest.snapshot().clone(),
-            surface,
-            kind,
-            1440,
-            height,
-        )
-        .unwrap_or_else(|error| panic!("{} {}: {error}", path.display(), surface.id()));
-        document
-            .render_for(LiveRenderRequest::new(1440, height, 120).unwrap())
+        let render = |generation: &ValidatedManifest| {
+            let mut document = LiveDocument::load_surface_snapshot(
+                generation.snapshot().clone(),
+                generation.surface(surface.id()).unwrap(),
+                kind,
+                1440,
+                height,
+            )
             .unwrap_or_else(|error| panic!("{} {}: {error}", path.display(), surface.id()));
+            let frame = document
+                .render_for(LiveRenderRequest::new(1440, height, 120).unwrap())
+                .unwrap_or_else(|error| panic!("{} {}: {error}", path.display(), surface.id()));
+            assert!(
+                frame
+                    .premultiplied_rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p[3] != 0),
+                "{} {} rendered blank",
+                path.display(),
+                surface.id()
+            );
+            (document.document_identity(), frame.premultiplied_rgba)
+        };
+        let (before, pixels) = render(&manifest);
+        let (after, reloaded) = render(&next);
+        assert_ne!(before, after);
+        assert!(
+            pixels == reloaded,
+            "{} {} changed after an unchanged reload",
+            path.display(),
+            surface.id()
+        );
     }
 }
 
@@ -2017,6 +2047,28 @@ fn power_public_contract_is_complete_without_private_evidence() {
         assert!(
             documented_name(&reference, token),
             "undocumented power enum token: {token}"
+        );
+    }
+}
+
+#[test]
+fn legacy_live_examples_render_without_a_manifest() {
+    for (name, kind, height) in [
+        ("live-overlay", LiveDocumentKind::SingleOverlay, 960),
+        ("two-surface-shell", LiveDocumentKind::Panel, 64),
+        ("two-surface-shell", LiveDocumentKind::TransientOverlay, 960),
+    ] {
+        let root = workspace_root().join("examples").join(name);
+        let mut document = LiveDocument::load_surface(root, kind, 1440, height).unwrap();
+        let frame = document.render().unwrap();
+        assert!(
+            frame
+                .premultiplied_rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[3] != 0),
+            "{name} {kind:?}"
         );
     }
 }

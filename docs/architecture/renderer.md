@@ -75,8 +75,10 @@ preparation limit, not a manifest validation rule. See the patch's
 [provenance](../../third-party/blitz-paint/PATCHES.md).
 
 The optional `gpu-renderer` build feature provides an experimental Vello
-backend. It supports offscreen rendering and deterministic readback for tests,
-and it can present directly to an existing Wayland layer-shell surface. The
+backend. It supports offscreen rendering and readback for tests. Repeated
+GPU draws can differ by one 8-bit channel step at a few pixels even without
+a document change. The CPU reference remains exact. Vello can also present
+directly to an existing Wayland layer-shell surface. The
 live path reuses the host's Wayland connection and keeps frame callbacks as the
 scheduling authority. Successful GPU frames use neither CPU frame
 rasterization, GPU readback, nor shared-memory presentation.

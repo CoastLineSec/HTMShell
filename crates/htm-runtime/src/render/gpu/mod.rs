@@ -2910,37 +2910,46 @@ mod tests {
         );
     }
 
+    fn render_gpu_frame(
+        renderer: &mut VelloOffscreenRenderer,
+        frame: &crate::LiveGpuPreparedFrame,
+    ) -> Vec<u8> {
+        render_prepared_frame(renderer, frame.prepared())
+    }
+
+    fn render_prepared_frame(
+        renderer: &mut VelloOffscreenRenderer,
+        frame: &crate::render::PreparedRender,
+    ) -> Vec<u8> {
+        let plan = &frame.plan;
+        let target = RenderTarget {
+            width: plan.physical_width,
+            height: plan.physical_height,
+            pixel_format: PixelFormat::PremultipliedRgba8,
+        };
+        if !renderer.targets.contains_key(&plan.surface) {
+            renderer.create_target(plan.surface, target).unwrap();
+        }
+        renderer
+            .prepare(
+                plan,
+                GpuPreparedScene::from_cpu(
+                    plan.document,
+                    frame.prepared.clone(),
+                    plan.scene.live_resources(),
+                    collect_effect_plans(&plan.scene),
+                ),
+            )
+            .unwrap();
+        let result = renderer.render(plan, target).unwrap();
+        renderer.readback(result).unwrap()
+    }
+
+    mod examples;
+
     #[test]
     #[ignore = "requires a compatible Vulkan or GLES adapter"]
     fn hardware_component_state_repaint_retains_package_graph_images() {
-        fn render_gpu_frame(
-            renderer: &mut VelloOffscreenRenderer,
-            frame: &crate::LiveGpuPreparedFrame,
-        ) -> Vec<u8> {
-            let plan = frame.plan();
-            let target = RenderTarget {
-                width: plan.physical_width,
-                height: plan.physical_height,
-                pixel_format: PixelFormat::PremultipliedRgba8,
-            };
-            if !renderer.targets.contains_key(&plan.surface) {
-                renderer.create_target(plan.surface, target).unwrap();
-            }
-            renderer
-                .prepare(
-                    plan,
-                    GpuPreparedScene::from_cpu(
-                        plan.document,
-                        frame.prepared().prepared.clone(),
-                        plan.scene.live_resources(),
-                        collect_effect_plans(&plan.scene),
-                    ),
-                )
-                .unwrap();
-            let result = renderer.render(plan, target).unwrap();
-            renderer.readback(result).unwrap()
-        }
-
         let manifest =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/package-graph/shell.json");
         let snapshot = PackageSnapshotLoader::new()

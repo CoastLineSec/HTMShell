@@ -16,6 +16,19 @@ Live manifest runs can opt in to [development reload](../guide/packages.md#devel
 A compatible edit stages new documents for every output before switching.
 The native failed-edit and recovery sequence still needs direct verification.
 
+## Which entry point to use
+
+| Entry point | What it checks | What happens when you edit a file |
+| --- | --- | --- |
+| Headless package | Renders the root `index.html` where present | Run it again. It does not host a panel or overlay. |
+| Manifest with `--validate-only` | Validates the local package graph and prepared roots | Run it again. It does not check all required live controls. |
+| Live manifest, schema 1 or 2 | Checks both live documents, then creates an output-local pair on each eligible output | Existing documents keep their snapshot. Restart to pick up changes. |
+| Live manifest with `--watch` | Also checks new generations against the existing surface settings and aggregate provider limits | A valid edit replaces all documents. A rejected edit leaves the previous generation active. |
+
+Only schema 2 exposes component definitions and local libraries. Neither
+schema enables dynamic input rebinding. Replacement preserves compatible
+host state, not document identities. See [the edit and recovery walkthrough](../guide/reload-a-shell.md).
+
 ## What needs live verification
 
 Required typed state-reference inputs are implemented and experimental. The

@@ -18,6 +18,7 @@ For placement, see [grid, flex and window geometry](layout.md).
 | A [PipeWire](https://quickshell.org/docs/v0.2.1/types/Quickshell.Services.Pipewire/) mixer | [Audio guide](audio.md), [basic controls](../../examples/audio-basic/shell.json), [inspector](../../examples/audio-inspector/shell.json) | Bind defaults, nodes, streams, channels, links and peaks through defined projections. Volume and mute have typed controls. Viewing links does not grant routing writes. |
 | [Repeated instances](https://quickshell.org/docs/v0.2.1/types/Quickshell/Variants/) | [Repeat reference](../types/HTMShell.Elements/repeat.md), [device rows](../../examples/upower-device-rows/shell.json), [channel rows](../../examples/pipewire-channel-rows/shell.json) | Root templates use specific keyed collections. Reusable component rows support only UPower devices and PipeWire channels, not arbitrary lists. |
 | Images and shadows | [Local files](packages.md#ordinary-root-files), [component images](../types/HTMShell.Component/ResourceReferenceInput.md), [filters](visual-effects.md) | Use a declared image in a component, not a CSS URL. Foreground filters do not blur desktop content behind a window. |
+| Edit a loaded shell | [Edit and recover](reload-a-shell.md) | Use the live manifest option `--watch`. Keep the native surface configuration fixed. Replacements discard document-local input state. |
 
 ## What you still need to plan around
 

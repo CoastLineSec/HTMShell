@@ -162,7 +162,12 @@ fn replacement_preserves_open_state_and_activations_but_drops_a_press() {
 }
 
 fn watched() -> (TestPackage, State, DevelopmentWatch) {
-    let (fixture, mut options) = recovery_options(false, 1, 1);
+    let (fixture, options) = recovery_options(false, 1, 1);
+    let (state, watch) = start_watch(options);
+    (fixture, state, watch)
+}
+
+fn start_watch(mut options: ManifestHostOptions) -> (State, DevelopmentWatch) {
     let watch = DevelopmentWatch::start(&mut options.manifest).unwrap();
     let mut state = State::new(
         SessionOptions::for_manifest(options).unwrap(),
@@ -170,7 +175,7 @@ fn watched() -> (TestPackage, State, DevelopmentWatch) {
         0,
     );
     output(&mut state, 23);
-    (fixture, state, watch)
+    (state, watch)
 }
 
 fn drive(watch: &mut DevelopmentWatch, state: &mut State) {
@@ -342,4 +347,73 @@ fn watch_imported_styles_and_new_root_files_replace_both_outputs() {
     }
     assert_eq!(generation(&state), 4);
     assert_eq!(watch.timeout(Instant::now()), None);
+}
+
+#[test]
+fn watch_package_graph_keeps_both_library_button_colors_until_topology_recovers() {
+    use std::fs;
+
+    fn check_panels(state: &mut State, magenta: bool) {
+        assert_eq!(state.surfaces.len(), 4);
+        for surface in &mut state.surfaces {
+            if surface.kind == SurfaceKind::Overlay {
+                assert!(!surface.desired_mapped && !surface.scheduler.dirty());
+                assert!(!surface.scheduler.frame_callback_outstanding());
+                assert_eq!(surface.summary.frames_committed, 0);
+                continue;
+            }
+            let live = surface.runtime.as_mut().unwrap();
+            live.set_viewport(3440, 52).unwrap();
+            let frame = live.render().unwrap();
+            // Check the edited fill, not a whole-frame diff that a Clock tick could satisfy.
+            let edited = frame
+                .premultiplied_rgba
+                .as_chunks::<4>()
+                .0
+                .contains(&[255, 0, 255, 255]);
+            assert_eq!(edited, magenta, "panel owner {}", surface.owner);
+        }
+    }
+
+    let (fixture, mut options) = recovery_options(false, 0, 0);
+    let example = ValidatedManifest::load(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/package-graph/shell.json"),
+    )
+    .unwrap();
+    for input in example.watch_inputs() {
+        let target = fixture.0.join(&input);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::copy(example.package_root().join(input), target).unwrap();
+    }
+    let root = fixture.0.join("shell.json");
+    options.manifest = ValidatedManifest::load(&root).unwrap();
+    let (mut state, mut watch) = start_watch(options);
+    output(&mut state, 24);
+    check_panels(&mut state, false);
+
+    let sheet = fixture
+        .0
+        .join("packages/controls/shared/components/action-control.css");
+    let css = fs::read_to_string(&sheet).unwrap();
+    fs::write(&sheet, css.replace("#354264", "#ff00ff")).unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(generation(&state), 2);
+    check_panels(&mut state, true);
+
+    let active = serials(&state);
+    let original = fs::read_to_string(&root).unwrap();
+    let mut changed: serde_json::Value = serde_json::from_str(&original).unwrap();
+    changed["surfaces"][0]["thickness"] = 64.into();
+    fs::write(&root, changed.to_string()).unwrap();
+    fs::write(&sheet, css).unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(generation(&state), 2);
+    assert_eq!(serials(&state), active);
+    check_panels(&mut state, true);
+
+    fs::write(&root, original).unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(generation(&state), 3);
+    assert!(serials(&state).iter().all(|id| !active.contains(id)));
+    check_panels(&mut state, false);
 }

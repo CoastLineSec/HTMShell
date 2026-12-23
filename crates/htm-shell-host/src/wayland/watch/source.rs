@@ -290,4 +290,42 @@ mod tests {
         inputs.insert("extra/input".into());
         assert!(directory_plan(&inputs).is_err());
     }
+
+    #[test]
+    fn watch_name_limit_charges_shared_ancestors_only_once() {
+        let mut inputs = (1..MAX_NAMES)
+            .map(|n| PathBuf::from(format!("shared/{n}")))
+            .collect::<BTreeSet<_>>();
+        let plan = directory_plan(&inputs).unwrap();
+        assert_eq!(plan[Path::new("")].len(), 1);
+        assert_eq!(plan[Path::new("shared")].len(), MAX_NAMES - 1);
+        inputs.insert("shared/extra".into());
+        assert_eq!(
+            directory_plan(&inputs).unwrap_err().to_string(),
+            "watch entry limit exceeded"
+        );
+    }
+
+    #[test]
+    fn watch_byte_limits_apply_per_path_and_across_all_paths() {
+        // Logical inputs only. Don't depend on filesystem name or inotify limits.
+        let prefix = "x".repeat(MAX_PATH_BYTES - 4);
+        let mut inputs = (0..MAX_TOTAL_PATH_BYTES / MAX_PATH_BYTES)
+            .map(|n| PathBuf::from(format!("{prefix}{n:04x}")))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(inputs.len() * MAX_PATH_BYTES, MAX_TOTAL_PATH_BYTES);
+        assert!(directory_plan(&inputs).is_ok());
+        inputs.insert("y".into());
+        assert_eq!(
+            directory_plan(&inputs).unwrap_err().to_string(),
+            "watch input byte limit exceeded"
+        );
+        let too_long = PathBuf::from("x".repeat(MAX_PATH_BYTES + 1));
+        assert_eq!(
+            directory_plan(&BTreeSet::from([too_long]))
+                .unwrap_err()
+                .to_string(),
+            "expected a bounded relative watch input"
+        );
+    }
 }

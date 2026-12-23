@@ -11,6 +11,7 @@ HTMShell is an experimental native shell runtime authored with local HTML, CSS, 
 - [Lay out a panel and an overlay](guide/layout.md)
 - [Local packages](guide/packages.md)
 - [Components](guide/components.md)
+- [Edit a running shell](guide/reload-a-shell.md)
 - [Surfaces](guide/surfaces.md)
 - [State and actions](guide/state-and-actions.md)
 - [Native state](guide/native-state.md)

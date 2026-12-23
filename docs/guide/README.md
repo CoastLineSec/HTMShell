@@ -10,6 +10,7 @@ If you know Quickshell, [compare common tasks and limits](from-quickshell.md).
 2. [Arrange the layout](layout.md) with grid and flex.
 3. [Choose surface settings](surfaces.md) for sizing, outputs and scaling.
 4. [Connect state and actions](state-and-actions.md) to HTML controls.
+5. [Edit a running shell](reload-a-shell.md) and recover from an invalid edit.
 
 ## Reuse and style
 
