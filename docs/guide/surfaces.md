@@ -54,8 +54,10 @@ Panel state aliases are visible only to `state-reference` assignments made by th
 ## Overlays
 
 An overlay uses the overlay layer and covers the configured output. The input
-region follows the rectangle of `#overlay-card`. Space outside that rectangle
-is click-through. Transparent pixels inside it are not holes in the input region.
+region follows the rectangle enclosing the transformed `#overlay-card` border
+box, clipped to the surface. Space outside that rectangle is click-through.
+Transparent pixels inside it are not holes in the input region. See
+[OverlaySurface](../types/HTMShell/OverlaySurface.md#notes) for details.
 
 Overlay state is output-local. A panel action on one output does not open an overlay on another output. Closing an overlay unmaps its Wayland role while retaining the parsed document for a later reopen.
 

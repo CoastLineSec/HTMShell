@@ -39,6 +39,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+mod input_region;
+#[cfg(test)]
+mod input_region_tests;
 mod markup;
 mod pointer;
 
@@ -1950,14 +1953,27 @@ impl LiveDocument {
         &self,
         plan: &FramePlan,
     ) -> Result<(LogicalRect, Vec<LogicalRect>, LogicalRect), RuntimeError> {
-        let card = self.bounds_for(self.kind.region_selector())?;
+        let selector = self.kind.region_selector();
+        let input_regions = match self.kind {
+            LiveDocumentKind::Panel => vec![self.bounds_for(selector)?],
+            LiveDocumentKind::SingleOverlay | LiveDocumentKind::TransientOverlay => {
+                let slot = required_selector(&self.document, selector)?;
+                input_region::overlay_card(
+                    &self.document,
+                    slot,
+                    plan.logical_width,
+                    plan.logical_height,
+                )
+                .into_iter()
+                .collect()
+            }
+        };
         let action_slot = self
             .identities
             .resolve(&self.document, self.primary_action_node)?;
         let action = node_bounds(self.document.get_node(action_slot).ok_or_else(|| {
             RuntimeError::InvalidMutationTarget("primary live action disappeared".into())
         })?);
-        validate_rect(&card)?;
         validate_rect(&action)?;
         let damage_estimate = match &plan.damage {
             DamageRegion::Empty => LogicalRect {
@@ -1994,7 +2010,7 @@ impl LiveDocument {
                     height: 0.0,
                 }),
         };
-        Ok((damage_estimate, vec![card], action))
+        Ok((damage_estimate, input_regions, action))
     }
 
     pub fn snapshot(&self) -> Result<LiveRuntimeSnapshot, RuntimeError> {

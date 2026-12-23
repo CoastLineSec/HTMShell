@@ -59,10 +59,14 @@ place the same card near the top right, change the existing rule:
 }
 ```
 
-Keep the buttons inside `#overlay-card`. Its rectangle defines the input
-region, not the shadow or outline. On a narrow output, check the card width
-as well as the panel. Use logical pixels; do not multiply CSS dimensions
-by the output scale.
+Keep the buttons inside `#overlay-card`. The input rectangle follows the
+card's border box when you move it with CSS, including transforms on
+ancestors. Shadows and outlines do not enlarge it. A rotated card still
+reserves a rectangle, including the empty corners. See
+[overlay input](../types/HTMShell/OverlaySurface.md#notes).
+
+On a narrow output, check the card width as well as the panel. Use
+logical pixels; do not multiply CSS dimensions by the output scale.
 
 ## Check the result
 

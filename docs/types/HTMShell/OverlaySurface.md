@@ -46,8 +46,13 @@ An overlay is a transient, output-local layer-shell surface.
 
 The surface uses the overlay layer, all four anchors, no exclusive zone, and no keyboard interactivity. The compositor selects its full-output logical size.
 
-The input region follows the rectangle of `#overlay-card`, not individual
-painted pixels. Space outside that rectangle remains click-through.
+The input region is one axis-aligned rectangle enclosing the transformed
+border box of `#overlay-card`, including ancestor transforms. It is clipped
+to the surface and rounded outward to whole logical pixels. A collapsed or
+fully offscreen card reserves no input. Shadows, outlines and overflowing
+children do not enlarge the region. Space outside it is click-through;
+transparent pixels, rounded corners and gaps around a rotated card inside
+it are not. Controls still use their own hit tests within that rectangle.
 
 Closing attaches a null buffer and removes the transient role after presentation resources are released. The parsed document and its element index remain available. Reopening creates a fresh Wayland role and configure lifecycle for that document.
 
