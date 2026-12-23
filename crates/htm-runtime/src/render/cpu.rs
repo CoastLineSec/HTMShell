@@ -602,32 +602,34 @@ pub(super) fn prepare_scene(
             disable_culling: complete_source_graphic,
         },
     );
-    if complete_source_graphic {
-        // The pinned painter admits 1,025 managed layers, then silently omits
-        // later clip/effect pushes. Complete recording reaches offscreen clips
-        // too, so reject before that boundary instead of accepting a recording
-        // with missing semantics. Count every push, including subdocuments and
-        // direct mask/widget pushes, conservatively against the same budget.
-        const MAX_COMPLETE_RECORDING_LAYERS: usize = 1_024;
-        let mut layers = 0usize;
-        for command in &recording.commands {
-            if matches!(
-                command,
-                anyrender::recording::RenderCommand::PushLayer(_)
-                    | anyrender::recording::RenderCommand::PushClipLayer(_)
-            ) {
-                layers = layers.checked_add(1).ok_or_else(|| {
-                    RuntimeError::LimitExceeded(
-                        "complete filter recording layer count overflow".into(),
-                    )
-                })?;
-                if layers > MAX_COMPLETE_RECORDING_LAYERS {
-                    return Err(RuntimeError::LimitExceeded(format!(
-                        "complete filter recording exceeds {MAX_COMPLETE_RECORDING_LAYERS} layers"
-                    )));
-                }
-            }
-        }
+    // Both ordinary and complete recordings can exhaust the pinned painter's
+    // cumulative layer cap. It emits 1,025 managed pushes, then silently drops
+    // later clips or effects. Reject at the sentinel push, conservatively
+    // counting subdocument and direct mask/widget layers too. Short recordings
+    // cannot overflow, so avoid scanning them altogether.
+    const MAX_RECORDING_LAYERS: usize = 1_024;
+    if recording.commands.len() > MAX_RECORDING_LAYERS
+        && recording
+            .commands
+            .iter()
+            .filter(|command| {
+                matches!(
+                    command,
+                    anyrender::recording::RenderCommand::PushLayer(_)
+                        | anyrender::recording::RenderCommand::PushClipLayer(_)
+                )
+            })
+            .nth(MAX_RECORDING_LAYERS)
+            .is_some()
+    {
+        let kind = if complete_source_graphic {
+            "complete filter"
+        } else {
+            "paint"
+        };
+        return Err(RuntimeError::LimitExceeded(format!(
+            "{kind} recording exceeds {MAX_RECORDING_LAYERS} layers"
+        )));
     }
     Ok(CpuPreparedScene {
         revision,
@@ -652,8 +654,14 @@ mod tests {
     use std::time::Instant;
 
     fn document() -> HtmlDocument {
-        let mut document = HtmlDocument::from_html(
+        test_document(
             "<!doctype html><html><head><style>body{margin:0}#box{width:40px;height:20px;background:#246}#copy{color:white}</style></head><body><div id=\"box\"><span id=\"copy\">hello</span></div></body></html>",
+        )
+    }
+
+    fn test_document(html: &str) -> HtmlDocument {
+        let mut document = HtmlDocument::from_html(
+            html,
             DocumentConfig {
                 viewport: Some(Viewport::new(100, 60, 1.0, ColorScheme::Dark)),
                 html_parser_provider: Some(Arc::new(HtmlProvider)),
@@ -900,6 +908,149 @@ mod tests {
     fn pixel(frame: &CpuFrame, width: usize, x: usize, y: usize) -> [u8; 4] {
         let offset = (y * width + x) * 4;
         frame.pixels[offset..offset + 4].try_into().unwrap()
+    }
+
+    // Compare every changed reference pixel against the same physical
+    // damage supplied to partial replay and native presentation.
+    fn assert_group_damage(initial: &str, selector: &str, style: &str) {
+        let mut document = test_document(&format!(
+            "<!doctype html><style>
+                html,body{{margin:0}}
+                section{{position:absolute;left:8px;top:8px;width:14px;height:20px}}
+                div{{width:12px;height:12px;background:red}}
+                {initial}
+                </style><body><section><div></div></section></body>"
+        ));
+        let identities = IdentityRegistry::from_document(&document);
+        let mut session = CpuRenderSession::default();
+        let first = render(&mut session, &mut document, &identities, false)
+            .unwrap()
+            .unwrap();
+        let slot = document.query_selector(selector).unwrap().unwrap();
+        document.mutate().set_attribute(
+            slot,
+            blitz_dom::QualName {
+                prefix: None,
+                ns: blitz_dom::Namespace::from(""),
+                local: blitz_dom::LocalName::from("style"),
+            },
+            style,
+        );
+        document.resolve(0.0);
+        let second = render(&mut session, &mut document, &identities, false)
+            .unwrap()
+            .unwrap();
+        let rects = logical_damage_to_physical(&second.plan.damage, 100, 60, 100, 60, 120, 120);
+        assert!(first.pixels != second.pixels, "fixture did not change");
+        for (i, (before, after)) in first
+            .pixels
+            .chunks_exact(4)
+            .zip(second.pixels.chunks_exact(4))
+            .enumerate()
+        {
+            if before != after {
+                let x = i as u32 % 100;
+                let y = i as u32 / 100;
+                assert!(
+                    rects.iter().any(|r| {
+                        (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y)
+                    }),
+                    "pixel ({x},{y}) outside damage {rects:?}"
+                );
+            }
+        }
+        assert!(!second.plan.full_repaint);
+        assert!(
+            render(&mut session, &mut document, &identities, false)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn hidden_paint_ancestor_does_not_expose_unpainted_control_hits() {
+        let mut document = test_document(
+            "<!doctype html><style>
+            html,body{margin:0;background:black}
+            section{visibility:hidden}
+            button{visibility:visible;width:48px;height:24px;padding:0;border:0;background:red}
+            </style><body><section><button></button></section></body>",
+        );
+        let identities = IdentityRegistry::from_document(&document);
+        let mut session = CpuRenderSession::default();
+        let first = render(&mut session, &mut document, &identities, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pixel(&first, 100, 20, 12), [0, 0, 0, 255]);
+        let button = document.query_selector("button").unwrap().unwrap();
+        assert!(!crate::hit::control_hit_path(&document, 20.0, 12.0).contains(&button));
+        let parent = document.query_selector("section").unwrap().unwrap();
+        document.mutate().set_attribute(
+            parent,
+            blitz_dom::QualName {
+                prefix: None,
+                ns: blitz_dom::Namespace::from(""),
+                local: blitz_dom::LocalName::from("style"),
+            },
+            "visibility:visible",
+        );
+        document.resolve(0.0);
+        let visible = render(&mut session, &mut document, &identities, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pixel(&visible, 100, 20, 12), [255, 0, 0, 255]);
+        assert!(crate::hit::control_hit_path(&document, 20.0, 12.0).contains(&button));
+    }
+
+    #[test]
+    fn hoisted_group_damage_follows_paint_parent_not_dom_overflow() {
+        assert_group_damage(
+            "section{position:relative;overflow:hidden}div{position:absolute;left:40px;z-index:1}",
+            "div",
+            "background:blue",
+        );
+    }
+
+    #[test]
+    fn transformed_group_damage_covers_changed_child() {
+        assert_group_damage(
+            "section{transform:translateX(64px);overflow:hidden}",
+            "div",
+            "background:blue",
+        );
+    }
+
+    #[test]
+    fn transformed_group_damage_covers_overflow_on_move() {
+        assert_group_damage(
+            "div{position:absolute;left:28px}",
+            "section",
+            "transform:translateX(40px)",
+        );
+        assert_group_damage(
+            "section{transform:translateX(40px)}div{position:absolute;left:28px}",
+            "section",
+            "transform:none",
+        );
+    }
+
+    #[test]
+    fn transformed_group_damage_uses_local_outline_origin() {
+        assert_group_damage(
+            "section{left:40px;transform:scale(1.5);outline:3px solid red}",
+            "section",
+            "outline-color:blue",
+        );
+    }
+
+    #[test]
+    fn opacity_group_damage_covers_overflow_on_layer_change() {
+        assert_group_damage("div{position:absolute;left:28px}", "section", "opacity:0.5");
+        assert_group_damage(
+            "section{opacity:0.5} div{position:absolute;left:28px}",
+            "section",
+            "opacity:1",
+        );
     }
 
     #[test]

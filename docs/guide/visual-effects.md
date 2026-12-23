@@ -51,9 +51,12 @@ border. A clipping ancestor constrains the child's completed filtered result.
 Offscreen source pixels are retained when blur or drop shadow can bring them
 into view, including through a nested filter. The same image and surface
 budgets still apply to those complete inputs.
-Complete filter-bearing recordings also admit at most 1,024 clip/effect layer
-pushes across the document and subdocuments. A larger recording reports a
-preparation limit error instead of silently omitting clips or effects.
+
+At most 1,024 clip or effect layers can be pushed in one recording, including
+subdocuments. This counts all pushes, not just nesting depth. With no filters,
+culled content does not count. A recording with foreground filters includes
+offscreen inputs. A larger recording reports a preparation limit error instead
+of silently omitting clips or effects.
 
 CPU headless and CPU Wayland presentation use the same reference compositor. The optional experimental Vello path executes all ten functions with bounded native GPU effect layers. It uses the same encoded-sRGB matrices, function order, repeated stages, per-stage clamping, Gaussian parameters, three-box widths, shadow alpha semantics, and transparent-edge behavior as the CPU reference.
 

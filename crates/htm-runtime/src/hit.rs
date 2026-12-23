@@ -60,10 +60,14 @@ fn hit_node(
     if !visited.insert(node.id) {
         return None;
     }
+    // The pinned painter skips the entire paint subtree when it reaches a
+    // hidden element. A descendant visibility override cannot make a control
+    // in that skipped subtree clickable. Hoisted children are still visited
+    // independently through their actual paint parent.
     if format!("{:?}", node.style.display).eq_ignore_ascii_case("none")
-        || node
-            .primary_styles()
-            .is_some_and(|style| style.get_effects().opacity == 0.0)
+        || node.primary_styles().is_some_and(|style| {
+            style.clone_visibility() != Visibility::Visible || style.get_effects().opacity == 0.0
+        })
     {
         return None;
     }

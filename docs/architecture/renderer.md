@@ -65,8 +65,10 @@ The source-attributed local `blitz-paint` patch adds an opt-in complete-recordin
 mode that bypasses geometric early culling, not authored clip commands.
 Ordinary painter calls retain their default culling policy. HTMShell selects
 complete recording only when the resolved document contains foreground filters;
-the same bounded recording feeds CPU and Vello. Complete recordings admit at
-most 1,024 clip/effect layer pushes, including subdocuments. Preparation rejects
+the same bounded recording feeds CPU and Vello. All recordings admit at
+most 1,024 clip/effect layer pushes, including subdocuments. Ordinary
+recordings count pushes after culling. Complete filter recordings include
+the offscreen inputs needed for spatial effects. Preparation rejects
 a larger recording before accepting the new retained scene or rendering with
 silently omitted clips at the pinned painter's layer cap. This is a render
 preparation limit, not a manifest validation rule. See the patch's
@@ -125,6 +127,11 @@ copied successfully.
 Inline text damage uses the bounds of the layout root that paints the glyphs.
 Nested inline elements can own text without owning its layout. The bounds use
 the layout root's border and padding inset once, matching the paint origin.
+
+Damage for a transform, clip or opacity change includes overflowing
+descendants. Transformed children and outlines use their painted coordinates;
+a child lifted into another stacking context follows that paint parent, not
+an intermediate DOM clip that did not clip its pixels.
 
 Swapchain image contents are never assumed to persist and buffer age is not
 used. Every acquired image is populated completely from the current backing by

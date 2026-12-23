@@ -274,21 +274,81 @@ fn layer_cap_html(offscreen_clips: usize, filter: bool) -> String {
     )
 }
 
+fn layer_count(recording: &Scene) -> usize {
+    recording
+        .commands
+        .iter()
+        .filter(|command| {
+            matches!(
+                command,
+                anyrender::recording::RenderCommand::PushLayer(_)
+                    | anyrender::recording::RenderCommand::PushClipLayer(_)
+            )
+        })
+        .count()
+}
+
+#[test]
+fn ordinary_recording_rejects_missing_overflow_clips_before_accepting_the_scene() {
+    let prepare = |html: &str| {
+        prepare_scene(
+            &mut resolved_filter_fixture(html),
+            SceneRevision(1),
+            ViewportSpec {
+                logical_width: 64,
+                logical_height: 64,
+                ..ViewportSpec::default()
+            },
+        )
+    };
+    // Measure the background layers in the real recording. Each visible
+    // filler below adds just one background push.
+    let base = layer_cap_html(0, false);
+    let baseline = layer_count(&prepare(&base).unwrap().recording);
+    let fill = |total| {
+        let filler = "<div style='position:absolute;width:1px;height:1px'></div>";
+        base.replacen(
+            "<body>",
+            &format!("<body>{}", filler.repeat(total - baseline)),
+            1,
+        )
+    };
+    assert_eq!(
+        layer_count(&prepare(&fill(1_024)).unwrap().recording),
+        1_024
+    );
+    assert!(matches!(
+        prepare(&fill(1_025)),
+        Err(RuntimeError::LimitExceeded(_))
+    ));
+
+    // Offscreen nodes are ordinarily culled. Move just the filler into view
+    // so the painter exhausts its cumulative layer limit before the red box.
+    let html = layer_cap_html(1_100, false).replace("-200px", "2px");
+    let mut session = CpuRenderSession::default();
+    let mut control = resolved_filter_fixture(&layer_cap_html(1_100, false));
+    let frame = render_filter_fixture(&mut session, &mut control).unwrap();
+    assert_eq!(pixel(&frame, 64, 32, 20), [0; 4]);
+    let accepted_scene = Arc::clone(session.current_scene().unwrap());
+    let mut excessive = resolved_filter_fixture(&html);
+    match render_filter_fixture(&mut session, &mut excessive) {
+        Err(RuntimeError::LimitExceeded(message)) => {
+            assert_eq!(message, "paint recording exceeds 1024 layers")
+        }
+        Ok(frame) => panic!(
+            "accepted over-budget ordinary scene: pixel beyond clip = {:?}",
+            pixel(&frame, 64, 32, 20)
+        ),
+        Err(error) => panic!("unexpected failure: {error}"),
+    }
+    assert!(Arc::ptr_eq(
+        &accepted_scene,
+        session.current_scene().unwrap()
+    ));
+}
+
 #[test]
 fn complete_filter_recording_accepts_exact_layer_bound_and_rejects_one_over() {
-    let layer_count = |recording: &Scene| {
-        recording
-            .commands
-            .iter()
-            .filter(|command| {
-                matches!(
-                    command,
-                    anyrender::recording::RenderCommand::PushLayer(_)
-                        | anyrender::recording::RenderCommand::PushClipLayer(_)
-                )
-            })
-            .count()
-    };
     let recorded_layers = |html: &str| {
         let mut document = resolved_filter_fixture(html);
         let mut recording = Scene::new();

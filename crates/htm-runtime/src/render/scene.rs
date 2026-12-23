@@ -349,17 +349,6 @@ pub(crate) fn build_retained_scene_with_resources(
     validate_rect(&surface)?;
     let live = identities.live_identities(document)?;
     let slots = author_slots(document);
-    let has_foreground_filters = slots.iter().any(|slot| {
-        document.get_node(*slot).is_some_and(|node| {
-            node.primary_styles()
-                .is_some_and(|style| !style.get_effects().filter.0.is_empty())
-        })
-    });
-    let recorded_paint = if has_foreground_filters {
-        collect_recorded_paint_geometry(document, &surface)?
-    } else {
-        BTreeMap::new()
-    };
     let maximum_nodes = slots
         .len()
         // One primary node per authored slot, plus the surface clear node.
@@ -373,12 +362,26 @@ pub(crate) fn build_retained_scene_with_resources(
         .map(|(index, slot)| (slot, index))
         .collect();
     let mut primary_ids = BTreeMap::new();
+    let mut has_foreground_filters = false;
+    let mut needs_paint_ancestry = false;
     for slot in &slots {
         let node = document.get_node(*slot).ok_or_else(|| {
             RuntimeError::InvalidMutationTarget(format!(
                 "author-tree Blitz slot {slot} disappeared while building retained scene"
             ))
         })?;
+        has_foreground_filters = has_foreground_filters
+            || node
+                .primary_styles()
+                .is_some_and(|style| !style.get_effects().filter.0.is_empty());
+        // A child's layout position does not include ancestor transforms,
+        // and hoisted descendants may bypass intermediate DOM overflow clips.
+        needs_paint_ancestry = needs_paint_ancestry
+            || node.transform.is_some()
+            || node
+                .stacking_context
+                .as_ref()
+                .is_some_and(|stack| !stack.children.is_empty());
         let identity = live[slot];
         primary_ids.insert(
             *slot,
@@ -389,6 +392,11 @@ pub(crate) fn build_retained_scene_with_resources(
             ),
         );
     }
+    let recorded_paint = if has_foreground_filters || needs_paint_ancestry {
+        collect_recorded_paint_geometry(document, &surface)?
+    } else {
+        BTreeMap::new()
+    };
 
     let root = SceneNodeId::root(document_identity);
     let mut nodes = Vec::with_capacity(maximum_nodes.min(MAX_SCENE_NODES));
@@ -423,7 +431,7 @@ pub(crate) fn build_retained_scene_with_resources(
     let mut computed_visibility = BTreeMap::new();
     let mut filter_depths = BTreeMap::new();
     let mut filter_declarations = BTreeSet::new();
-    let mut clip_path_nodes = BTreeSet::new();
+    let mut group_damage_nodes = BTreeSet::new();
     // Filter inputs cannot be derived from final visible/damage bounds. Keep
     // complete paint dependencies until descendant filters have run; viewport
     // and ancestor clips constrain only their final composition.
@@ -602,10 +610,6 @@ pub(crate) fn build_retained_scene_with_resources(
             .as_ref()
             .and_then(|(_, bounds)| bounds.clone())
             .unwrap_or_else(|| layout.clone());
-        let transformed = transform
-            .map(|coefficients| transformed_bounds(&base_visual, coefficients))
-            .transpose()?
-            .unwrap_or_else(|| base_visual.clone());
         let style_effects = node.primary_styles().map(|styles| {
             let background = format!("{:?}", styles.get_background().background_image);
             let shadows = format!("{:?}", styles.get_effects().box_shadow);
@@ -621,12 +625,7 @@ pub(crate) fn build_retained_scene_with_resources(
         let expands_conservatively = style_effects
             .as_ref()
             .is_some_and(|(_, _, shadows, _, backdrop)| *shadows || *backdrop);
-        let mut visual = if expands_conservatively {
-            effective_clip.clone()
-        } else {
-            intersect_rect(&outset_rect(&transformed, 1.0), &effective_clip)
-        };
-        let paint_geometry = if has_foreground_filters {
+        let paint_geometry = if has_foreground_filters || needs_paint_ancestry {
             resolve_recorded_paint_geometry(document, slot, &recorded_paint)?
         } else {
             None
@@ -645,6 +644,16 @@ pub(crate) fn build_retained_scene_with_resources(
             &transformed_bounds(&local_visual, source_transform.as_coeffs())?,
             1.0,
         );
+        // Paint transforms operate on local coordinates, not on the absolute
+        // layout rectangle. The painter also applies overflow clips in that
+        // transformed space. An element's own overflow clips only its content.
+        let mut visual = if expands_conservatively {
+            effective_clip.clone()
+        } else if needs_paint_ancestry && let Some(geometry) = &paint_geometry {
+            intersect_rect(&source_visual, &geometry.external_clip)
+        } else {
+            intersect_rect(&outset_rect(&base_visual, 1.0), &effective_clip)
+        };
         if has_foreground_filters && let Some(styles) = node.primary_styles() {
             for shadow in styles
                 .get_effects()
@@ -670,29 +679,22 @@ pub(crate) fn build_retained_scene_with_resources(
         // Blitz paints the outline outside this element's own overflow and
         // clip-path layers. Only the inherited external clip constrains it.
         if let Some(outline_width) = painted_outline_width(node) {
-            let outline = outset_rect(&layout, outline_width);
-            let outline = transform
-                .map(|coefficients| transformed_bounds(&outline, coefficients))
-                .transpose()?
-                .unwrap_or(outline);
-            visual = union_rect(
-                &visual,
-                &intersect_rect(&outset_rect(&outline, 1.0), &inherited_clip),
-            );
             let local_outline = outset_rect(
                 &safe_rect(0.0, 0.0, layout.width, layout.height),
                 outline_width,
             );
-            source_visual = union_rect(
-                &source_visual,
-                &outset_rect(
-                    &transformed_bounds(&local_outline, source_transform.as_coeffs())?,
-                    1.0,
-                ),
+            let outline = outset_rect(
+                &transformed_bounds(&local_outline, source_transform.as_coeffs())?,
+                1.0,
             );
+            let external_clip = paint_geometry
+                .as_ref()
+                .map_or(&inherited_clip, |geometry| &geometry.external_clip);
+            visual = union_rect(&visual, &intersect_rect(&outline, external_clip));
+            source_visual = union_rect(&source_visual, &outline);
         }
         validate_rect(&source_visual)?;
-        if let Some(paint_geometry) = paint_geometry {
+        if has_foreground_filters && let Some(paint_geometry) = paint_geometry {
             let mut paint_parent = paint_geometry.paint_parent;
             let mut remaining = recorded_paint.len();
             let parent = loop {
@@ -803,11 +805,13 @@ pub(crate) fn build_retained_scene_with_resources(
             ]
         });
         let clip_path = node.primary_styles().map(|style| style.clone_clip_path());
-        if clip_path
-            .as_ref()
-            .is_some_and(|clip| !matches!(clip, ClipPath::None | ClipPath::Url(_)))
+        if transform.is_some()
+            || computed_opacity != 1.0
+            || clip_path
+                .as_ref()
+                .is_some_and(|clip| !matches!(clip, ClipPath::None | ClipPath::Url(_)))
         {
-            clip_path_nodes.insert(id);
+            group_damage_nodes.insert(id);
         }
         let clip_path_signature = clip_path
             .map(|clip| clip.to_css_string())
@@ -978,7 +982,7 @@ pub(crate) fn build_retained_scene_with_resources(
         node.children = children.remove(&node.id).unwrap_or_default();
     }
     apply_foreground_effect_bounds(&mut nodes, &source_geometry)?;
-    apply_clip_path_damage_bounds(&mut nodes, &clip_path_nodes);
+    apply_group_damage_bounds(&mut nodes, &group_damage_nodes);
 
     let resources: Vec<_> = resources.into_values().collect();
     let fingerprint = stable_hash_parts(&[
@@ -1207,12 +1211,11 @@ pub(crate) fn diff_retained_scenes(
     }
 }
 
-/// Include overflow descendants in a clip owner's damage. A clip-path can
-/// change the painted result beyond the owner's layout box, and it can be
-/// removed altogether. Keep the complete bounded subtree rather than clipping
-/// this dependency to either the old or new shape.
-fn apply_clip_path_damage_bounds(nodes: &mut [SceneNode], clip_owners: &BTreeSet<SceneNodeId>) {
-    if clip_owners.is_empty() {
+/// Clip paths, transforms and opacity layers can change overflow pixels well
+/// outside the owner's layout box even when child styles have not changed.
+/// Preserve the complete subtree dependency when adding/removing a layer.
+fn apply_group_damage_bounds(nodes: &mut [SceneNode], owners: &BTreeSet<SceneNodeId>) {
+    if owners.is_empty() {
         return;
     }
     let indices: BTreeMap<_, _> = nodes
@@ -1234,7 +1237,7 @@ fn apply_clip_path_damage_bounds(nodes: &mut [SceneNode], clip_owners: &BTreeSet
                 bounds = union_rect(&bounds, child_bounds);
             }
         }
-        if clip_owners.contains(&id) {
+        if owners.contains(&id) {
             nodes[index].bounds.damage = bounds.clone();
         }
         subtree_bounds.insert(id, bounds);

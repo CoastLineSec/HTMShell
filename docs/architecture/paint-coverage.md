@@ -19,6 +19,10 @@ outlines use the resolved width and color. Other parsed outline styles currently
 use the painter's solid-outline fallback; this is not a claim of distinct dashed,
 dotted, double, or three-dimensional outline support.
 
+Hit testing skips a hidden paint subtree, including controls that try to
+override visibility inside it. A child lifted into another stacking context
+is visited through its actual paint parent.
+
 Basic-shape clipping follows the locked painter, not a broader browser profile.
 Its current limitations include unrounded `inset(... round ...)` clipping and
 nonzero polygon fill. Unsupported URL clips and unsupported radius variants do
