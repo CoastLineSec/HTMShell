@@ -732,7 +732,11 @@ fn project_battery(snapshot: &BatterySnapshot, projections: &mut PowerProjection
     projections.values.extend([
         (
             StateBindingKey::BatteryPercentage,
-            option_decimal(device.and_then(|device| device.percentage)),
+            option_decimal(
+                device
+                    .filter(|_| snapshot.availability == BatteryAvailability::Present)
+                    .and_then(|device| device.percentage),
+            ),
         ),
         (
             StateBindingKey::BatteryEnergy,
@@ -3537,6 +3541,12 @@ mod tests {
             BatteryAvailability::Unavailable
         );
         assert_eq!(unavailable.on_battery, None);
+        assert!(
+            unavailable
+                .projections()
+                .values
+                .contains(&(StateBindingKey::BatteryPercentage, NumericValue::Unknown))
+        );
 
         let absent = normalize_power(
             &RawUPowerSnapshot {
@@ -3556,6 +3566,11 @@ mod tests {
         assert_eq!(absent.battery.availability, BatteryAvailability::Absent);
         assert_eq!(absent.on_battery, Some(false));
         let projections = absent.projections();
+        assert!(
+            projections
+                .values
+                .contains(&(StateBindingKey::BatteryPercentage, NumericValue::Unknown))
+        );
         assert!(
             projections
                 .text
@@ -3580,6 +3595,10 @@ mod tests {
         assert_eq!(snapshot.devices[0].device_type, UPowerDeviceType::LinePower);
         assert_eq!(snapshot.devices[1].model.as_deref(), Some("Alpha"));
         assert_eq!(snapshot.devices[2].model.as_deref(), Some("Zulu"));
+        assert!(snapshot.projections().values.contains(&(
+            StateBindingKey::BatteryPercentage,
+            NumericValue::finite_decimal(42.5)
+        )));
         let repeat = snapshot
             .projections()
             .repeats

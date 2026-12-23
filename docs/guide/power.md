@@ -17,6 +17,7 @@ The aggregate display device provides the `battery.*` keys. `upower.on_battery` 
 ```
 
 A desktop without a battery reports `No battery`. Missing UPower reports `Battery unavailable`. Neither state stops the shell.
+In both cases `battery.percentage` displays a dash as text and reports an unknown numeric value. A present battery can report a fractional numeric percentage even when the text rounds to a whole percent.
 
 ## Devices
 
