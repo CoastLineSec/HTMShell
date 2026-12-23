@@ -40,7 +40,15 @@ Use a standard inert `template` to render every connected UPower device:
 </ul>
 ```
 
-The repeat is keyed by service generation and device identity. Insertions, removals, moves, and property changes preserve unchanged items. Repeats are read-only and cannot be nested.
+The repeat is keyed by service generation and device identity. Insertions,
+removals, moves, and property changes preserve unchanged items. UPower rows
+are read-only and cannot contain another repeat. To reuse a row across
+surfaces, see [typed component rows](../types/HTMShell.Elements/repeat.md).
+
+Removing a device retires its outstanding property reads. A delayed response
+cannot fill in a replacement row, even if the system reuses the device path.
+HTMShell accepts successful replies only from the expected service owner
+and tracks owner changes through the system bus.
 
 ## Power profiles
 

@@ -1820,16 +1820,14 @@ impl PowerTransport {
     }
 
     fn process_message(&mut self, mut message: Message, events: &mut Vec<PowerTransportEvent>) {
-        if let Some(reply_serial) = message.get_reply_serial()
-            && let Some(request) = self.pending.remove(&reply_serial)
-        {
+        if let Some(request) = take_expected_reply(&mut self.pending, &message) {
             self.process_reply(request, &mut message, events);
             return;
         }
         if message.msg_type() != MessageType::Signal {
             return;
         }
-        if message_matches(&message, DBUS_PATH, DBUS_INTERFACE, "NameOwnerChanged") {
+        if is_owner_change(&message) {
             self.process_owner_changed(&message, events);
             return;
         }
@@ -1883,7 +1881,11 @@ impl PowerTransport {
                     if let Ok(path) = message.read1::<dbus::Path<'static>>() {
                         let path = path.to_string();
                         self.known_device_paths.remove(&path);
-                        self.raw_upower.devices.remove(&path);
+                        retain_known_devices(
+                            &self.known_device_paths,
+                            &mut self.raw_upower,
+                            &mut self.pending,
+                        );
                         self.emit_upower_if_ready(events);
                     }
                 }
@@ -2016,9 +2018,11 @@ impl PowerTransport {
                     }
                 }
                 self.known_device_paths = known;
-                self.raw_upower
-                    .devices
-                    .retain(|path, _| self.known_device_paths.contains(path));
+                retain_known_devices(
+                    &self.known_device_paths,
+                    &mut self.raw_upower,
+                    &mut self.pending,
+                );
                 self.enumeration_ready = true;
                 let paths: Vec<_> = self.known_device_paths.iter().cloned().collect();
                 for path in paths {
@@ -2231,14 +2235,55 @@ impl PowerTransport {
     }
 }
 
-fn message_matches(message: &Message, path: &str, interface: &str, member: &str) -> bool {
-    message.path().map(|value| value.to_string()).as_deref() == Some(path)
-        && message
-            .interface()
-            .map(|value| value.to_string())
-            .as_deref()
-            == Some(interface)
-        && message.member().map(|value| value.to_string()).as_deref() == Some(member)
+fn take_expected_reply(
+    pending: &mut BTreeMap<u32, PendingRequest>,
+    message: &Message,
+) -> Option<PendingRequest> {
+    let kind = message.msg_type();
+    if !matches!(kind, MessageType::MethodReturn | MessageType::Error) {
+        return None;
+    }
+    let sender = message.sender()?;
+    let serial = message.get_reply_serial()?;
+    let expected = match pending.get(&serial)? {
+        PendingRequest::AddMatch | PendingRequest::OwnerLookup { .. } => DBUS_SERVICE,
+        PendingRequest::UPowerRoot { owner, .. }
+        | PendingRequest::DisplayDevice { owner, .. }
+        | PendingRequest::EnumerateDevices { owner, .. }
+        | PendingRequest::Device { owner, .. }
+        | PendingRequest::Profiles { owner, .. }
+        | PendingRequest::SetProfile { owner, .. } => owner.as_str(),
+    };
+    // The bus itself may report a routing or policy error. A successful
+    // reply, however, must always come from the expected owner. A mismatch
+    // must not consume the serial before the authoritative reply arrives.
+    if &*sender == expected || (kind == MessageType::Error && &*sender == DBUS_SERVICE) {
+        pending.remove(&serial)
+    } else {
+        None
+    }
+}
+
+fn retain_known_devices(
+    known: &BTreeSet<String>,
+    snapshot: &mut RawUPowerSnapshot,
+    pending: &mut BTreeMap<u32, PendingRequest>,
+) {
+    snapshot.devices.retain(|path, _| known.contains(path));
+    // Removed devices must neither block publication nor hydrate a later
+    // device that happens to reuse the same object path.
+    pending.retain(|_, request| match request {
+        PendingRequest::Device { path, .. } => known.contains(path),
+        _ => true,
+    });
+}
+
+fn is_owner_change(message: &Message) -> bool {
+    message.msg_type() == MessageType::Signal
+        && message.sender().as_deref() == Some(DBUS_SERVICE)
+        && message.path().as_deref() == Some(DBUS_PATH)
+        && message.interface().as_deref() == Some(DBUS_INTERFACE)
+        && message.member().as_deref() == Some("NameOwnerChanged")
 }
 
 fn message_error(message: &mut Message, fallback: &str) -> String {
@@ -3283,6 +3328,119 @@ fn elapsed_us(started: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pending_device(path: &str) -> PendingRequest {
+        PendingRequest::Device {
+            epoch: 1,
+            owner: ":1.16".into(),
+            path: path.into(),
+            started: Instant::now(),
+        }
+    }
+
+    fn local_call(serial: u32) -> Message {
+        let mut call =
+            Message::new_method_call(UPOWER_SERVICE, UPOWER_PATH, PROPERTIES_INTERFACE, "GetAll")
+                .unwrap();
+        call.set_serial(serial);
+        call
+    }
+
+    #[test]
+    fn only_the_bus_can_report_a_service_owner_change() {
+        let mut signal =
+            Message::new_signal(DBUS_PATH, DBUS_INTERFACE, "NameOwnerChanged").unwrap();
+        assert!(!is_owner_change(&signal));
+        signal.set_sender(Some(":1.16".into()));
+        assert!(!is_owner_change(&signal));
+        signal.set_sender(Some(DBUS_SERVICE.into()));
+        assert!(is_owner_change(&signal));
+    }
+
+    #[test]
+    fn wrong_sender_does_not_consume_a_pending_power_reply() {
+        let started = Instant::now();
+        for (request, expected) in [
+            (PendingRequest::AddMatch, DBUS_SERVICE),
+            (
+                PendingRequest::OwnerLookup {
+                    service: ServiceKind::UPower,
+                    epoch: 1,
+                    started,
+                },
+                DBUS_SERVICE,
+            ),
+            (pending_device("/test"), ":1.16"),
+            (
+                PendingRequest::SetProfile {
+                    epoch: 1,
+                    owner: ":1.17".into(),
+                    source_generation: 1,
+                    profile: PowerProfile::Balanced,
+                    started,
+                },
+                ":1.17",
+            ),
+        ] {
+            let mut pending = BTreeMap::from([(6, request)]);
+            let call = local_call(6);
+            let mut reply = call.method_return();
+            assert!(take_expected_reply(&mut pending, &reply).is_none());
+            reply.set_sender(Some(":1.18".into()));
+            assert!(take_expected_reply(&mut pending, &reply).is_none());
+            if expected != DBUS_SERVICE {
+                reply.set_sender(Some(DBUS_SERVICE.into()));
+                assert!(take_expected_reply(&mut pending, &reply).is_none());
+            }
+            assert_eq!(pending.len(), 1);
+            reply.set_sender(Some(expected.into()));
+            assert!(take_expected_reply(&mut pending, &reply).is_some());
+            assert!(take_expected_reply(&mut pending, &reply).is_none());
+        }
+    }
+
+    #[test]
+    fn both_service_and_bus_errors_can_finish_a_pending_call() {
+        for sender in [DBUS_SERVICE, ":1.16"] {
+            let mut pending = BTreeMap::from([(7, pending_device("/test"))]);
+            let mut error =
+                local_call(7).error(&"org.freedesktop.DBus.Error.AccessDenied".into(), c"denied");
+            error.set_sender(Some(":1.18".into()));
+            assert!(take_expected_reply(&mut pending, &error).is_none());
+            error.set_sender(Some(sender.into()));
+            assert!(take_expected_reply(&mut pending, &error).is_some());
+            assert!(pending.is_empty());
+        }
+    }
+
+    #[test]
+    fn removing_device_cancels_only_its_in_flight_read_before_path_reuse() {
+        let mut snapshot = RawUPowerSnapshot::default();
+        snapshot
+            .devices
+            .insert("/gone".into(), raw_device(2, "gone"));
+        snapshot
+            .devices
+            .insert("/kept".into(), raw_device(2, "kept"));
+        let mut pending = BTreeMap::from([
+            (7, pending_device("/gone")),
+            (8, pending_device("/kept")),
+            (9, PendingRequest::AddMatch),
+        ]);
+        retain_known_devices(
+            &BTreeSet::from(["/kept".into()]),
+            &mut snapshot,
+            &mut pending,
+        );
+        assert_eq!(snapshot.devices.len(), 1);
+        assert!(snapshot.devices.contains_key("/kept"));
+        assert_eq!(pending.keys().copied().collect::<Vec<_>>(), [8, 9]);
+        pending.insert(10, pending_device("/gone"));
+        let mut reply = local_call(7).method_return();
+        reply.set_sender(Some(":1.16".into()));
+        assert!(take_expected_reply(&mut pending, &reply).is_none());
+        assert!(pending.contains_key(&10));
+    }
 
     fn raw_device(device_type: u32, model: &str) -> RawDeviceProperties {
         RawDeviceProperties {
