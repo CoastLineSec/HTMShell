@@ -93,6 +93,18 @@ impl State {
                 shared.overlay_activation_count,
                 &shared.last_action,
             )?;
+            // Wayland button events have no coordinates. Re-hit the new layout
+            // without carrying a target or capture over from the old document.
+            if self.pointer_focus == Some(surface.owner)
+                && surface.mapped
+                && surface.desired_mapped
+                && let Some((x, y)) = surface
+                    .runtime
+                    .as_ref()
+                    .and_then(LiveDocument::pointer_position)
+            {
+                runtime.pointer_move(x, y)?;
+            }
             documents.push(StagedDocument {
                 owner: surface.owner,
                 output: group.key,

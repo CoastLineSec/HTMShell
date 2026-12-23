@@ -159,6 +159,61 @@ fn replacement_preserves_open_state_and_activations_but_drops_a_press() {
     assert_eq!(runtime.snapshot().unwrap().interaction.click_count, 0);
     let frame = runtime.render().unwrap();
     assert_eq!((frame.logical_width, frame.logical_height), (620, 480));
+
+    // A release delayed beyond first presentation cannot complete the old
+    // press. A NEW click needs no motion: the compositor kept pointer focus.
+    state.surfaces[index].awaiting_replacement_commit = false;
+    state.pointer_button(overlay, false);
+    assert_eq!(state.output_instances[0].shared.overlay_activation_count, 7);
+    state.pointer_button(overlay, true);
+    state.pointer_button(overlay, false);
+    assert_eq!(state.output_instances[0].shared.overlay_activation_count, 8);
+}
+
+#[test]
+fn replacement_rehits_the_focused_point_not_the_previous_button() {
+    let (fixture, mut state) = recovery_fixture(true, 0, 0);
+    output(&mut state, 11);
+    output(&mut state, 12);
+    let owner = state.output_instances[0].overlay_owner;
+    let index = state.surface_index_by_owner(owner).unwrap();
+    state.pointer_focus = Some(owner);
+    state.surfaces[index].configures.receive(620, 480);
+    state.surfaces[index].mapped = true;
+    let live = state.surfaces[index].runtime.as_mut().unwrap();
+    live.set_viewport(620, 480).unwrap();
+    let rect = live.snapshot().unwrap().action_bounds;
+    let (x, y) = (
+        f64::from(rect.x + rect.width * 0.5),
+        f64::from(rect.y + rect.height * 0.5),
+    );
+    state.pointer_move(owner, x, y);
+    let path = fixture.0.join("overlay.html");
+    let html = std::fs::read_to_string(&path).unwrap();
+    for spec in [r#"style="margin-left:200px""#, "disabled", ""] {
+        std::fs::write(
+            &path,
+            html.replace(
+                "id=\"overlay-action\"",
+                &format!("id=\"overlay-action\" {spec}"),
+            ),
+        )
+        .unwrap();
+        if spec.is_empty() {
+            state.clear_pointer_focus();
+        }
+        let next = state.prepare_replacement().unwrap();
+        state.commit_replacement(next).unwrap();
+        state.surfaces[index].awaiting_replacement_commit = false;
+        state.pointer_button(owner, true);
+        state.pointer_button(owner, false);
+        assert!(
+            state
+                .output_instances
+                .iter()
+                .all(|pair| pair.shared.overlay_activation_count == 0 && pair.shared.overlay_open)
+        );
+    }
 }
 
 fn watched() -> (TestPackage, State, DevelopmentWatch) {

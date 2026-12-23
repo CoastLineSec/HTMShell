@@ -18,6 +18,11 @@ use crate::builtin::{BuiltInElementKind, STATE_ATTRIBUTE, ShellAction};
 use crate::{ExperimentalNodeIdentity, NumericValue, RepeatSource, RuntimeError, StateValueFormat};
 
 impl LiveDocument {
+    /// The last surface-local point, without capture, target or activation state.
+    pub fn pointer_position(&self) -> Option<(f64, f64)> {
+        self.last_pointer.map(|p| (f64::from(p.x), f64::from(p.y)))
+    }
+
     pub fn pointer_move(&mut self, x: f64, y: f64) -> Result<bool, RuntimeError> {
         if !x.is_finite() || !y.is_finite() {
             return Err(RuntimeError::InvalidMutationTarget(

@@ -288,7 +288,9 @@ prepare both documents for every connected output before switching any of them.
 Existing outputs keep their overlay open state, activation count and last
 action. `initiallyOpen` seeds new outputs only. Documents, including unchanged
 controls, get fresh identities and initial settings. A press, drag or unsent
-control request cannot carry over. A request already sent to a service may
+control request cannot carry over. If the pointer stays on the same mapped
+surface, a fresh click uses the new layout without requiring a mouse move.
+A request already sent to a service may
 still take effect. Fresh bindings receive current provider state, including in
 closed retained overlays, which do not render until reopened.
 
