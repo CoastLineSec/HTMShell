@@ -1666,10 +1666,10 @@ fn update_persistent_backing(
             })
         }
         DamageRenderDecision::Partial {
+            damage,
             tiles,
             tile_pixels,
             guarded_pixels,
-            ..
         } => {
             bounded_aggregate_scratch_bytes(
                 tiles
@@ -1710,7 +1710,7 @@ fn update_persistent_backing(
             for stale in backing.scratch.drain(tiles.len()..) {
                 stale.texture.destroy();
             }
-            let mut guard_pixels = 0u64;
+            let mut backing_pixels = 0u64;
             let before = backend.statistics.gpu_color_filter_passes;
             let gaussian_before = backend.statistics.gpu_blur_gaussian_passes;
             let box_before = backend.statistics.gpu_blur_box_passes;
@@ -1734,35 +1734,38 @@ fn update_persistent_backing(
                         label: Some("HTMShell atomic damage tile copy encoder"),
                     });
             for (index, tile) in tiles.iter().enumerate() {
-                encoder.copy_texture_to_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &backing.scratch[index].texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: tile.source_x,
-                            y: tile.source_y,
-                            z: 0,
+                // Translated tile replay can round unchanged edge colors
+                // differently. Do not write outside advertised physical damage.
+                for rect in damage.iter().filter_map(|rect| tile.damaged_core(*rect)) {
+                    encoder.copy_texture_to_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &backing.scratch[index].texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d {
+                                x: tile.source_x + (rect.x - tile.core.x),
+                                y: tile.source_y + (rect.y - tile.core.y),
+                                z: 0,
+                            },
+                            aspect: wgpu::TextureAspect::All,
                         },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &backing.current.texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: tile.core.x,
-                            y: tile.core.y,
-                            z: 0,
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &backing.current.texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d {
+                                x: rect.x,
+                                y: rect.y,
+                                z: 0,
+                            },
+                            aspect: wgpu::TextureAspect::All,
                         },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::Extent3d {
-                        width: tile.core.width,
-                        height: tile.core.height,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                guard_pixels = guard_pixels
-                    .saturating_add(tile.scratch_pixels().saturating_sub(tile.core_pixels()));
+                        wgpu::Extent3d {
+                            width: rect.width,
+                            height: rect.height,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                    backing_pixels += u64::from(rect.width) * u64::from(rect.height);
+                }
             }
             backend.queue.submit([encoder.finish()]);
             let color_filter_passes = backend
@@ -1821,9 +1824,9 @@ fn update_persistent_backing(
             Ok(BackingUpdate {
                 selected_tiles: tiles.len(),
                 rasterized_pixels: *guarded_pixels,
-                backing_pixels: *tile_pixels,
+                backing_pixels,
                 surface_pixels,
-                guard_pixels,
+                guard_pixels: guarded_pixels - tile_pixels,
                 scratch_created,
                 scratch_reused,
                 color_filter_passes,
@@ -2916,6 +2919,13 @@ mod tests {
         .unwrap();
         assert!(update.selected_tiles > 0);
         assert!(update.rasterized_pixels < update.surface_pixels);
+        let damage_pixels: u64 = partial_decision
+            .physical_damage()
+            .iter()
+            .map(|r| u64::from(r.width) * u64::from(r.height))
+            .sum();
+        assert_eq!(update.backing_pixels, damage_pixels);
+        assert!(update.backing_pixels < update.rasterized_pixels);
         let actual = read_texture(
             &backend.device,
             &backend.queue,

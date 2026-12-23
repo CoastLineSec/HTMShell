@@ -38,7 +38,7 @@ Each effect image is limited to 4,096 physical pixels per dimension and 64 MiB. 
 
 The optional experimental Vello path executes blur natively with finite separable render passes over premultiplied `Rgba8Unorm`. Explicit conversion passes preserve the straight-alpha contract of color functions before and after blur. Ordered color and blur combinations and repeated blur stages remain on the GPU. Successful live frames use no CPU frame rasterization, readback, or shared-memory presentation.
 
-Damage-limited Vello rendering expands replay tiles by the cumulative physical blur reach plus two antialias pixels, then copies only the authoritative tile core into persistent backing. Excessive guarded area, unsafe spatial transforms, initialization, resize, scale changes, and recovery use a complete GPU render. The complete backing is still converted to every acquired surface image.
+Damage-limited Vello rendering expands replay tiles by the cumulative physical blur reach plus two antialias pixels, then copies only damaged pixels within the tile core into persistent backing. Excessive guarded area, unsafe spatial transforms, initialization, resize, scale changes, and recovery use a complete GPU render. The complete backing is still converted to every acquired surface image.
 
 Drop shadow also executes natively and reuses the same GPU blur parameters for its alpha mask. Ordered blur and shadow stages remain separate. GPU failure falls back to complete CPU rendering of the list. `backdrop-filter`, filter animation, and transitions are unsupported.
 

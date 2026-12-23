@@ -8991,7 +8991,22 @@ mod tests {
             channel_root
         );
 
+        // The inspector keeps its footer pinned. Scroll the peak control
+        // into the visible body before clicking, as an author would.
+        let body = selector_bounds(&overlay, ".audio-content");
+        let button = selector_bounds(&overlay, "#default-input-peak-enable");
+        let middle = body.y + body.height / 2.;
+        overlay
+            .pointer_move(f64::from(body.x + body.width / 2.), f64::from(middle))
+            .unwrap();
+        overlay
+            .pointer_scroll_vertical(f64::from(button.y + button.height / 2. - middle))
+            .unwrap();
         let enable_bounds = selector_bounds(&overlay, "#default-input-peak-enable");
+        assert!(
+            enable_bounds.y >= body.y
+                && enable_bounds.y + enable_bounds.height <= body.y + body.height
+        );
         let LiveAction::PipeWirePeak(request) = click_action(&mut overlay, &enable_bounds) else {
             panic!("peak action emitted the wrong typed request");
         };

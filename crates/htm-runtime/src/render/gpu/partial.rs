@@ -42,6 +42,21 @@ pub(super) struct DamageTile {
 }
 
 impl DamageTile {
+    /// Keep disjoint damage disjoint, even within a single replay tile.
+    pub(super) fn damaged_core(self, damage: PhysicalDamageRect) -> Option<PhysicalDamageRect> {
+        // Both rectangles were clipped to the physical target by the planner.
+        let x = self.core.x.max(damage.x);
+        let y = self.core.y.max(damage.y);
+        let right = (self.core.x + self.core.width).min(damage.x + damage.width);
+        let bottom = (self.core.y + self.core.height).min(damage.y + damage.height);
+        (right > x && bottom > y).then(|| PhysicalDamageRect {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        })
+    }
+
     pub(super) fn core_pixels(self) -> u64 {
         u64::from(self.core.width) * u64::from(self.core.height)
     }
@@ -502,6 +517,7 @@ mod tests {
             DAMAGE_TILE_SIZE * 2 - DAMAGE_TILE_GUARD
         );
         assert_eq!(tiles[0].source_x, DAMAGE_TILE_GUARD);
+        assert_eq!(tiles[0].damaged_core(damage[0]), Some(damage[0]));
         assert_eq!(
             tile_pixels,
             u64::from(DAMAGE_TILE_SIZE) * u64::from(DAMAGE_TILE_SIZE)
@@ -523,12 +539,28 @@ mod tests {
             true,
             false,
         );
-        let DamageRenderDecision::Partial { tiles, .. } = decision else {
+        let DamageRenderDecision::Partial { damage, tiles, .. } = decision else {
             panic!("bounded boundary damage should be partial");
         };
         assert_eq!(
             tiles.iter().map(|tile| tile.core.x).collect::<Vec<_>>(),
             vec![0, DAMAGE_TILE_SIZE]
+        );
+        let mut copies = Vec::new();
+        for tile in &tiles {
+            for dirty in &damage {
+                if let Some(area) = tile.damaged_core(*dirty) {
+                    copies.push((area.x, area.y, area.width, area.height));
+                }
+            }
+        }
+        assert_eq!(
+            copies,
+            [
+                (DAMAGE_TILE_SIZE - 1, 20, 1, 2),
+                (DAMAGE_TILE_SIZE, 20, 1, 2),
+                (DAMAGE_TILE_SIZE + 44, 20, 1, 1),
+            ]
         );
     }
 

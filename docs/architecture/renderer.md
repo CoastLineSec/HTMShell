@@ -120,9 +120,11 @@ damage is converted conservatively to physical coordinates and replayed through
 bounded 64 by 64 pixel tiles. Pointwise content uses a 2 pixel antialias guard.
 Blur adds its cumulative physical support to that guard. Drop shadow also adds
 its translated mask dependency, including blur support, absolute physical
-offset, and fractional sampling reach. Only the authoritative tile core is
-copied into persistent backing, and the guarded replay area drives the 30
-percent threshold. Partial work is limited to 16 tile replays; larger,
+offset, and fractional sampling reach. Each tile copies only the parts of
+its core inside the physical damage rectangles into persistent backing.
+This preserves unchanged pixels between disjoint updates even when they
+share a tile. The guarded replay area drives the 30 percent threshold.
+Partial work is limited to 16 tile replays; larger,
 transformed spatial, or uncertain changes use a complete GPU render. A partial
 transaction becomes current only after all selected tiles have rendered and
 copied successfully.
