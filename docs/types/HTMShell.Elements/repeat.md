@@ -157,6 +157,13 @@ nodes per repeat, and 16,384 cloned nodes per document. A document may contain a
 most 16 `pipewire.nodes` repeats, 16 PipeWire audio controls per node item, and
 8 range controls per node item.
 
+The clone limits include rows from `peak.channels`, even when the peak
+monitor is not inside a node repeat. A monitor inside a repeated node also
+counts toward its parent's 4,096-node limit. For example, 64 channels with
+64 nodes each fill that limit before the surrounding node row is counted.
+Keep channel templates small. Disabling or suspending a monitor removes
+its channel rows from the live total.
+
 Each outer node template permits 8 `item.channels` declarations. A document
 permits 32 contextual repeats. A channel item permits 64 bindings and 8 range
 controls, with 256 channel range controls per document and 64 public channels

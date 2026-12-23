@@ -564,6 +564,17 @@ pub struct ProviderUpdateBatch<'a> {
     pub clocks: &'a [ClockOutputUpdate<'a>],
 }
 
+struct ProviderBatchPlan<'a> {
+    repeats: Vec<Vec<String>>,
+    peaks: Option<PeakProjectionPlan<'a>>,
+}
+
+struct PeakProjectionPlan<'a> {
+    projections: &'a PipeWirePeakProjectionSet,
+    mapped: bool,
+    cloned_nodes: usize,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProviderBatchUpdate {
     pub accepted: bool,
@@ -831,6 +842,28 @@ enum PipeWirePeakMonitorStatus {
 }
 
 impl PipeWirePeakMonitorStatus {
+    fn for_projection(
+        enabled: bool,
+        mapped: bool,
+        monitorable: bool,
+        projection: Option<&PipeWirePeakProjection>,
+    ) -> Self {
+        if !enabled {
+            Self::Disabled
+        } else if !mapped {
+            Self::Suspended
+        } else if !monitorable {
+            Self::Unavailable
+        } else {
+            match projection.map(|p| p.state) {
+                Some(PipeWirePeakStreamState::Starting) => Self::Starting,
+                Some(PipeWirePeakStreamState::Ready) => Self::Ready,
+                Some(PipeWirePeakStreamState::Failed) => Self::Failed,
+                Some(PipeWirePeakStreamState::Unavailable) | None => Self::Unavailable,
+            }
+        }
+    }
+
     const fn as_str(self) -> &'static str {
         match self {
             Self::Disabled => "disabled",
@@ -840,6 +873,107 @@ impl PipeWirePeakMonitorStatus {
             Self::Ready => "ready",
             Self::Failed => "failed",
         }
+    }
+}
+
+// Peak rows reconcile after ordinary repeats. Include rows retained by
+// surviving parents until their own monitor actually replaces them.
+struct PeakProjectionBudget<'a> {
+    projections: &'a PipeWirePeakProjectionSet,
+    mapped: bool,
+    document_nodes: usize,
+    parent_nodes: Option<usize>,
+}
+
+impl PeakProjectionBudget<'_> {
+    fn check_monitor(
+        &mut self,
+        declaration: &PeakMonitorDeclaration,
+        prior: Option<&LivePeakMonitor>,
+        item_key: Option<&str>,
+    ) -> Result<(), RuntimeError> {
+        let projection = item_key.and_then(|key| self.projections.nodes.get(key));
+        let same_target = prior.filter(|old| old.target_item_key.as_deref() == item_key);
+        if let Some(p) = projection
+            && (Some(p.node_item_key.as_str()) != item_key
+                || p.layout_generation != p.channels.source_generation
+                || same_target.is_some_and(|old| p.stream_generation < old.stream_generation))
+        {
+            return Err(RuntimeError::InvalidMutationTarget(
+                "stale or mismatched peak stream projection".into(),
+            ));
+        }
+        let status = PipeWirePeakMonitorStatus::for_projection(
+            prior.map_or(declaration.enabled, |old| old.enabled),
+            self.mapped,
+            item_key.is_some_and(|key| self.projections.monitorable_nodes.contains(key)),
+            projection,
+        );
+        let ready = projection.filter(|_| status == PipeWirePeakMonitorStatus::Ready);
+        if let Some(p) = ready {
+            if !declaration.channel_repeats.is_empty() {
+                validate_contextual_rows(
+                    "peak.channels",
+                    crate::MAX_PIPEWIRE_PEAK_CHANNELS_PER_STREAM,
+                    &p.channels,
+                )?;
+            }
+            for element in &declaration.descendants {
+                if element.binding == Some(PeakBindingKey::Maximum) {
+                    p.maximum
+                        .format_volume(element.value_format.unwrap_or(StateValueFormat::Raw))
+                        .map_err(|error| {
+                            RuntimeError::InvalidMutationTarget(format!(
+                                "peak value formatting failed: {error}"
+                            ))
+                        })?;
+                }
+            }
+        }
+        for channel in &declaration.channel_repeats {
+            let old = prior.and_then(|m| m.channel_repeats.get(&channel.id));
+            if let Some(p) = projection
+                && same_target.is_some_and(|m| m.stream_generation == p.stream_generation)
+                && old.is_some_and(|r| r.source_generation > p.layout_generation)
+            {
+                return Err(RuntimeError::InvalidMutationTarget(
+                    "stale peak channel layout".into(),
+                ));
+            }
+            let rows = if let Some(p) = ready {
+                validate_repeat_numeric_projections(&channel.descendants, &p.channels.items)?;
+                p.channels.items.len()
+            } else {
+                0
+            };
+            let overflow =
+                || RuntimeError::LimitExceeded("peak channel node count overflow".into());
+            let desired = rows
+                .checked_mul(channel.prototype_nodes)
+                .ok_or_else(overflow)?;
+            let current = old
+                .map_or(0, |r| r.items.len())
+                .checked_mul(channel.prototype_nodes)
+                .ok_or_else(overflow)?;
+            let replace = |nodes: usize| {
+                nodes
+                    .checked_sub(current)
+                    .and_then(|n| n.checked_add(desired))
+                    .ok_or_else(overflow)
+            };
+            self.document_nodes = replace(self.document_nodes)?;
+            if let Some(nodes) = &mut self.parent_nodes {
+                *nodes = replace(*nodes)?;
+            }
+            if self.parent_nodes.unwrap_or(desired) > MAX_CLONED_NODES_PER_REPEAT
+                || self.document_nodes > MAX_CLONED_NODES_PER_DOCUMENT
+            {
+                return Err(RuntimeError::LimitExceeded(format!(
+                    "peak channel rows would exceed the clone limit of {MAX_CLONED_NODES_PER_REPEAT} nodes per repeat or {MAX_CLONED_NODES_PER_DOCUMENT} per document"
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -2296,6 +2430,7 @@ impl LiveDocument {
             document.apply_peak_control(monitor, request, enabled_count)
         })?;
         if changed {
+            self.measurements.cloned_node_count = self.total_repeated_nodes() as u64;
             self.resolve();
         }
         Ok(changed)
@@ -2553,6 +2688,83 @@ impl LiveDocument {
         projections: &PipeWirePeakProjectionSet,
         mapped: bool,
     ) -> Result<usize, RuntimeError> {
+        let plan =
+            self.validate_peak_projections(projections, mapped, None, self.total_repeated_nodes())?;
+        self.apply_validated_peak_projections(plan)
+    }
+
+    fn validate_peak_projections<'a>(
+        &self,
+        projections: &'a PipeWirePeakProjectionSet,
+        mapped: bool,
+        parents: Option<&RepeatSourceSnapshot>,
+        document_nodes: usize,
+    ) -> Result<PeakProjectionPlan<'a>, RuntimeError> {
+        let mut budget = PeakProjectionBudget {
+            projections,
+            mapped,
+            document_nodes,
+            parent_nodes: None,
+        };
+        // Match peak_monitor_identities order, including for newly inserted
+        // parents, so later removals cannot hide an intermediate overflow.
+        for monitor in self.peak_monitors.values() {
+            let key = match monitor.declaration.target {
+                PeakMonitorTarget::DefaultSink => projections.default_sink_item_key.as_deref(),
+                PeakMonitorTarget::DefaultSource => projections.default_source_item_key.as_deref(),
+                PeakMonitorTarget::CurrentItem => None,
+            };
+            budget.check_monitor(&monitor.declaration, Some(monitor), key)?;
+        }
+        let mut parent_keys = None;
+        for repeat in self
+            .repeats
+            .values()
+            .filter(|r| !r.declaration.peak_monitors.is_empty())
+        {
+            if let Some(snapshot) = parents {
+                budget.parent_nodes = Some(Self::desired_repeat_node_count(repeat, snapshot)?);
+                let keys = parent_keys.get_or_insert_with(|| {
+                    let mut keys = snapshot
+                        .items
+                        .iter()
+                        .map(|item| item.key.as_str())
+                        .collect::<Vec<_>>();
+                    keys.sort_unstable();
+                    keys
+                });
+                let mut monitors = repeat.declaration.peak_monitors.iter().collect::<Vec<_>>();
+                monitors.sort_unstable_by_key(|m| &m.id);
+                for &key in keys.iter() {
+                    let retained = repeat
+                        .items
+                        .get(key)
+                        .filter(|_| repeat.source_generation == snapshot.source_generation);
+                    for monitor in &monitors {
+                        let prior = retained.and_then(|item| item.peak_monitors.get(&monitor.id));
+                        budget.check_monitor(monitor, prior, Some(key))?;
+                    }
+                }
+            } else {
+                budget.parent_nodes = Some(Self::repeat_node_count(repeat)?);
+                for (key, item) in &repeat.items {
+                    for monitor in item.peak_monitors.values() {
+                        budget.check_monitor(&monitor.declaration, Some(monitor), Some(key))?;
+                    }
+                }
+            }
+        }
+        Ok(PeakProjectionPlan {
+            projections,
+            mapped,
+            cloned_nodes: budget.document_nodes,
+        })
+    }
+
+    fn apply_validated_peak_projections(
+        &mut self,
+        plan: PeakProjectionPlan<'_>,
+    ) -> Result<usize, RuntimeError> {
         let identities = self.peak_monitor_identities();
         let enabled_count = self.enabled_peak_monitor_count();
         let mut changed = 0usize;
@@ -2560,10 +2772,16 @@ impl LiveDocument {
             changed = changed.saturating_add(self.with_peak_monitor(
                 &identity,
                 |document, monitor| {
-                    document.apply_peak_projection(monitor, projections, mapped, enabled_count)
+                    document.apply_peak_projection(
+                        monitor,
+                        plan.projections,
+                        plan.mapped,
+                        enabled_count,
+                    )
                 },
             )?);
         }
+        self.measurements.cloned_node_count = plan.cloned_nodes as u64;
         if changed > 0 {
             self.resolve();
         }
@@ -2592,15 +2810,6 @@ impl LiveDocument {
                 || enabled_count < crate::MAX_PIPEWIRE_ENABLED_PEAK_MONITORS_PER_DOCUMENT);
         let target_changed = monitor.target_item_key.as_deref() != item_key;
         let mut retired = 0usize;
-        if let Some(projection) = projection
-            && (Some(projection.node_item_key.as_str()) != item_key
-                || projection.layout_generation != projection.channels.source_generation
-                || (!target_changed && projection.stream_generation < monitor.stream_generation))
-        {
-            return Err(RuntimeError::InvalidMutationTarget(
-                "stale or mismatched peak stream projection".into(),
-            ));
-        }
         // Layout generations and channel keys are scoped to one target
         // stream. Reopening or retargeting can legitimately start at zero,
         // or present the same layout keys from a different stream.
@@ -2631,22 +2840,12 @@ impl LiveDocument {
         if let Some(projection) = projection {
             monitor.stream_generation = projection.stream_generation;
         }
-        let status = if !monitor.enabled {
-            PipeWirePeakMonitorStatus::Disabled
-        } else if !mapped {
-            PipeWirePeakMonitorStatus::Suspended
-        } else if !monitorable {
-            PipeWirePeakMonitorStatus::Unavailable
-        } else {
-            match projection.map(|projection| projection.state) {
-                Some(PipeWirePeakStreamState::Starting) => PipeWirePeakMonitorStatus::Starting,
-                Some(PipeWirePeakStreamState::Ready) => PipeWirePeakMonitorStatus::Ready,
-                Some(PipeWirePeakStreamState::Failed) => PipeWirePeakMonitorStatus::Failed,
-                Some(PipeWirePeakStreamState::Unavailable) | None => {
-                    PipeWirePeakMonitorStatus::Unavailable
-                }
-            }
-        };
+        let status = PipeWirePeakMonitorStatus::for_projection(
+            monitor.enabled,
+            mapped,
+            monitorable,
+            projection,
+        );
         Ok(retired.saturating_add(self.update_peak_monitor(
             monitor,
             status,
@@ -3332,7 +3531,7 @@ impl LiveDocument {
         if !self.accepts_state_provider_versions(batch.versions) {
             return Ok(ProviderBatchUpdate::default());
         }
-        let repeat_plans = self.validate_provider_batch(&batch)?;
+        let plan = self.validate_provider_batch(&batch)?;
         if !self.record_state_provider_versions(batch.versions) {
             return Ok(ProviderBatchUpdate::default());
         }
@@ -3345,7 +3544,7 @@ impl LiveDocument {
                 .changed_elements
                 .saturating_add(values.changed_elements)
                 .saturating_add(booleans.changed_elements);
-            for (repeat, plan) in batch.repeats.iter().zip(repeat_plans) {
+            for (repeat, plan) in batch.repeats.iter().zip(plan.repeats) {
                 let mutation = self.apply_repeat_plan(repeat, plan)?;
                 changed = changed
                     .saturating_add(mutation.insertions)
@@ -3353,9 +3552,8 @@ impl LiveDocument {
                     .saturating_add(mutation.moves)
                     .saturating_add(mutation.property_updates);
             }
-            if let Some((peaks, mapped)) = batch.peaks {
-                changed =
-                    changed.saturating_add(self.apply_pipewire_peak_projections(peaks, mapped)?);
+            if let Some(peaks) = plan.peaks {
+                changed = changed.saturating_add(self.apply_validated_peak_projections(peaks)?);
             }
             for clock in batch.clocks {
                 let mutation = self.apply_clock_output(
@@ -3382,10 +3580,10 @@ impl LiveDocument {
         result
     }
 
-    fn validate_provider_batch(
+    fn validate_provider_batch<'a>(
         &self,
-        batch: &ProviderUpdateBatch<'_>,
-    ) -> Result<Vec<Vec<String>>, RuntimeError> {
+        batch: &ProviderUpdateBatch<'a>,
+    ) -> Result<ProviderBatchPlan<'a>, RuntimeError> {
         let mut seen = BTreeSet::new();
         for (key, kind) in batch
             .text
@@ -3479,7 +3677,20 @@ impl LiveDocument {
             let budget = budget.get_or_insert_with(|| self.repeat_projection_budget());
             plans.push(self.repeat_projection_plan(repeat, budget)?);
         }
-        Ok(plans)
+        let peaks = if let Some((peaks, mapped)) = batch.peaks {
+            let parents = batch
+                .repeats
+                .iter()
+                .find(|r| r.source == RepeatSource::PipeWireNodes);
+            let nodes = budget.map_or_else(|| self.total_repeated_nodes(), |b| b.nodes);
+            Some(self.validate_peak_projections(peaks, mapped, parents, nodes)?)
+        } else {
+            None
+        };
+        Ok(ProviderBatchPlan {
+            repeats: plans,
+            peaks,
+        })
     }
 
     pub fn apply_bound_text(
@@ -3931,7 +4142,7 @@ impl LiveDocument {
                 )));
             }
             let current = Self::repeat_node_count(repeat)?;
-            let desired = Self::desired_repeat_node_count(&repeat.declaration, snapshot)?;
+            let desired = Self::desired_repeat_node_count(repeat, snapshot)?;
             if desired > MAX_CLONED_NODES_PER_REPEAT {
                 return Err(RuntimeError::LimitExceeded(format!(
                     "repeat `#{repeat_id}` would clone {desired} nodes; the per-repeat limit is {MAX_CLONED_NODES_PER_REPEAT}"
@@ -4419,10 +4630,34 @@ impl LiveDocument {
     }
 
     fn total_repeated_nodes(&self) -> usize {
+        let standalone =
+            Self::peak_channel_node_count(self.peak_monitors.values()).unwrap_or(usize::MAX);
         self.repeats
             .values()
             .map(|repeat| Self::repeat_node_count(repeat).unwrap_or(usize::MAX))
-            .fold(0usize, usize::saturating_add)
+            .fold(standalone, usize::saturating_add)
+    }
+
+    fn peak_channel_node_count<'a>(
+        monitors: impl Iterator<Item = &'a LivePeakMonitor>,
+    ) -> Result<usize, RuntimeError> {
+        monitors
+            .flat_map(|monitor| monitor.channel_repeats.values())
+            .try_fold(0usize, Self::add_contextual_nodes)
+    }
+
+    fn add_contextual_nodes(
+        nodes: usize,
+        nested: &LiveContextualRepeat,
+    ) -> Result<usize, RuntimeError> {
+        nested
+            .items
+            .len()
+            .checked_mul(nested.declaration.prototype_nodes)
+            .and_then(|nested_nodes| nodes.checked_add(nested_nodes))
+            .ok_or_else(|| {
+                RuntimeError::LimitExceeded("contextual repeat node count overflow".into())
+            })
     }
 
     fn repeat_node_count(repeat: &LiveRepeat) -> Result<usize, RuntimeError> {
@@ -4434,29 +4669,37 @@ impl LiveDocument {
         repeat
             .items
             .values()
-            .flat_map(|item| item.contextual_repeats.values())
-            .try_fold(outer, |nodes, nested| {
-                nested
-                    .items
-                    .len()
-                    .checked_mul(nested.declaration.prototype_nodes)
-                    .and_then(|nested_nodes| nodes.checked_add(nested_nodes))
-                    .ok_or_else(|| {
-                        RuntimeError::LimitExceeded("contextual repeat node count overflow".into())
-                    })
+            .flat_map(|item| {
+                item.contextual_repeats.values().chain(
+                    item.peak_monitors
+                        .values()
+                        .flat_map(|m| m.channel_repeats.values()),
+                )
             })
+            .try_fold(outer, Self::add_contextual_nodes)
     }
 
     fn desired_repeat_node_count(
-        declaration: &RepeatDeclaration,
+        repeat: &LiveRepeat,
         snapshot: &RepeatSourceSnapshot,
     ) -> Result<usize, RuntimeError> {
+        let declaration = &repeat.declaration;
         let outer = snapshot
             .items
             .len()
             .checked_mul(declaration.prototype_nodes)
             .ok_or_else(|| RuntimeError::LimitExceeded("repeat node count overflow".into()))?;
         snapshot.items.iter().try_fold(outer, |nodes, item| {
+            let mut nodes = nodes;
+            if !declaration.peak_monitors.is_empty()
+                && snapshot.source_generation == repeat.source_generation
+                && let Some(previous) = repeat.items.get(&item.key)
+            {
+                let retained = Self::peak_channel_node_count(previous.peak_monitors.values())?;
+                nodes = nodes.checked_add(retained).ok_or_else(|| {
+                    RuntimeError::LimitExceeded("peak channel node count overflow".into())
+                })?;
+            }
             declaration
                 .contextual_repeats
                 .iter()
@@ -6043,12 +6286,25 @@ fn validate_contextual_snapshot(
     current_generation: u64,
     snapshot: &crate::ContextualRepeatSnapshot,
 ) -> Result<(), RuntimeError> {
-    if snapshot.items.len() > source.item_limit() {
+    validate_contextual_rows(source.as_str(), source.item_limit(), snapshot)?;
+    if snapshot.source_generation < current_generation {
+        return Err(RuntimeError::InvalidMutationTarget(format!(
+            "stale `{}` source generation",
+            source.as_str()
+        )));
+    }
+    Ok(())
+}
+
+fn validate_contextual_rows(
+    source: &str,
+    limit: usize,
+    snapshot: &crate::ContextualRepeatSnapshot,
+) -> Result<(), RuntimeError> {
+    if snapshot.items.len() > limit {
         return Err(RuntimeError::LimitExceeded(format!(
-            "`{}` contains {} items; limit is {}",
-            source.as_str(),
-            snapshot.items.len(),
-            source.item_limit()
+            "`{source}` contains {} items; limit is {limit}",
+            snapshot.items.len()
         )));
     }
     let mut keys = BTreeSet::new();
@@ -6058,14 +6314,7 @@ fn validate_contextual_snapshot(
         .any(|item| item.key.is_empty() || !keys.insert(item.key.as_str()))
     {
         return Err(RuntimeError::InvalidMutationTarget(format!(
-            "`{}` contains an empty or duplicate key",
-            source.as_str()
-        )));
-    }
-    if snapshot.source_generation < current_generation {
-        return Err(RuntimeError::InvalidMutationTarget(format!(
-            "stale `{}` source generation",
-            source.as_str()
+            "`{source}` contains an empty or duplicate key"
         )));
     }
     Ok(())
@@ -8867,6 +9116,166 @@ mod tests {
             1200,
         )
         .unwrap()
+    }
+
+    fn peak_row_panel(name: &str, nodes_per_channel: usize, standalone: usize) -> LiveDocument {
+        let root =
+            std::env::temp_dir().join(format!("htmshell-peak-rows-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let channels = format!(
+            r#"<template data-htm-element="repeat" data-htm-source="peak.channels"><div>{}</div></template>"#,
+            "<i></i>".repeat(nodes_per_channel - 1)
+        );
+        let mut monitors = String::new();
+        for id in 0..standalone {
+            monitors.push_str(&format!(
+                r#"<section id="sink-{id}" data-htm-element="peak-monitor" data-htm-enabled="true" data-htm-target="pipewire.default_sink">{channels}</section>"#
+            ));
+        }
+        std::fs::write(root.join("panel.html"), format!(r#"<!doctype html><html><body>
+            <main id="panel-root">
+              <button id="overlay-toggle">Details</button>
+              <span id="status" data-htm-element="state-text" data-htm-bind="pipewire.availability"></span>
+              {monitors}
+              <template id="nodes" data-htm-element="repeat" data-htm-source="pipewire.nodes">
+                <article><section data-htm-element="peak-monitor" data-htm-local-id="monitor" data-htm-enabled="true">
+                  <button data-htm-element="action-button" data-htm-local-id="stop" data-htm-action="pipewire.peaks.disable">Stop</button>
+                  {channels}
+                </section></article>
+              </template>
+            </main></body></html>"#)).unwrap();
+        let live = LiveDocument::load_surface(&root, LiveDocumentKind::Panel, 800, 200).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        live
+    }
+
+    fn peak_channel_set(count: usize) -> PipeWirePeakProjectionSet {
+        let mut projections = ready_output_peak_projection();
+        let channels = &mut projections.nodes.get_mut("1:42").unwrap().channels;
+        let item = channels.items[0].clone();
+        channels.items = (0..count)
+            .map(|index| RepeatItemSnapshot {
+                key: format!("channel-{index}"),
+                ..item.clone()
+            })
+            .collect();
+        projections
+    }
+
+    #[test]
+    fn peak_channel_preflight_precedes_scalar_and_parent_publication() {
+        let mut live = peak_row_panel("parent", 64, 0);
+        let mut peaks = peak_channel_set(64);
+        let nodes = RepeatSourceSnapshot {
+            source: RepeatSource::PipeWireNodes,
+            source_generation: 1,
+            items: vec![RepeatItemSnapshot {
+                key: "1:42".into(),
+                ..peaks.nodes["1:42"].channels.items[0].clone()
+            }],
+        };
+        let before = live.element_text("status").unwrap();
+        let resolves = live.measurements().resolve_count;
+        let text = [(StateBindingKey::PipeWireAvailability, "new".into())];
+        let batch = |live: &mut LiveDocument, peaks: &PipeWirePeakProjectionSet| {
+            live.apply_provider_batch(ProviderUpdateBatch {
+                text: &text,
+                repeats: std::slice::from_ref(&nodes),
+                peaks: Some((peaks, true)),
+                ..Default::default()
+            })
+        };
+        // The channel rows fit individually, but their enclosing node adds more clones.
+        assert!(matches!(
+            batch(&mut live, &peaks),
+            Err(RuntimeError::LimitExceeded(_))
+        ));
+        peaks = peak_channel_set(2);
+        peaks.nodes.get_mut("1:42").unwrap().channels.items[1].key = "channel-0".into();
+        assert!(matches!(
+            batch(&mut live, &peaks),
+            Err(RuntimeError::InvalidMutationTarget(_))
+        ));
+        assert_eq!(live.element_text("status").unwrap(), before);
+        assert_eq!(live.measurements().resolve_count, resolves);
+        assert!(live.repeats["nodes"].items.is_empty());
+
+        batch(&mut live, &peak_channel_set(1)).unwrap();
+        let outer = live.repeats["nodes"].declaration.prototype_nodes as u64;
+        assert_eq!(live.measurements().cloned_node_count, outer + 64);
+        live.apply_repeat_source(&nodes).unwrap();
+        assert_eq!(live.measurements().cloned_node_count, outer + 64);
+        assert_eq!(live.total_repeated_nodes() as u64, outer + 64);
+
+        let monitor = live.repeats["nodes"].items["1:42"].peak_monitors["monitor"]
+            .identity
+            .clone();
+        live.apply_pipewire_peak_action(&PipeWirePeakActionRequest {
+            control: PipeWireControlIdentity {
+                document_generation: live.document_identity,
+                locator: PipeWireControlLocator::Peak {
+                    monitor: monitor.locator.clone(),
+                    local_id: "stop".into(),
+                },
+            },
+            monitor,
+            operation: PipeWirePeakOperation::Disable,
+        })
+        .unwrap();
+        assert_eq!(live.measurements().cloned_node_count, outer);
+        // A surviving disabled item cannot clone rows. A replacement with
+        // the same key starts from the authored enabled state again.
+        let full = peak_channel_set(64);
+        batch(&mut live, &full).unwrap();
+        assert_eq!(live.measurements().cloned_node_count, outer);
+        let mut next = nodes.clone();
+        next.source_generation += 1;
+        assert!(matches!(
+            live.apply_provider_batch(ProviderUpdateBatch {
+                repeats: std::slice::from_ref(&next),
+                peaks: Some((&full, true)),
+                ..Default::default()
+            }),
+            Err(RuntimeError::LimitExceeded(_))
+        ));
+        assert_eq!(live.repeats["nodes"].source_generation, 1);
+        live.apply_repeat_source(&next).unwrap();
+        live.apply_pipewire_peak_projections(&peak_channel_set(1), true)
+            .unwrap();
+        assert_eq!(live.measurements().cloned_node_count, outer + 64);
+        next.items.clear();
+        live.apply_repeat_source(&next).unwrap();
+        assert_eq!(live.measurements().cloned_node_count, 0);
+    }
+
+    #[test]
+    fn standalone_peak_rows_check_both_limits_and_release_on_suspend() {
+        let full = peak_channel_set(64);
+        let mut live = peak_row_panel("single", 65, 1);
+        assert!(matches!(
+            live.apply_pipewire_peak_projections(&full, true),
+            Err(RuntimeError::LimitExceeded(_))
+        ));
+        assert_eq!(live.measurements().cloned_node_count, 0);
+        let mut live = peak_row_panel("document", 64, 5);
+        assert!(matches!(
+            live.validate_provider_batch(&ProviderUpdateBatch {
+                peaks: Some((&full, true)),
+                ..Default::default()
+            }),
+            Err(RuntimeError::LimitExceeded(_))
+        ));
+        let single = peak_channel_set(1);
+        live.apply_pipewire_peak_projections(&single, true).unwrap();
+        assert_eq!(live.measurements().cloned_node_count, 5 * 64);
+        live.apply_pipewire_peak_projections(&full, false).unwrap();
+        assert_eq!(live.measurements().cloned_node_count, 0);
+        let live = peak_row_panel("boundary", 64, 4);
+        live.validate_provider_batch(&ProviderUpdateBatch {
+            peaks: Some((&full, true)),
+            ..Default::default()
+        })
+        .unwrap();
     }
 
     #[test]
