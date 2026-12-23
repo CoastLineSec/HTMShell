@@ -1406,6 +1406,7 @@ enum PendingRequest {
         epoch: u64,
         owner: String,
         started: Instant,
+        confirming: Option<PowerProfile>,
     },
     SetProfile {
         epoch: u64,
@@ -1429,7 +1430,6 @@ struct PowerTransport {
     upower_source_generation: u64,
     profile_source_generation: u64,
     raw_upower: RawUPowerSnapshot,
-    raw_profiles: RawProfilesSnapshot,
     root_ready: bool,
     display_ready: bool,
     enumeration_ready: bool,
@@ -1473,7 +1473,6 @@ impl PowerTransport {
             upower_source_generation: 0,
             profile_source_generation: 0,
             raw_upower: RawUPowerSnapshot::default(),
-            raw_profiles: RawProfilesSnapshot::default(),
             root_ready: false,
             display_ready: false,
             enumeration_ready: false,
@@ -1681,9 +1680,17 @@ impl PowerTransport {
         {
             return Ok(());
         }
-        let Some(owner) = self.profile_owner.clone() else {
-            return Ok(());
-        };
+        self.read_profiles(None)
+    }
+
+    fn read_profiles(&mut self, confirming: Option<PowerProfile>) -> Result<(), String> {
+        let owner = self.profile_owner.clone().ok_or("no profile owner")?;
+        if confirming.is_some() {
+            // A signal-triggered GetAll predating Set's reply cannot confirm it.
+            // Retire that serial before issuing a fresh read on the same owner.
+            self.pending
+                .retain(|_, r| !matches!(r, PendingRequest::Profiles { .. }));
+        }
         self.send_get_all(
             PROFILE_SERVICE,
             PROFILE_PATH,
@@ -1692,6 +1699,7 @@ impl PowerTransport {
                 epoch: self.profile_epoch,
                 owner,
                 started: Instant::now(),
+                confirming,
             },
         )
     }
@@ -1747,15 +1755,6 @@ impl PowerTransport {
         self.request_upower_root()?;
         self.request_display()?;
         self.request_enumeration()
-    }
-
-    fn begin_profiles(&mut self) -> Result<(), String> {
-        self.raw_profiles = RawProfilesSnapshot {
-            available: true,
-            source_generation: self.profile_source_generation,
-            ..RawProfilesSnapshot::default()
-        };
-        self.request_profiles()
     }
 
     fn process_ready(&mut self) -> TransportDispatch {
@@ -2058,19 +2057,24 @@ impl PowerTransport {
                 epoch,
                 owner,
                 started,
+                confirming,
             } => {
                 self.last_profiles_read_us = elapsed_us(started);
                 self.last_property_read_us = self.last_profiles_read_us;
-                if !self.profile_reply_is_current(epoch, &owner, message) {
+                if epoch != self.profile_epoch || self.profile_owner.as_deref() != Some(&owner) {
                     return;
                 }
-                if let Ok(map) = message.read1::<PropMap>() {
-                    self.raw_profiles = decode_profiles_map(&map, self.profile_source_generation);
-                    events.push(PowerTransportEvent::ProfilesSnapshot {
-                        connection_generation: self.connection_generation,
-                        snapshot: self.raw_profiles.clone(),
-                    });
-                }
+                let map = self
+                    .profile_reply_is_current(epoch, &owner, message)
+                    .then(|| message.read1::<PropMap>().ok())
+                    .flatten();
+                complete_profile_read(
+                    events,
+                    self.connection_generation,
+                    self.profile_source_generation,
+                    confirming,
+                    map.as_ref(),
+                );
             }
             PendingRequest::SetProfile {
                 epoch,
@@ -2086,15 +2090,20 @@ impl PowerTransport {
                 {
                     return;
                 }
-                let succeeded = message.as_result().is_ok();
-                events.push(PowerTransportEvent::ProfileRequestResult {
-                    connection_generation: self.connection_generation,
-                    source_generation,
-                    profile,
-                    succeeded,
-                });
-                if succeeded {
-                    let _ = self.request_profiles();
+                if message.as_result().is_err() {
+                    events.push(PowerTransportEvent::ProfileRequestResult {
+                        connection_generation: self.connection_generation,
+                        source_generation,
+                        profile,
+                        succeeded: false,
+                    });
+                } else if self.read_profiles(Some(profile)).is_err() {
+                    // Set was acknowledged but there is no trustworthy state
+                    // against which to evaluate the next queued request.
+                    events.push(PowerTransportEvent::ProfilesUnavailable {
+                        connection_generation: self.connection_generation,
+                        source_generation,
+                    });
                 }
             }
         }
@@ -2184,12 +2193,8 @@ impl PowerTransport {
                             source_generation: self.profile_source_generation,
                         });
                     }
-                    let _ = self.begin_profiles();
+                    let _ = self.request_profiles();
                 } else {
-                    self.raw_profiles = RawProfilesSnapshot {
-                        source_generation: self.profile_source_generation,
-                        ..RawProfilesSnapshot::default()
-                    };
                     events.push(PowerTransportEvent::ProfilesUnavailable {
                         connection_generation: self.connection_generation,
                         source_generation: self.profile_source_generation,
@@ -2373,6 +2378,45 @@ fn decode_device_map(map: &PropMap) -> RawDeviceProperties {
         model: typed_property_string(map, "Model", &mut malformed_fields),
         warning: typed_property(map, "WarningLevel", &mut malformed_fields),
         malformed_fields,
+    }
+}
+
+// A successful Set is not the publicly confirmed state. Keep the write
+// guard until its own GetAll has supplied the snapshot, even if an earlier
+// property signal already reported the target.
+fn complete_profile_read(
+    events: &mut Vec<PowerTransportEvent>,
+    connection_generation: u64,
+    source_generation: u64,
+    confirming: Option<PowerProfile>,
+    map: Option<&PropMap>,
+) {
+    let snapshot = map.map(|map| decode_profiles_map(map, source_generation));
+    if confirming.is_some()
+        && snapshot
+            .as_ref()
+            .and_then(|s| s.active_profile.as_ref())
+            .is_none()
+    {
+        events.push(PowerTransportEvent::ProfilesUnavailable {
+            connection_generation,
+            source_generation,
+        });
+        return;
+    }
+    if let Some(snapshot) = snapshot {
+        events.push(PowerTransportEvent::ProfilesSnapshot {
+            connection_generation,
+            snapshot,
+        });
+        if let Some(profile) = confirming {
+            events.push(PowerTransportEvent::ProfileRequestResult {
+                connection_generation,
+                source_generation,
+                profile,
+                succeeded: true,
+            });
+        }
     }
 }
 
@@ -2905,6 +2949,7 @@ pub(crate) struct PowerService {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProfileRequestDecision {
     Ignore,
+    CancelQueued,
     Queue,
     Send,
 }
@@ -2933,6 +2978,9 @@ fn profile_request_decision(
     }
     if snapshot.current == profile && pending.is_none() {
         return Ok(ProfileRequestDecision::Ignore);
+    }
+    if pending == Some(profile) && queued.is_some() {
+        return Ok(ProfileRequestDecision::CancelQueued);
     }
     if pending == Some(profile) || queued == Some(profile) {
         return Ok(ProfileRequestDecision::Ignore);
@@ -3036,6 +3084,10 @@ impl PowerService {
             profile,
         )? {
             ProfileRequestDecision::Ignore => return Ok(false),
+            ProfileRequestDecision::CancelQueued => {
+                self.queued_profile = None;
+                return Ok(true);
+            }
             ProfileRequestDecision::Queue => {
                 self.queued_profile = Some(profile);
                 return Ok(true);
@@ -3104,31 +3156,7 @@ impl PowerService {
             if matches!(&event, PowerTransportEvent::BusDisconnected { .. }) {
                 disconnected = true;
             }
-            if matches!(&event, PowerTransportEvent::ProfilesUnavailable { .. }) {
-                self.pending_profile = None;
-                self.queued_profile = None;
-            }
-            if let PowerTransportEvent::ProfilesSnapshot { snapshot, .. } = &event
-                && self.core.profile_generation.transport != 0
-                && snapshot.source_generation != self.core.profile_generation.transport
-            {
-                self.pending_profile = None;
-                self.queued_profile = None;
-            }
-            if let PowerTransportEvent::ProfileRequestResult {
-                connection_generation,
-                source_generation,
-                profile,
-                succeeded: _,
-            } = &event
-                && self
-                    .core
-                    .profile_reply_is_current(*connection_generation, *source_generation)
-                && self.pending_profile == Some(*profile)
-            {
-                self.pending_profile = None;
-            }
-            if let Some(snapshot) = self.core.apply_event(event) {
+            if let Some(snapshot) = self.apply_service_event(event) {
                 latest = Some(snapshot);
             }
         }
@@ -3146,6 +3174,42 @@ impl PowerService {
             self.sync_request_deadline();
         }
         latest
+    }
+
+    fn apply_service_event(&mut self, event: PowerTransportEvent) -> Option<PowerSnapshot> {
+        // Only the active service incarnation may release the write guard.
+        let current = self.core.connection_generation;
+        let owner = self.core.profile_generation.transport;
+        match &event {
+            PowerTransportEvent::ProfilesUnavailable {
+                connection_generation,
+                source_generation,
+            } if *connection_generation == current && *source_generation >= owner => {
+                self.pending_profile = None;
+                self.queued_profile = None;
+            }
+            PowerTransportEvent::ProfilesSnapshot {
+                connection_generation,
+                snapshot,
+            } if *connection_generation == current && snapshot.source_generation > owner => {
+                self.pending_profile = None;
+                self.queued_profile = None;
+            }
+            PowerTransportEvent::ProfileRequestResult {
+                connection_generation,
+                source_generation,
+                profile,
+                ..
+            } if self
+                .core
+                .profile_reply_is_current(*connection_generation, *source_generation)
+                && self.pending_profile == Some(*profile) =>
+            {
+                self.pending_profile = None;
+            }
+            _ => {}
+        }
+        self.core.apply_event(event)
     }
 
     pub(crate) fn handle_immediate_dispatch(&mut self) -> Option<PowerSnapshot> {
@@ -4082,6 +4146,117 @@ mod tests {
         assert!(service.request_profile(PowerProfile::Performance).unwrap());
         assert_eq!(service.queued_profile, Some(PowerProfile::Performance));
         assert_eq!(service.summary().profile_requests, 0);
+    }
+
+    #[test]
+    fn profile_reselect_pending_cancels_the_queued_alternative() {
+        let mut service = pending_performance();
+        assert!(service.request_profile(PowerProfile::PowerSaver).unwrap());
+        assert!(!service.request_profile(PowerProfile::PowerSaver).unwrap());
+        assert!(service.request_profile(PowerProfile::Performance).unwrap());
+        assert!(service.queued_profile.is_none());
+        assert_eq!(service.pending_profile, Some(PowerProfile::Performance));
+        assert!(!service.request_profile(PowerProfile::Performance).unwrap());
+        assert_eq!(service.summary().profile_requests, 0);
+    }
+
+    fn pending_performance() -> PowerService {
+        let mut service = PowerService::default();
+        service.core.next_connection_generation();
+        service.apply_service_event(PowerTransportEvent::ProfilesSnapshot {
+            connection_generation: 1,
+            snapshot: RawProfilesSnapshot {
+                available: true,
+                source_generation: 4,
+                active_profile: Some("balanced".into()),
+                profiles: vec!["balanced".into(), "performance".into()],
+                ..Default::default()
+            },
+        });
+        service.pending_profile = Some(PowerProfile::Performance);
+        service
+    }
+
+    #[test]
+    fn profile_return_to_confirmed_choice_waits_for_post_set_read() {
+        for earlier_signal in [false, true] {
+            let mut service = pending_performance();
+            assert!(service.request_profile(PowerProfile::Balanced).unwrap());
+            let mut map = PropMap::new();
+            map.insert(
+                "ActiveProfile".into(),
+                Variant(Box::new("performance".to_string())),
+            );
+            let mut events = Vec::new();
+            if earlier_signal {
+                complete_profile_read(&mut events, 1, 4, None, Some(&map));
+                service.apply_service_event(events.pop().unwrap());
+                assert_eq!(service.pending_profile, Some(PowerProfile::Performance));
+            }
+            complete_profile_read(
+                &mut events,
+                1,
+                4,
+                Some(PowerProfile::Performance),
+                Some(&map),
+            );
+            assert_eq!(events.len(), 2);
+            for event in events {
+                service.apply_service_event(event);
+            }
+            assert_eq!(
+                service.current_snapshot().profiles.current,
+                PowerProfile::Performance
+            );
+            assert_eq!(service.pending_profile, None);
+            let queued = service.queued_profile.take().unwrap();
+            assert_eq!(queued, PowerProfile::Balanced);
+            assert_eq!(
+                profile_request_decision(&service.current_snapshot().profiles, None, None, queued),
+                Ok(ProfileRequestDecision::Send)
+            );
+        }
+    }
+
+    #[test]
+    fn profile_stale_reply_denial_loss_and_invalid_confirmation_are_contained() {
+        for malformed in [None, Some(PropMap::new())] {
+            let mut service = pending_performance();
+            service.request_profile(PowerProfile::PowerSaver).unwrap();
+            let result = |source_generation| PowerTransportEvent::ProfileRequestResult {
+                connection_generation: 1,
+                source_generation,
+                profile: PowerProfile::Performance,
+                succeeded: false,
+            };
+            service.apply_service_event(result(3));
+            service.apply_service_event(PowerTransportEvent::ProfilesUnavailable {
+                connection_generation: 0,
+                source_generation: 4,
+            });
+            assert_eq!(service.pending_profile, Some(PowerProfile::Performance));
+            assert_eq!(service.queued_profile, Some(PowerProfile::PowerSaver));
+            let mut events = vec![];
+            complete_profile_read(
+                &mut events,
+                1,
+                4,
+                Some(PowerProfile::Performance),
+                malformed.as_ref(),
+            );
+            service.apply_service_event(events.pop().unwrap());
+            assert_eq!(service.pending_profile, None);
+            assert_eq!(service.queued_profile, None);
+            assert!(!service.current_snapshot().profiles.available);
+            let mut denied = pending_performance();
+            denied.apply_service_event(result(4));
+            assert!(denied.pending_profile.is_none());
+            assert_eq!(
+                denied.current_snapshot().profiles.current,
+                PowerProfile::Balanced
+            );
+            assert_eq!(denied.summary().profile_request_failures, 1);
+        }
     }
 
     #[test]

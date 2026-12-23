@@ -14,7 +14,16 @@ Power profile actions request one profile from Power Profiles.
 
 Actions may originate from a panel or mapped overlay. They do not accept `data-htm-target`. An unavailable service rejects every request. Performance is also rejected when `power_profile.performance_available` is false.
 
-Selecting the current profile makes no request. One request may be in flight, with at most one latest different request retained. Public state changes only after the service confirms it. Authorization failure, timeout, service loss, and stale replies leave the current state unchanged.
+With no change pending, selecting the current profile sends no request.
+While one request is in flight, only the latest different selection waits.
+Selecting the in-flight profile again cancels that waiting selection.
+After a successful write, HTMShell checks fresh service properties before
+deciding whether the waiting selection still needs a request.
+
+A denied write does not change the confirmed profile. Stale replies are
+ignored. Service loss, a request timeout, or failure to read the profile
+after a successful write clears stale state and discards queued selections.
+HTMShell does not automatically retry a failed write.
 
 ## Usage
 

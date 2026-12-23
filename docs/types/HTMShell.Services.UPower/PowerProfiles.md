@@ -20,7 +20,10 @@ Performance availability text and tokens are `true`, `false`, or `unavailable`. 
 
 ## Updates
 
-Profile properties, owner changes, and confirmed action replies drive updates. Missing Power Profiles clears stale profile state, disables bound buttons, and leaves UPower working.
+Only service properties confirm the active profile. A successful write
+triggers a fresh read. Losing Power Profiles clears stale profile state,
+disables bound buttons and leaves UPower working. A timeout on the shared
+bus connection can temporarily make both services unavailable.
 
 One system bus connection is shared with UPower. Normal operation does not poll. HTMShell does not create or release holds.
 

@@ -53,6 +53,9 @@ and tracks owner changes through the system bus.
 
 ## Power profiles
 
+When choices change quickly, [the latest selection](../types/HTMShell.Actions/PowerProfile.md)
+supersedes any queued choice. No button changes the displayed profile directly.
+
 `power_profile.current` presents the active profile. Profile changes use typed actions:
 
 ```html
