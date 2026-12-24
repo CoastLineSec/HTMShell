@@ -2,7 +2,7 @@ use super::ElementCx;
 use crate::color::{Color, ToColorColor as _};
 use anyrender::PaintScene;
 use blitz_dom::local_name;
-use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, RoundedRect, Stroke, Vec2};
+use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, RoundedRect, Stroke, Vec2};
 use peniko::Fill;
 use style::dom::TElement as _;
 
@@ -11,12 +11,17 @@ impl ElementCx<'_, '_> {
         if self.node.local_name() != "input" {
             return;
         }
+        let type_attr = self.node.attr(local_name!("type"));
+        let disabled = self.node.attr(local_name!("disabled")).is_some();
+        if type_attr == Some("range")
+            && self.node.attr("data-htm-element".into()) == Some("range-control")
+        {
+            self.draw_range(scene, disabled);
+            return;
+        }
         let Some(checked) = self.element.checkbox_input_checked() else {
             return;
         };
-
-        let type_attr = self.node.attr(local_name!("type"));
-        let disabled = self.node.attr(local_name!("disabled")).is_some();
 
         // TODO this should be coming from css accent-color, but I couldn't find how to retrieve it
         let accent_color = if disabled {
@@ -42,6 +47,80 @@ impl ElementCx<'_, '_> {
             }
             _ => {}
         }
+    }
+
+    fn draw_range(&self, scene: &mut impl PaintScene, disabled: bool) {
+        // Keep the thumb inside the border even when padding consumes all
+        // of the content height. All geometry here is already in paint pixels.
+        let bounds = self.frame.padding_box;
+        let radius = (8.0 * self.scale)
+            .min(bounds.width() * 0.5)
+            .min(bounds.height() * 0.5);
+        if radius <= 0.0 {
+            return;
+        }
+        let y = bounds.center().y;
+        let half_track = radius * 0.3;
+        let track = Rect::new(bounds.x0, y - half_track, bounds.x1, y + half_track);
+        scene.fill(
+            Fill::NonZero,
+            self.transform,
+            Color::from_rgb8(128, 141, 162),
+            None,
+            &track.to_rounded_rect(half_track),
+        );
+
+        // A missing reading is not a zero volume. The runtime supplies the
+        // current value, including any pending drag or confirmed rollback.
+        let Some(value) = self.element.attr_parsed::<f64>(local_name!("value")) else {
+            return;
+        };
+        let min = self
+            .element
+            .attr_parsed::<f64>(local_name!("min"))
+            .unwrap_or(0.0);
+        let max = self
+            .element
+            .attr_parsed::<f64>(local_name!("max"))
+            .unwrap_or(1.0);
+        if !value.is_finite() || !min.is_finite() || !max.is_finite() || min >= max {
+            return;
+        }
+        // Match hit testing's full local width. Only inset the center at
+        // the endpoints, where the circle would otherwise overflow the box.
+        let fraction = ((value - min) / (max - min)).clamp(0.0, 1.0);
+        let x = (fraction * self.frame.border_box.width())
+            .max(bounds.x0 + radius)
+            .min(bounds.x1 - radius);
+        let accent = if disabled {
+            Color::from_rgb8(174, 181, 193)
+        } else {
+            self.style.clone_color().as_srgb_color()
+        };
+        let filled = Rect { x1: x, ..track };
+        scene.fill(
+            Fill::NonZero,
+            self.transform,
+            accent,
+            None,
+            &filled.to_rounded_rect(half_track),
+        );
+        let center = Point::new(x, y);
+        scene.fill(
+            Fill::NonZero,
+            self.transform,
+            Color::WHITE,
+            None,
+            &Circle::new(center, radius),
+        );
+        let rim = (1.5 * self.scale).min(radius * 0.25);
+        scene.fill(
+            Fill::NonZero,
+            self.transform,
+            accent,
+            None,
+            &Circle::new(center, radius - rim),
+        );
     }
 }
 

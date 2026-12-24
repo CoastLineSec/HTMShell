@@ -75,7 +75,18 @@ If the actual default input or output changes during a drag on that control,
 the drag ends even if the new device is also writable. The thumb follows the
 new device's reported volume. Press again to adjust it.
 
-The element uses the rendering engine's range presentation and supports ordinary CSS for `input[type="range"]`, `:disabled`, and `data-htm-state`. It is not a general numeric assignment element and has no descendants.
+## Appearance
+
+The default size is 128 by 20 CSS pixels. Set `width` and `height` to size the
+control and `color` to style its fill and thumb. The thumb fits inside the
+border and shrinks for compact controls. The position is relative to
+`min` and `max`. A missing reading leaves only the track. A known reading
+on a disabled control still shows its position in muted colors.
+
+Both CPU and Vello use the same slider geometry. Use `:disabled` and
+`[data-htm-state]` for additional styling. The control has no descendants
+and does not expose browser-specific slider pseudo-elements or `accent-color`
+styling. It is not a general numeric assignment element.
 
 ## Limits
 

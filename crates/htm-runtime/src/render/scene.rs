@@ -819,7 +819,7 @@ pub(crate) fn build_retained_scene_with_resources(
         let clip_path_signature = clip_path
             .map(|clip| clip.to_css_string())
             .unwrap_or_default();
-        let style_debug = paint_node
+        let mut style_debug = paint_node
             .primary_styles()
             .map(|styles| {
                 let effects = styles.get_effects();
@@ -840,6 +840,25 @@ pub(crate) fn build_retained_scene_with_resources(
                 )
             })
             .unwrap_or_else(|| format!("{:?}", paint_node.style));
+        // The range painter reads these attributes directly. A value or
+        // availability change need not change layout or any computed style.
+        if node
+            .data
+            .is_element_with_tag_name(&blitz_dom::local_name!("input"))
+            && node.attr(blitz_dom::local_name!("type")) == Some("range")
+            && node.attr("data-htm-element".into()) == Some("range-control")
+        {
+            use std::fmt::Write;
+            write!(
+                style_debug,
+                "|range:{:?}:{:?}:{:?}:{}",
+                node.attr(blitz_dom::local_name!("min")),
+                node.attr(blitz_dom::local_name!("max")),
+                node.attr(blitz_dom::local_name!("value")),
+                node.attr(blitz_dom::local_name!("disabled")).is_some(),
+            )
+            .expect("writing to a String cannot fail");
+        }
 
         let resource = if let Some(usage) = component_resources.get(&slot) {
             Some(register_component_resource(&mut resources, usage)?)

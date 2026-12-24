@@ -6,8 +6,16 @@
 - License: MIT OR Apache-2.0. Both upstream license files are retained here.
 
 The source and assets are copied from this revision. Local changes affect
-`selectors::Element::is_root` in [src/stylo.rs](src/stylo.rs) and inline hit
-testing in [src/node/node.rs](src/node/node.rs).
+`selectors::Element::is_root` in [src/stylo.rs](src/stylo.rs), inline hit
+testing in [src/node/node.rs](src/node/node.rs), and range defaults in
+[assets/default.css](assets/default.css).
+
+## Range control defaults
+
+Give HTMShell's range controls a usable default box and a transparent
+background instead of the generic text field's border and padding. Author
+styles can override these defaults. Other input types are unchanged.
+See the [shared range painter](../blitz-paint/PATCHES.md#range-controls).
 
 ## Document root and selector ownership
 

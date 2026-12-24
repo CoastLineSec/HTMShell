@@ -72,6 +72,16 @@ textarea {
     background-color: white;
 }
 
+/* A range needs an intrinsic target even without author-supplied dimensions. */
+input[type="range"][data-htm-element="range-control"] {
+    width: 128px;
+    height: 20px;
+    border: 0;
+    padding: 0;
+    background-color: transparent;
+    color: #3678de;
+}
+
 input:focus,
 textarea:focus {
     outline: 2px #4D90FE;

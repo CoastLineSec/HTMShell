@@ -1,0 +1,21 @@
+<!doctype html>
+<style>
+  html, body { margin: 0; background: black; }
+  input { display: block; color: lime; }
+  #compact {
+    width: 100px; height: 6px;
+    transform: translateX(40px);
+    clip-path: inset(0 25% 0 0);
+  }
+</style>
+<body id="panel-root">
+  <input id="volume" type="range" data-htm-element="range-control"
+         data-htm-bind="pipewire.default_sink.volume"
+         data-htm-enabled-bind="pipewire.default_sink.can_set_volume"
+         data-htm-action="pipewire.audio.set_volume" data-htm-target="pipewire.default_sink">
+  <input id="compact" type="range" min="0.5" max="1.5" data-htm-element="range-control"
+         data-htm-bind="pipewire.default_source.volume"
+         data-htm-enabled-bind="pipewire.default_source.can_set_volume"
+         data-htm-action="pipewire.audio.set_volume" data-htm-target="pipewire.default_source">
+  <button id="overlay-toggle" data-htm-element="action-button" data-htm-action="overlay.toggle">Open</button>
+</body>

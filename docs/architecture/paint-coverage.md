@@ -28,6 +28,14 @@ padding. Hover, press, release and range drags use those positions without
 adding the inset again. Only inline text uses the content origin. Its hit
 test stays within the current layout and does not revisit clipped children.
 
+Range inputs record a track, fill and thumb in the same transformed and
+clipped scene as the control. Pointer position and paint use the local
+border-box width. The thumb center stops short of either end to keep the
+circle inside the border. In addition to computed style, the range's paint
+signature includes its bounds attributes, value and disabled flag. A change
+to the reading alone therefore damages the control, including the old and
+new thumb positions, without forcing a full repaint.
+
 Basic-shape clipping follows the locked painter, not a broader browser profile.
 If the opposing edges of an `inset()` meet or overlap on either axis, the
 clip is empty. Unlike `clip-path: none`, this hides the element's contents and

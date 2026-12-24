@@ -192,7 +192,16 @@ larger `max`, up to the runtime maximum `2.0`, is required for amplification.
 
 ## Controls and confirmation
 
-PipeWire state is authoritative. A range thumb can follow the pointer locally, but bound volume changes only after PipeWire reports the new value.
+The slider thumb follows the pointer during a drag. A separate percentage
+label still shows the last volume reported by PipeWire. If the reading is
+missing, the slider shows an empty track, not a thumb at zero. A known
+read-only volume keeps its position with a muted thumb.
+
+Use `color` to style the filled track and thumb, not `accent-color`. For example:
+
+```css
+input[type="range"] { width: 100%; height: 24px; color: #79dfaa; }
+```
 
 Each control owns `data-htm-state`:
 

@@ -9,7 +9,19 @@ Upstream source:
 - The original crate manifest is retained as `Cargo.toml.orig`.
 
 All source files are copied from that revision. The only source changes are in
-`src/lib.rs`, `src/render.rs`, and `src/render/clip_path.rs`.
+`src/lib.rs`, `src/render.rs`, `src/render/clip_path.rs`, and
+`src/render/form_controls.rs`.
+
+## Range controls
+
+Record the track and, for known values, the filled portion and thumb for
+HTMShell range controls. The existing element transform and clips apply to
+these shapes. The painter reads the input's numeric attributes and disabled
+flag, not the audio service. HTMShell includes these attributes in the
+retained paint signature. Run the runtime's `range_paint` and
+`range_thumb_updates_damage_both_positions_and_return_to_idle` tests and the
+serial `hardware_range_thumb_moves_with_authoritative_volume` GPU test when
+updating this patch.
 
 ## Scrolled inline content
 

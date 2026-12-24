@@ -1,5 +1,91 @@
-//! Opt-in, serial offscreen checks. No compositor or service access.
+//! Offscreen checks. Hardware cases are opt-in and serial. No compositor or service access.
 use super::*;
+
+fn check_range_thumb_updates(mut paint: impl FnMut(&crate::LiveGpuPreparedFrame) -> Vec<u8>) {
+    use super::super::partial::{DamageRenderDecision, select_damage_work};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/inline-pointer");
+    let mut live = LiveDocument::load_surface(root, LiveDocumentKind::Panel, 640, 240).unwrap();
+    let request = crate::LiveRenderRequest::new(640, 240, 150).unwrap();
+    live.apply_bound_booleans(&[(StateBindingKey::PipeWireDefaultSinkCanSetVolume, Some(true))])
+        .unwrap();
+    let bounds = live.element_bounds("volume").unwrap();
+    let physical = |v: f32| (f64::from(v) * request.scale_factor()) as u32;
+    let x = |fraction: f32| physical(bounds.x + bounds.width * fraction);
+    // Sample inside the thumb, above the track, so a changing fill alone
+    // cannot pass. The old location must return to the plain background.
+    let y = physical(bounds.y + bounds.height / 2.0 - 5.0);
+    for (step, value) in [0.25, 0.75, 0.25].into_iter().enumerate() {
+        let binding = [(
+            StateBindingKey::PipeWireDefaultSinkVolume,
+            crate::NumericValue::Decimal(f64::from(value)),
+        )];
+        let update = live.apply_bound_values(&binding).unwrap();
+        assert_eq!(update.changed_value_elements, 1);
+        let frame = live
+            .prepare_gpu_pending_for(request, 46, 1)
+            .unwrap()
+            .expect("a volume-only update must invalidate the range");
+        if step != 0 {
+            let decision = select_damage_work(frame.plan(), true, false);
+            let DamageRenderDecision::Partial { damage, .. } = decision else {
+                panic!("expected partial range damage, got {decision:?}");
+            };
+            for px in [x(0.25), x(0.75)] {
+                assert!(
+                    damage.iter().any(|rect| {
+                        (rect.x..rect.x + rect.width).contains(&px)
+                            && (rect.y..rect.y + rect.height).contains(&y)
+                    }),
+                    "missing damage at ({px},{y}): {damage:?}"
+                );
+            }
+        }
+        let pixels = paint(&frame);
+        let sample = |fraction| {
+            let offset = ((y * frame.buffer_width + x(fraction)) * 4) as usize;
+            &pixels[offset..offset + 4]
+        };
+        let contrast = |fraction| {
+            sample(fraction)
+                .iter()
+                .zip(sample(0.5))
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap()
+        };
+        assert!(contrast(value) > 16, "missing thumb for volume {value}");
+        assert!(contrast(1.0 - value) <= 1, "extra thumb for volume {value}");
+        live.accept_gpu_frame(frame);
+        let duplicate = live.apply_bound_values(&binding).unwrap();
+        assert_eq!(duplicate.changed_value_elements, 0);
+        assert!(
+            live.prepare_gpu_pending_for(request, 46, 1)
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn range_thumb_updates_damage_both_positions_and_return_to_idle() {
+    // Inspect the GPU plan's actual shared recording even without an adapter.
+    check_range_thumb_updates(|frame| {
+        CpuRenderSession::default()
+            .render_prepared_cpu(frame.prepared())
+            .unwrap()
+            .pixels
+    });
+}
+
+#[test]
+#[ignore = "requires a physical Vulkan or GLES adapter; run serially"]
+fn hardware_range_thumb_moves_with_authoritative_volume() {
+    let mut renderer = VelloOffscreenRenderer::new(false).expect("physical GPU adapter");
+    assert_ne!(renderer.info().device_type, "Cpu");
+    check_range_thumb_updates(|frame| render_gpu_frame(&mut renderer, frame));
+    assert_eq!(renderer.statistics().fallback_requests, 0);
+}
 
 #[test]
 #[ignore = "requires a physical Vulkan or GLES adapter; run serially"]
