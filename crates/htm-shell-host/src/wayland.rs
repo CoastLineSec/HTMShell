@@ -4152,6 +4152,22 @@ impl State {
         Ok(())
     }
 
+    fn finish_event_batch(&mut self) {
+        if let Some(started) = self.overlay_close_started.take() {
+            self.last_overlay_close_latency_us = elapsed_us(started);
+            if matches!(
+                &self.options,
+                SessionOptions::Multi(options) if options.exit_after_overlay_close
+            ) && self.overlay_close_count > 0
+            {
+                self.running = false;
+            }
+        }
+        // Closing a role or resolving a no-op repaint can leave no callback
+        // to wake the host. Recheck after rendering, before going to sleep.
+        self.maybe_stop_after_manifest_actions();
+    }
+
     fn maybe_stop_after_manifest_actions(&mut self) {
         let target = match &self.options {
             SessionOptions::Manifest(options) => options.exit_after_actions,
@@ -5152,16 +5168,7 @@ fn run_session(
         state.maybe_reopen_automatic_overlay();
         state.maybe_render_all(&qh)?;
         connection.flush().map_err(ShellHostError::wayland)?;
-        if let Some(started) = state.overlay_close_started.take() {
-            state.last_overlay_close_latency_us = elapsed_us(started);
-            if matches!(
-                &state.options,
-                SessionOptions::Multi(options) if options.exit_after_overlay_close
-            ) && state.overlay_close_count > 0
-            {
-                state.running = false;
-            }
-        }
+        state.finish_event_batch();
         if state.running {
             wait_for_event_sources(&mut event_queue, &mut state, &mut watch)?;
         }
@@ -6085,6 +6092,7 @@ delegate_noop!(State: ignore wp_viewport::WpViewport);
 
 #[cfg(test)]
 mod tests {
+    mod action_exit;
     mod keyboard;
     mod placement;
     mod replacement;

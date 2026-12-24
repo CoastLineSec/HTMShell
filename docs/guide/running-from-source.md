@@ -205,6 +205,12 @@ to Wayland.
 
 The process creates one panel and one initially closed overlay for every eligible output. Use the panel button to open the overlay. Exit the process to remove its surfaces and panel reservation.
 
+For a short interaction test, append `--exit-after-actions 2` to the manifest
+command above. Click **Overlay**, then **Close**. The host counts actions
+across all outputs and exits once the requested count is reached and pending
+frames have finished. If closing the overlay needs no repaint, you don't
+need another click or clock tick.
+
 To try [component device rows](../types/HTMShell.Elements/repeat.md#component-device-rows), run:
 
 ```sh
