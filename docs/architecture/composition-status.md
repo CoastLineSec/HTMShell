@@ -1,8 +1,8 @@
-# Composition status and remaining acceptance
+# Composition status and native checks
 
 The repository implements schema-v2 packages, immutable component definitions,
 literal inputs, default and named slots, ownership-scoped styles, static raster
-and simple-SVG resources, and required resource-reference inputs.
+and simple-SVG resources, and required resource, state and action references.
 
 ## What package loading guarantees
 
@@ -14,7 +14,7 @@ the separate response table pins the bytes used by later loads of the same
 snapshot. A rejected candidate leaves the previous snapshot in place.
 Live manifest runs can opt in to [development reload](../guide/packages.md#development-reload).
 A compatible edit stages new documents for every output before switching.
-The native failed-edit and recovery sequence still needs direct verification.
+An incompatible edit leaves the running documents and their controls in place.
 
 ## Which entry point to use
 
@@ -34,30 +34,44 @@ An [installed local copy](../guide/running-from-source.md#local-install-and-roll
 uses the same manifest entry points. Validating it from outside the checkout
 checks the copied package, not native presentation or desktop integration.
 
-## What needs live verification
+## What was verified on a Wayland desktop
 
-Required typed state-reference inputs are implemented and experimental. The
-previous raster-disappearance case did not reproduce in a long-lived native
-Vello run with Details open through 12 Clock changes. A subsequent direct user
-check also kept images visible while hovering with Details confirmed open and
-then crossing a Clock update. This verifies that bounded case, not every state
-source, interaction, or lifecycle acceptance criterion. Passing CPU or offscreen
-GPU tests alone does not establish native visual acceptance.
+Direct checks on both CPU and Vello covered:
 
-Do not treat the presence of syntax or an example as completion of its live
-acceptance requirements. Closed retained overlays may keep provider demand and
-retained-DOM updates, but must not request frames, render, or present while
-closed. Live output reconnect and scale changes still require direct checks
-on the target compositor.
+- [Reload and recovery](../guide/reload-a-shell.md): a valid edit changed
+  the buttons, incompatible edits left the previous shell usable, and the
+  next valid edit restored the original colors. The activation count survived
+  closing and reopening Details. Releasing a press held across replacement
+  did not activate the new control.
+- Wheel scrolling in nested containers, clicks on transformed and clipped
+  controls, and retained scroll position after reopening Details.
+- Slider dragging and release, matching percentage labels, and disabling
+  and recovering the slider when the test audio output disappeared and returned.
+
+Physical touchpad scrolling at the ends of a container remains unverified.
+Wheel and simulated finger events do not substitute for that check.
+
+In the [package graph example](../../examples/package-graph/shell.json),
+the raster and SVG icons stayed visible without flicker through 12 directly
+observed Clock changes with Details open on Vello. This covers the earlier
+disappearance case, not every device, state source or duration.
+
+Direct checks on a multi-output Wayland desktop covered disconnecting and
+reconnecting one output and changing its scale from 100% to 125% and back.
+The reconnected output started with fresh controls. Changing scale kept the
+open overlay's counter and the buttons responded at their visible positions.
+Repeat these checks on your target compositor. Closed retained overlays may
+keep provider demand and retained-DOM updates, but must not request frames,
+render, or present while closed.
 
 Required parameterless action-reference inputs provide surface-local aliases,
 explicit assignment, static forwarding, and component-owned `action-button`
 consumers for 14 existing finite actions. A primary click or
 [opted-in overlay keyboard activation](../guide/surfaces.md#keyboard-navigation)
 uses the same resolved action. Their source and exact
-target authority remain with the host or provider. Native visible action
-acceptance requires direct user verification; the presence of syntax or an
-example does not establish it.
+target authority remain with the host or provider. Direct checks of the
+Details counter and Close button cover output-local actions, not every
+provider action.
 
 The experimental [component device row profile](../types/HTMShell.Elements/repeat.md#component-device-rows)
 allows a schema-v2 root to pass three read-only UPower projections into one
@@ -70,6 +84,14 @@ allows one read-only component per item in `item.channels` below a root-owned
 `pipewire.nodes` repeat. It exposes three explicit projections and adds no
 parent access, write control, or new service subscription. A native visual
 check requires a readable channel layout.
+
+Direct checks with test devices covered a changing battery percentage,
+device removal and return, and two stereo channels updating in place. These
+checks do not establish behavior for every physical device.
+
+The [automatic exit checks](../guide/running-from-source.md#automatic-exit-checks)
+can check presentation and report failures, but cannot establish that the
+visible result is correct.
 
 ## Current limits
 

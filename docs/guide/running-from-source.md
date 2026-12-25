@@ -205,11 +205,38 @@ to Wayland.
 
 The process creates one panel and one initially closed overlay for every eligible output. Use the panel button to open the overlay. Exit the process to remove its surfaces and panel reservation.
 
+### Automatic exit checks
+
 For a short interaction test, append `--exit-after-actions 2` to the manifest
 command above. Click **Overlay**, then **Close**. The host counts actions
 across all outputs and exits once the requested count is reached and pending
 frames have finished. If closing the overlay needs no repaint, you don't
 need another click or clock tick.
+
+For a startup check without input, use `--exit-after-initial-frames`. This
+waits for the first callback on each requested surface, not for later service
+updates. `--exit-after-output-events N` also requires at least one active
+output and counts output additions and removals, including initial additions.
+Neither option waits for subsequent repaints to finish.
+
+To check an update and its presentation, use one of these options with a
+positive integer:
+
+| Manifest option | What counts toward the limit |
+| --- | --- |
+| `--exit-after-scale-changes` | Preferred scale changes across current surfaces, including the first scale received for each |
+| `--exit-after-clock-updates` | Changed Clock values, not elapsed seconds or timer wakeups |
+| `--exit-after-battery-updates` | Changed power snapshots, not individual device rows |
+
+Like the action check, these three checks wait for requested surfaces to map
+and pending repaints and callbacks to finish. Initial values can count.
+
+With any manifest `--exit-after-*` option, a terminal presentation error
+stops the check with a nonzero exit status. The error identifies the surface
+instance and the cause, even if the surface previously displayed a frame.
+Without an exit option, the host reports the stopped surface and continues
+serving the others. These checks are not timeouts: a missing source or an
+event the compositor never sends can still leave a check waiting.
 
 To try [component device rows](../types/HTMShell.Elements/repeat.md#component-device-rows), run:
 
@@ -247,3 +274,25 @@ overlay layout with the inert repeat template and no live rows.
 If no Wayland display is available, startup fails with a Wayland connection error. HTMShell remains experimental and is not a complete desktop shell.
 
 See [create the first shell](first-shell.md) for the package files.
+
+## Examples without a manifest
+
+Use the directory itself for these examples. The first two render headlessly
+and write artifacts to the example's `output/` directory:
+
+```sh
+cargo run -p htm-headless --locked -- examples/basic-shell
+cargo run -p htm-headless --locked -- examples/color-filters
+```
+
+The other two use a Wayland session. These short checks exit after one frame
+or one automatic open and close cycle, respectively:
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  examples/live-overlay --exit-after-frames 1
+cargo run -p htmshell-live --release --locked -- \
+  two-surface examples/two-surface-shell --automatic-overlay-cycles 1 --exit-after-automatic-cycles
+```
+
+These checks exercise presentation, not pointer or keyboard interaction.

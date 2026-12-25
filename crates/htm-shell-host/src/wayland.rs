@@ -231,6 +231,17 @@ pub struct ManifestHostOptions {
     pub exit_after_battery_updates: Option<u64>,
 }
 
+impl ManifestHostOptions {
+    fn has_exit_condition(&self) -> bool {
+        self.exit_after_initial_frames
+            || self.exit_after_output_events.is_some()
+            || self.exit_after_actions.is_some()
+            || self.exit_after_scale_changes.is_some()
+            || self.exit_after_clock_updates.is_some()
+            || self.exit_after_battery_updates.is_some()
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SurfaceHostSummary {
     pub logical_width: u32,
@@ -2241,7 +2252,6 @@ impl State {
         if let Some(snapshot) = snapshot {
             self.fanout_clock_update(&snapshot);
         }
-        self.maybe_stop_after_clock_updates();
         Ok(())
     }
 
@@ -2433,21 +2443,18 @@ impl State {
         if let Some(snapshot) = self.battery.handle_bus_ready() {
             self.fanout_battery_snapshot(&snapshot);
         }
-        self.maybe_stop_after_battery_updates();
     }
 
     fn handle_battery_immediate_dispatch(&mut self) {
         if let Some(snapshot) = self.battery.handle_immediate_dispatch() {
             self.fanout_battery_snapshot(&snapshot);
         }
-        self.maybe_stop_after_battery_updates();
     }
 
     fn handle_battery_deadline_ready(&mut self) {
         if let Some(snapshot) = self.battery.handle_deadline_ready() {
             self.fanout_battery_snapshot(&snapshot);
         }
-        self.maybe_stop_after_battery_updates();
     }
 
     fn fanout_battery_snapshot(&mut self, snapshot: &PowerSnapshot) {
@@ -2724,15 +2731,21 @@ impl State {
         let owners: Vec<u64> = self.surfaces.iter().map(|surface| surface.owner).collect();
         for owner in owners {
             if let Err(error) = self.maybe_render(owner, qh) {
-                if matches!(self.options, SessionOptions::Manifest(_)) {
-                    if let Some(index) = self.surface_index_by_owner(owner) {
-                        self.surfaces[index].presentation_failed = true;
-                        self.surfaces[index].scheduler.stop_scheduling();
-                    }
-                    eprintln!("htmshell-live: surface instance {owner} stopped: {error}");
-                    continue;
+                let SessionOptions::Manifest(options) = &self.options else {
+                    return Err(error);
+                };
+                if let Some(index) = self.surface_index_by_owner(owner) {
+                    self.surfaces[index].presentation_failed = true;
+                    self.surfaces[index].scheduler.stop_scheduling();
                 }
-                return Err(error);
+                let message = format!("surface instance {owner} stopped: {error}");
+                // A stopped surface can neither complete its first frame nor
+                // prove a successful drain. Fail the check via normal shutdown.
+                if options.has_exit_condition() {
+                    self.fail(message);
+                    return Ok(());
+                }
+                eprintln!("htmshell-live: {message}");
             }
         }
         self.update_combined_memory()?;
@@ -4163,74 +4176,37 @@ impl State {
                 self.running = false;
             }
         }
-        // Closing a role or resolving a no-op repaint can leave no callback
-        // to wake the host. Recheck after rendering, before going to sleep.
-        self.maybe_stop_after_manifest_actions();
-    }
-
-    fn maybe_stop_after_manifest_actions(&mut self) {
-        let target = match &self.options {
-            SessionOptions::Manifest(options) => options.exit_after_actions,
-            _ => None,
-        };
-        if target.is_some_and(|target| {
-            self.manifest_actions >= target
-                && self.surfaces.iter().all(|surface| {
-                    !surface.scheduler.dirty() && !surface.scheduler.frame_callback_outstanding()
-                })
-        }) {
+        // A close or no-op repaint may leave no callback to wake the host.
+        // Test all drain-based limits after rendering, before going to sleep.
+        if self.manifest_limit_reached()
+            && self.surfaces.iter().all(|surface| {
+                (!surface.desired_mapped || surface.mapped)
+                    && !surface.scheduler.dirty()
+                    && !surface.scheduler.frame_callback_outstanding()
+            })
+        {
             self.running = false;
         }
     }
 
-    fn maybe_stop_after_manifest_scale_changes(&mut self) {
-        let target = match &self.options {
-            SessionOptions::Manifest(options) => options.exit_after_scale_changes,
-            _ => None,
+    fn manifest_limit_reached(&self) -> bool {
+        let SessionOptions::Manifest(options) = &self.options else {
+            return false;
         };
-        let changes = self.surfaces.iter().fold(0_u64, |total, surface| {
-            total.saturating_add(surface.summary.preferred_scale_changes)
-        });
-        if target.is_some_and(|target| {
-            changes >= target
-                && self.surfaces.iter().all(|surface| {
-                    !surface.scheduler.dirty() && !surface.scheduler.frame_callback_outstanding()
-                })
-        }) {
-            self.running = false;
-        }
-    }
-
-    fn maybe_stop_after_clock_updates(&mut self) {
-        let target = match &self.options {
-            SessionOptions::Manifest(options) => options.exit_after_clock_updates,
-            _ => None,
-        };
-        let changed_values = self.clock.summary().changed_values;
-        if target.is_some_and(|target| {
-            changed_values >= target
-                && self.surfaces.iter().all(|surface| {
-                    !surface.scheduler.dirty() && !surface.scheduler.frame_callback_outstanding()
-                })
-        }) {
-            self.running = false;
-        }
-    }
-
-    fn maybe_stop_after_battery_updates(&mut self) {
-        let target = match &self.options {
-            SessionOptions::Manifest(options) => options.exit_after_battery_updates,
-            _ => None,
-        };
-        let changed_snapshots = self.battery.summary().changed_snapshots;
-        if target.is_some_and(|target| {
-            changed_snapshots >= target
-                && self.surfaces.iter().all(|surface| {
-                    !surface.scheduler.dirty() && !surface.scheduler.frame_callback_outstanding()
-                })
-        }) {
-            self.running = false;
-        }
+        options
+            .exit_after_actions
+            .is_some_and(|limit| self.manifest_actions >= limit)
+            || options.exit_after_scale_changes.is_some_and(|limit| {
+                self.surfaces.iter().fold(0_u64, |total, surface| {
+                    total.saturating_add(surface.summary.preferred_scale_changes)
+                }) >= limit
+            })
+            || options
+                .exit_after_clock_updates
+                .is_some_and(|limit| self.clock.summary().changed_values >= limit)
+            || options
+                .exit_after_battery_updates
+                .is_some_and(|limit| self.battery.summary().changed_snapshots >= limit)
     }
 
     fn open_manifest_overlay(
@@ -4649,10 +4625,6 @@ impl State {
             self.running = false;
         }
         self.maybe_stop_after_output_events();
-        self.maybe_stop_after_manifest_actions();
-        self.maybe_stop_after_manifest_scale_changes();
-        self.maybe_stop_after_clock_updates();
-        self.maybe_stop_after_battery_updates();
     }
 
     fn on_buffer_release(&mut self, owner: u64, id: u64) {
@@ -5162,6 +5134,9 @@ fn run_session(
             watch.reload_if_due(&mut state, Instant::now());
         }
         state.maybe_render_all(&qh)?;
+        if state.failure.is_some() {
+            break;
+        }
         state.reconcile_pipewire_demand()?;
         state.maybe_stop_after_peak_publications();
         connection.flush().map_err(ShellHostError::wayland)?;
