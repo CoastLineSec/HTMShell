@@ -3109,6 +3109,7 @@ pub(crate) struct RootSurfaceAssignmentContext<'a> {
     resources: &'a [ComponentResourceDeclaration],
     state_references: &'a [Arc<SurfaceStateReferenceAuthorization>],
     action_references: &'a [Arc<SurfaceActionReferenceAuthorization>],
+    body_child: Option<usize>,
 }
 
 impl<'a> RootSurfaceAssignmentContext<'a> {
@@ -3123,6 +3124,20 @@ impl<'a> RootSurfaceAssignmentContext<'a> {
             resources,
             state_references,
             action_references,
+            body_child: None,
+        }
+    }
+
+    /// When surfaces share an entry, select the checked body child of this
+    /// surface. Retain html, head (including CSS) and body in each document.
+    pub(crate) const fn standalone(
+        owner: &'a SurfaceResourceOwner,
+        body_child: Option<usize>,
+    ) -> Self {
+        Self {
+            resource_owner: Some(owner),
+            body_child,
+            ..Self::headless()
         }
     }
 
@@ -3132,6 +3147,7 @@ impl<'a> RootSurfaceAssignmentContext<'a> {
             resources: &[],
             state_references: &[],
             action_references: &[],
+            body_child: None,
         }
     }
 }
@@ -3202,6 +3218,7 @@ pub(crate) fn prepare_parsed_root_document(
         surface_resources: surface.resources,
         surface_state_references: surface.state_references,
         surface_action_references: surface.action_references,
+        body_child: surface.body_child,
     };
     let nodes = document
         .get_node(0)
@@ -3278,6 +3295,7 @@ struct RootNormalizationContext<'a> {
     surface_resources: &'a [ComponentResourceDeclaration],
     surface_state_references: &'a [Arc<SurfaceStateReferenceAuthorization>],
     surface_action_references: &'a [Arc<SurfaceActionReferenceAuthorization>],
+    body_child: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -3646,6 +3664,7 @@ fn normalize_root_node(
         surface_resources,
         surface_state_references,
         surface_action_references,
+        body_child,
     } = context;
     let source_ordinal = next_ordinal(&mut state.ordinal, owner.id(), logical_path)?;
     let node = document
@@ -3868,8 +3887,13 @@ fn normalize_root_node(
                 RootContentMode::InvocationDirect => RootContentMode::InvocationNested,
                 other => other,
             };
-            let children = node
-                .children
+            // Project during normalization, before creating a live DOM. A
+            // sibling surface must not participate in selectors or discovery.
+            let slots = match (tag, &body_child) {
+                ("body", Some(child)) => std::slice::from_ref(child),
+                _ => node.children.as_slice(),
+            };
+            let children = slots
                 .iter()
                 .map(|child| {
                     let mode = match item_root {

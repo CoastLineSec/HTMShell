@@ -217,6 +217,74 @@ fn single_file_walkthrough_validates_and_recovers_from_an_invalid_edit() {
 }
 
 #[test]
+fn adding_the_documented_footer_preserves_both_backgrounds_on_a_conflicting_edit() {
+    let page = fs::read_to_string(workspace_root().join("docs/guide/single-file.md")).unwrap();
+    let clock = snippet(&page, "Save as desktop.html", "html");
+    let footer = snippet(&page, "Add a bottom panel", "html");
+    let theme = snippet(&page, "Share a theme, not a layout", "css");
+    let html = clock
+        .replace("header {", "header, footer {")
+        .replace("</body>", &format!("{footer}\n</body>"))
+        .replace("</style>", &format!("{theme}\n</style>"));
+    let scratch = Scratch::new("two-panel-walkthrough");
+    let path = scratch.0.join("desktop.html");
+    fs::write(&path, &html).unwrap();
+    let initial = ValidatedManifest::load_html(&path).unwrap();
+    let check_backgrounds = |entry: &ValidatedManifest, expected: [u8; 4]| {
+        for id in ["bar", "status"] {
+            let surface = entry.surface(id).unwrap();
+            let mut document = LiveDocument::load_surface_snapshot(
+                entry.snapshot().clone(),
+                surface,
+                LiveDocumentKind::Panel,
+                480,
+                surface.panel().unwrap().thickness,
+            )
+            .unwrap();
+            let frame = document.render().unwrap();
+            assert_eq!(frame.premultiplied_rgba[..4], expected, "{id}");
+        }
+    };
+    check_backgrounds(&initial, [0x16, 0x22, 0x33, 255]);
+    let recolored = html.replace("#162233", "#382252");
+    fs::write(&path, recolored.replace("bottom", "top")).unwrap();
+    assert!(initial.prepare_replacement().is_err());
+    check_backgrounds(&initial, [0x16, 0x22, 0x33, 255]);
+    fs::write(&path, recolored).unwrap();
+    check_backgrounds(
+        &initial.prepare_replacement().unwrap(),
+        [0x38, 0x22, 0x52, 255],
+    );
+}
+
+#[test]
+fn two_panel_examples_keep_their_documented_settings_when_copied_alone() {
+    use htm_runtime::PanelEdge;
+
+    let examples = workspace_root().join("examples/single-file");
+    for (file, top, bottom, reserve_bottom) in [
+        ("two-panels.html", 40, 32, false),
+        ("meridian-duo.html", 52, 36, true),
+    ] {
+        let scratch = Scratch::new(file);
+        let path = scratch.0.join("desktop.html");
+        fs::copy(examples.join(file), &path).unwrap();
+        let entry = ValidatedManifest::load_html(&path).unwrap();
+        assert_eq!(entry.watch_inputs(), [PathBuf::from("desktop.html")].into());
+        assert_eq!(entry.manifest().surfaces.len(), 2);
+        for (id, edge, height, reserve) in [
+            ("bar", PanelEdge::Top, top, true),
+            ("status", PanelEdge::Bottom, bottom, reserve_bottom),
+        ] {
+            let panel = entry.surface(id).unwrap().panel().unwrap();
+            assert_eq!(panel.edge, edge);
+            assert_eq!(panel.thickness, height);
+            assert_eq!(panel.reserve_space, reserve);
+        }
+    }
+}
+
+#[test]
 fn single_file_examples_render_clock_text_without_companion_files_or_controls() {
     use htm_runtime::{ClockTimeZone, PanelEdge};
 

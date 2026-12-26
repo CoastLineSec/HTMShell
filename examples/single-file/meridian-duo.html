@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Meridian Duo</title>
+  <style>
+    :root {
+      --gold: #ffcf84;
+      --ice: #97e6ef;
+      --ink: #12192e;
+      --line: #40516e;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; }
+    body { color: #f5f7ff; font-family: "DejaVu Sans", sans-serif; }
+
+    .panel {
+      height: 100%;
+      align-items: center;
+      padding: 0 18px;
+      background: linear-gradient(105deg, #302341, var(--ink) 50%, #102d39);
+      white-space: nowrap;
+    }
+
+    .label {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 2px;
+      color: var(--ice);
+    }
+
+    time { font-weight: 700; letter-spacing: 1px; }
+
+    #bar {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .sun {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: linear-gradient(var(--gold), #ff9566);
+      box-shadow: 0 0 10px rgba(255, 159, 86, 0.6);
+    }
+
+    .brand { color: var(--gold); }
+    #local-time { font-size: 23px; }
+    .local { justify-content: flex-end; }
+
+    #status {
+      display: flex;
+      gap: 14px;
+      border-top: 1px solid var(--line);
+    }
+
+    .route {
+      flex: 1;
+      height: 2px;
+      background: linear-gradient(to right, var(--gold), var(--line) 30%,
+                                  var(--line) 70%, var(--ice));
+    }
+
+    #utc-time { font-size: 16px; }
+  </style>
+</head>
+<body>
+  <header id="bar" class="panel" data-htm-surface="panel" data-htm-thickness="52">
+    <div class="label brand">
+      <span class="sun"></span>
+      <span>MERIDIAN</span>
+    </div>
+    <time id="local-time" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+    <span class="label local">LOCAL</span>
+  </header>
+  <footer id="status" class="panel" data-htm-surface="panel"
+          data-htm-edge="bottom" data-htm-thickness="36">
+    <span class="label">PRIME MERIDIAN</span>
+    <span class="route"></span>
+    <span class="label">UTC</span>
+    <time id="utc-time" data-htm-element="clock-text"
+          data-htm-time-zone="UTC" data-htm-format="%H:%M"></time>
+  </footer>
+</body>
+</html>

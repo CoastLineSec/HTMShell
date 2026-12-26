@@ -1,18 +1,28 @@
 use super::*;
 use crate::ValidatedManifest;
 
+mod independent;
+
 // Drop the source before instantiation. The prepared template, not another
 // read from disk or a sibling package, must supply the document and its style.
-fn prepare(name: &str, content: &str) -> ValidatedManifest {
+fn prepare_html(name: &str, html: &str) -> ValidatedManifest {
     let root = std::env::temp_dir().join(format!(
         "htmshell-standalone-live-{}-{name}",
         std::process::id()
     ));
     std::fs::create_dir(&root).unwrap();
     let path = root.join("desktop.html");
-    std::fs::write(
-        &path,
-        format!(
+    std::fs::write(&path, html).unwrap();
+    let entry = ValidatedManifest::load_html(&path);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir(root).unwrap();
+    entry.unwrap()
+}
+
+fn prepare(name: &str, content: &str) -> ValidatedManifest {
+    prepare_html(
+        name,
+        &format!(
             r#"<!doctype html><html><head><style>
             html,body {{ margin: 0 }}
             header {{ height: 40px; background: #112233; color: white }}
@@ -22,11 +32,6 @@ fn prepare(name: &str, content: &str) -> ValidatedManifest {
             </body></html>"#
         ),
     )
-    .unwrap();
-    let entry = ValidatedManifest::load_html(&path);
-    std::fs::remove_file(&path).unwrap();
-    std::fs::remove_dir(root).unwrap();
-    entry.unwrap()
 }
 
 fn instantiate(

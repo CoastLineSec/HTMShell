@@ -153,15 +153,10 @@ impl DevelopmentWatch {
         // The standalone entry is the entire configuration. A no-op save
         // should not retire all documents and reset their Clock subscriptions.
         // Never make this inference for packages with other inputs.
-        if current.is_standalone()
-            && self.retry.is_none()
+        if self.retry.is_none()
             && inputs.len() == 1
             && inputs == self.inputs
-            && let ([old], [new]) = (
-                current.manifest().surfaces.as_slice(),
-                manifest.manifest().surfaces.as_slice(),
-            )
-            && old.html() == new.html()
+            && current.same_html_entry(&manifest)
         {
             return Ok(None);
         }

@@ -52,8 +52,14 @@ impl State {
                 .output_instance_index_by_owner(surface.owner)
                 .map(|index| &self.output_instances[index])
                 .ok_or_else(|| ShellHostError::Manifest("missing output instance".into()))?;
+            let slot = group
+                .slots
+                .iter()
+                .find(|slot| slot.owner == surface.owner && slot.template_id == surface.template_id)
+                .ok_or_else(|| ShellHostError::Manifest("surface membership changed".into()))?;
             let template = manifest
-                .surface(&surface.template_id)
+                .surface(&slot.template_id)
+                .filter(|template| template.kind() == slot.kind)
                 .ok_or_else(|| ShellHostError::Manifest("missing replacement template".into()))?;
             generation = generation
                 .checked_add(1)

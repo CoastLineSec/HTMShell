@@ -71,6 +71,102 @@ fn hardware_standalone_clock_examples_repaint_and_sleep() {
     }
 }
 
+fn check_duo_frames(mut paint: impl FnMut(&crate::LiveGpuPreparedFrame) -> Vec<u8>) {
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/single-file/meridian-duo.html");
+    let entry = crate::ValidatedManifest::load_html(file).unwrap();
+    let mut targets = [(53, "bar"), (54, "status")].map(|(owner, name)| {
+        let panel = entry.surface(name).unwrap();
+        let height = panel.panel().unwrap().thickness;
+        let doc = LiveDocument::load_surface_snapshot(
+            entry.snapshot().clone(),
+            panel,
+            LiveDocumentKind::Panel,
+            1280,
+            height,
+        )
+        .unwrap();
+        let request = crate::LiveRenderRequest::new(1280, height, 150).unwrap();
+        let [clock] = &doc.clock_declarations()[..] else {
+            panic!("expected one clock on {name}")
+        };
+        (owner, doc, request, clock.clone(), None::<Vec<u8>>)
+    });
+    for (minute, second) in [("10:01", "58"), ("10:01", "59"), ("10:02", "00")] {
+        for (owner, doc, request, clock, previous) in &mut targets {
+            let minute_only = clock.format.cadence() == crate::ClockCadence::Minute;
+            let full = format!("{minute}:{second}");
+            let label = if minute_only { minute } else { &full };
+            let seconds = if minute_only { "00" } else { second };
+            let datetime = format!("2026-12-25T{minute}:{seconds}+00:00");
+            doc.apply_clock_output(&clock.id, label, &datetime, true)
+                .unwrap();
+            let frame = doc.prepare_gpu_pending_for(*request, *owner, 1).unwrap();
+            if minute_only && second == "59" {
+                assert!(frame.is_none(), "seconds must not dirty the minute panel");
+                continue;
+            }
+            let frame = frame.expect("changed clock must repaint its own panel");
+            assert!(frame.input_regions.is_empty() && frame.interactive_region.is_none());
+            let pixels = paint(&frame);
+            if let Some(prior) = previous {
+                let width = frame.buffer_width as usize;
+                let columns = if minute_only {
+                    3 * width / 4..width
+                } else {
+                    width / 3..2 * width / 3
+                };
+                assert!(
+                    prior
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(pixels.as_chunks::<4>().0)
+                        .enumerate()
+                        .any(|(i, (a, b))| columns.contains(&(i % width))
+                            && a[0].abs_diff(b[0]) > 50),
+                    "missing clock change at {full} on surface {owner}"
+                );
+            }
+            *previous = Some(pixels);
+            doc.accept_gpu_frame(frame);
+            assert!(
+                doc.prepare_gpu_pending_for(*request, *owner, 1)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn standalone_duo_plans_only_repaint_when_their_clock_changes() {
+    check_duo_frames(|frame| {
+        CpuRenderSession::default()
+            .render_prepared_cpu(frame.prepared())
+            .unwrap()
+            .pixels
+    });
+}
+
+#[test]
+#[ignore = "requires a physical Vulkan or GLES adapter; run serially"]
+fn hardware_standalone_duo_interleaves_panel_updates() {
+    let mut gpu = VelloOffscreenRenderer::new(false).unwrap();
+    assert_ne!(gpu.info().device_type, "Cpu");
+    check_duo_frames(|frame| {
+        let reference = CpuRenderSession::default()
+            .render_prepared_cpu(frame.prepared())
+            .unwrap()
+            .pixels;
+        let actual = render_gpu_frame(&mut gpu, frame);
+        assert_tolerant_pixels(&reference, &actual, 4, 5.0);
+        actual
+    });
+    assert_eq!(gpu.statistics().frames_rendered, 5);
+    assert_eq!(gpu.statistics().fallback_requests, 0);
+}
+
 fn check_range_thumb_updates(mut paint: impl FnMut(&crate::LiveGpuPreparedFrame) -> Vec<u8>) {
     use super::super::partial::{DamageRenderDecision, select_damage_work};
 

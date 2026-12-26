@@ -12,8 +12,8 @@ The goal is to make it possible to build panels, launchers, widgets, overlays, n
 
 ## Try a clock panel
 
-With `htmshell-live` installed, run one of the two standalone files in a
-Wayland session with layer shell:
+With `htmshell-live` installed, run a standalone file in a Wayland session
+with layer shell:
 
 ```sh
 htmshell-live examples/single-file/clock.html
@@ -21,8 +21,10 @@ htmshell-live examples/single-file/clock.html
 
 The [minimal clock](examples/single-file/clock.html) centers local time in a
 click-through bar. [Meridian](examples/single-file/polished-clock.html)
-adds the date, UTC and a gradient. Each file contains its own CSS. No
-manifest or accompanying files are needed. Stop with Ctrl+C.
+adds the date, UTC and a gradient. To use both edges of the screen, try
+[Two panels](examples/single-file/two-panels.html) or
+[Meridian Duo](examples/single-file/meridian-duo.html). Each file contains
+its own CSS. No manifest or accompanying files are needed. Stop with Ctrl+C.
 See [running from source](docs/guide/running-from-source.md#run-a-single-html-file)
 if you haven't installed the executable.
 
@@ -56,10 +58,11 @@ Wayland compositor
 
 Feature and documentation [parity with Quickshell](docs/guide/from-quickshell.md) is a goal. HTMShell does
 not run Quickshell configurations. The authoring API, runtime, and supported
-CSS profile are experimental. A standalone HTML file defines one read-only
-panel per eligible output. A manifest adds an interactive panel and overlay
-pair in place of the standalone panel. Choose the [top or bottom edge](docs/guide/surfaces.md#panels)
-for all panels. An overlay can opt into [keyboard navigation](docs/guide/surfaces.md#keyboard-navigation)
+CSS profile are experimental. A standalone HTML file defines
+[one or two read-only panels](docs/guide/single-file.md#add-a-bottom-panel)
+per eligible output, one per edge (top or bottom). A manifest instead defines
+one [interactive panel](docs/guide/surfaces.md#panels) and one overlay per
+output. An overlay can opt into [keyboard navigation](docs/guide/surfaces.md#keyboard-navigation)
 for its action buttons without taking exclusive focus.
 
 Rendering uses one retained renderer-neutral scene with a CPU reference path.

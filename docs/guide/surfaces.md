@@ -1,9 +1,11 @@
 # Surfaces
 
-For a click-through panel without an overlay, use a
-[standalone HTML panel](../types/HTMShell/HtmlPanel.md). Its surface ID
-and placement go on one element in the body. It needs no buttons or status
-elements. The paired surfaces and controls below apply to manifests.
+For click-through panels without an overlay, use
+[standalone HTML](../types/HTMShell/HtmlPanel.md). Put the surface ID and
+placement on each panel element directly inside `body`. You can use
+[both edges in one file](single-file.md#add-a-bottom-panel), with independent
+heights and space reservations. No buttons or status elements are required.
+The paired surfaces and controls below apply to manifests.
 
 Manifest versions 1 and 2 define one panel template and one overlay template. HTMShell expands both templates for every eligible output. In schema version 2, each surface can authorize component inputs independently:
 
@@ -148,22 +150,23 @@ tree.
 
 ## Outputs and scaling
 
-`outputs: "all"` is the only current output policy. Output names are diagnostic labels, not persistent identifiers.
+Standalone panels appear on all eligible outputs. Manifests support only
+`outputs: "all"`. Output names are diagnostic labels, not persistent identifiers.
 
-New outputs receive a fresh panel and, for manifests, a fresh overlay.
+New outputs receive a fresh instance of each declared surface.
 Removing an output destroys only its instances. The process remains idle if
 no eligible output exists.
 
-For a manifest the host admits the panel and overlay as a pair for each output. If document
-preparation or initial role creation fails, or the pair would exceed a provider
-limit, neither instance is kept and existing outputs continue running. An
+The host admits all the surfaces for an output together. If document
+preparation or initial role creation fails, or the set would exceed a provider
+limit, none of those instances is kept and existing outputs continue running. An
 eligible output can be tried again on a later output event, such as disconnecting
 and reconnecting it. If the host rejects a layer-shell configure or a preferred
-fractional scale, it also retires both instances on that output and leaves
+fractional scale, it also retires the instances on that output and leaves
 other outputs running. HTMShell needs concrete dimensions and does not use
 the layer-shell hint that asks the client to choose a dimension. Recovery
 does not reconnect after losing the Wayland connection or retry on a timer.
 
-Manifest dimensions are logical pixels. When fractional-scale and viewporter are available, the compositor supplies a preferred scale and HTMShell renders a scaled physical buffer. Layout, input coordinates, and input regions remain logical. Without both protocols, only outputs advertising scale 1 are eligible. Other outputs are skipped, not forced to scale 1.
+Surface dimensions are logical pixels. When fractional-scale and viewporter are available, the compositor supplies a preferred scale and HTMShell renders a scaled physical buffer. Layout, input coordinates, and input regions remain logical. Without both protocols, only outputs advertising scale 1 are eligible. Other outputs are skipped, not forced to scale 1.
 
 See [`ShellManifest`](../types/HTMShell/ShellManifest.md), [`PanelSurface`](../types/HTMShell/PanelSurface.md), [`OverlaySurface`](../types/HTMShell/OverlaySurface.md), [resource-reference inputs](../types/HTMShell.Component/ResourceReferenceInput.md), and [state-reference inputs](../types/HTMShell.Component/StateReferenceInput.md).

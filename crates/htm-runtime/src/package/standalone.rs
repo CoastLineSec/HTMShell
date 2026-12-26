@@ -86,7 +86,7 @@ fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoad
             Some(&|tag, span| {
                 declarations
                     .borrow_mut()
-                    .inspect(tag, span.clone())
+                    .inspect(tag, span.clone(), &source)
                     .map_err(|error| located(&source, span.start, error))
             }),
         )
@@ -95,8 +95,8 @@ fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoad
     let parse_us = elapsed_us(started);
     let validation = Instant::now();
     let declarations = declarations.into_inner();
-    let positions = declarations.clock_positions(&source);
-    let (id, panel) = declarations.validate(&document, &source)?;
+    let positions = Arc::new(declarations.clock_positions(&source));
+    let panels = declarations.validate(&document, &source)?;
     let package_id = PackageId::compatibility("local.standalone".into())?;
     let package = Arc::new(ResolvedPackage {
         id: package_id.clone(),
@@ -113,37 +113,60 @@ fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoad
     let components = ComponentCatalog::empty();
     let component_resources = ComponentResourceCatalog::default();
     let component_styles = ComponentStyleCatalog::empty();
-    let owner = SurfaceResourceOwner::new(package_id.clone(), id.clone());
-    let prepared = prepare_parsed_root_document(
-        &document,
-        name,
-        &package,
-        &components,
-        &component_resources,
-        None,
-        RootSurfaceAssignmentContext::new(&owner, &[], &[], &[]),
-    )?;
-    let surface = SurfaceTemplate {
-        profile: SurfaceProfile::Standalone(Arc::new(positions)),
-        resource_owner: owner,
-        state_reference_owner: SurfaceStateReferenceOwner::new(package_id.clone(), id.clone()),
-        action_reference_owner: SurfaceActionReferenceOwner::new(package_id, id.clone()),
-        resources: Arc::default(),
-        state_references: Arc::default(),
-        action_references: Arc::default(),
-        document: name.into(),
-        canonical_document: root.join(name),
-        html: source,
-        prepared_document: Some(Arc::new(prepared)),
-        outputs: OutputScope::All,
-        preset: SurfacePreset::Panel(panel),
-        namespace: format!("htmshell-standalone-{id}"),
-        id,
-    };
+    let mut surfaces = Vec::with_capacity(panels.len());
+    // A single panel already owns the entire document, including body
+    // whitespace that can be significant under white-space: pre.
+    let project = panels.len() > 1;
+    let mut remaining_nodes = crate::MAX_COMPONENT_EXPANDED_NODES;
+    for PanelRoot { id, panel, child } in panels {
+        let owner = SurfaceResourceOwner::new(package_id.clone(), id.clone());
+        let prepared = prepare_parsed_root_document(
+            &document,
+            name,
+            &package,
+            &components,
+            &component_resources,
+            None,
+            RootSurfaceAssignmentContext::standalone(&owner, project.then_some(child)),
+        )?;
+        // The shared head, including styles, is instantiated in each DOM.
+        // Account for those nodes each time, but read the source only once.
+        remaining_nodes = remaining_nodes
+            .checked_sub(prepared.stats().expanded_nodes)
+            .ok_or_else(|| {
+                PackageLoadError::new(
+                    PackageErrorKind::ComponentExpandedNodeLimit,
+                    format!(
+                        "panels exceed {} nodes in total; shared head and document nodes count once per panel",
+                        crate::MAX_COMPONENT_EXPANDED_NODES
+                    ),
+                )
+            })?;
+        surfaces.push(SurfaceTemplate {
+            profile: SurfaceProfile::Standalone(Arc::clone(&positions)),
+            resource_owner: owner,
+            state_reference_owner: SurfaceStateReferenceOwner::new(package_id.clone(), id.clone()),
+            action_reference_owner: SurfaceActionReferenceOwner::new(
+                package_id.clone(),
+                id.clone(),
+            ),
+            resources: Arc::default(),
+            state_references: Arc::default(),
+            action_references: Arc::default(),
+            document: name.into(),
+            canonical_document: root.join(name),
+            html: Arc::clone(&source),
+            prepared_document: Some(Arc::new(prepared)),
+            outputs: OutputScope::All,
+            preset: SurfacePreset::Panel(panel),
+            namespace: format!("htmshell-standalone-{id}"),
+            id,
+        });
+    }
     let topology = ShellManifest {
         version: 1, // In-memory HTML profile revision, not a JSON schema.
         id: "standalone".into(),
-        surfaces: vec![surface],
+        surfaces,
     };
     let source_inventory = collect_package_source_inventory(
         &root,
@@ -172,10 +195,15 @@ fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoad
     })
 }
 
-fn located(source: &str, byte: usize, mut error: PackageLoadError) -> PackageLoadError {
+fn location(source: &str, byte: usize) -> (usize, usize) {
     let prefix = &source[..source.floor_char_boundary(byte)];
     let line = prefix.bytes().filter(|b| *b == b'\n').count() + 1;
     let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    (line, column)
+}
+
+fn located(source: &str, byte: usize, mut error: PackageLoadError) -> PackageLoadError {
+    let (line, column) = location(source, byte);
     error.message = bounded_message(format!("{line}:{column}: {}", error.message));
     error
 }
@@ -183,9 +211,15 @@ fn located(source: &str, byte: usize, mut error: PackageLoadError) -> PackageLoa
 #[derive(Default)]
 struct Declarations {
     ids: BTreeMap<String, Range<usize>>,
-    panel: Option<(String, PanelTemplate)>,
+    panels: Vec<(String, PanelTemplate)>,
     styles: Vec<Range<usize>>,
     clocks: BTreeSet<String>,
+}
+
+struct PanelRoot {
+    id: String,
+    panel: PanelTemplate,
+    child: usize,
 }
 
 fn check_css(css: &str) -> Result<(), PackageLoadError> {
@@ -234,7 +268,12 @@ impl Declarations {
             .collect()
     }
 
-    fn inspect(&mut self, tag: &Tag, span: Range<usize>) -> Result<(), PackageLoadError> {
+    fn inspect(
+        &mut self,
+        tag: &Tag,
+        span: Range<usize>,
+        source: &str,
+    ) -> Result<(), PackageLoadError> {
         let name = tag.name.as_ref();
         if tag.had_duplicate_attributes {
             return Err(invalid(format!(
@@ -250,12 +289,16 @@ impl Declarations {
         let surface = attr(SURFACE);
         let clock = attr(CLOCK);
         let id = attr("id");
-        if let Some(id) = id
-            && (id.is_empty() || self.ids.insert(id.to_owned(), span.clone()).is_some())
-        {
-            return Err(invalid(format!(
-                "give <{name}> a nonempty unique id; found `{id}`"
-            )));
+        if let Some(id) = id {
+            if id.is_empty() {
+                return Err(invalid(format!("give <{name}> a nonempty unique id")));
+            }
+            if let Some(first) = self.ids.insert(id.to_owned(), span.clone()) {
+                let (line, column) = location(source, first.start);
+                return Err(invalid(format!(
+                    "give <{name}> a unique id; `{id}` was already declared at {line}:{column}"
+                )));
+            }
         }
         if name.starts_with("htm-") {
             return Err(invalid(
@@ -366,11 +409,6 @@ impl Declarations {
         }
 
         if let Some(role) = surface {
-            if self.panel.is_some() {
-                return Err(invalid(
-                    "only one panel is supported per HTML file; remove the second data-htm-surface",
-                ));
-            }
             if role != "panel"
                 || !matches!(
                     name,
@@ -398,7 +436,25 @@ impl Declarations {
                 .unwrap_or("true")
                 .parse::<bool>()
                 .map_err(|_| invalid("data-htm-reserve-space must be true or false"))?;
-            self.panel = Some((
+            // Placement is an admission policy, not a limit on the host's
+            // surface collection. All standalone panels currently overlap in
+            // output scope, regardless of their space reservation.
+            if let Some((other, _)) = self.panels.iter().find(|(_, p)| p.edge == edge) {
+                let (line, column) = location(source, self.ids[other].start);
+                let (edge_name, opposite) = match edge {
+                    PanelEdge::Top => ("top", "bottom"),
+                    PanelEdge::Bottom => ("bottom", "top"),
+                };
+                let fix = if self.panels.iter().any(|(_, panel)| panel.edge != edge) {
+                    "only one top and one bottom panel are supported; remove a panel".to_owned()
+                } else {
+                    format!("set data-htm-edge=\"{opposite}\" on one panel")
+                };
+                return Err(invalid(format!(
+                    "panel #{id} conflicts with #{other} at {line}:{column} on the {edge_name} edge; {fix}"
+                )));
+            }
+            self.panels.push((
                 id.to_owned(),
                 PanelTemplate {
                     edge,
@@ -434,18 +490,32 @@ impl Declarations {
         mut self,
         document: &HtmlDocument,
         source: &str,
-    ) -> Result<(String, PanelTemplate), PackageLoadError> {
-        let panel = self.panel.take().ok_or_else(|| {
-            invalid("missing panel; add <header id=\"bar\" data-htm-surface=\"panel\"> inside body")
-        })?;
-        let at_panel = |message: &str| located(source, self.ids[&panel.0].start, invalid(message));
+    ) -> Result<Vec<PanelRoot>, PackageLoadError> {
+        if self.panels.is_empty() {
+            return Err(invalid(
+                "missing panel; add <header id=\"bar\" data-htm-surface=\"panel\"> inside body",
+            ));
+        }
+        // Bound the whole parsed source, not just each projected document.
+        crate::adapter::validate_document_limits(document)
+            .map_err(|error| invalid(error.to_string()))?;
         let body = document
             .query_selector("body")
             .ok()
             .flatten()
             .and_then(|slot| document.get_node(slot))
-            .ok_or_else(|| at_panel("place the panel inside body"))?;
-        let mut found = false;
+            .ok_or_else(|| invalid("place panels inside body"))?;
+        let mut roots = Vec::with_capacity(self.panels.len());
+        let mut declarations = self.panels.into_iter();
+        let misplaced = |id: &str| {
+            located(
+                source,
+                self.ids[id].start,
+                invalid(format!(
+                    "make panel #{id} a direct child of body; do not nest panels"
+                )),
+            )
+        };
         for &child in &body.children {
             let node = document.get_node(child).expect("parsed child");
             match &node.data {
@@ -454,28 +524,45 @@ impl Declarations {
                 NodeData::Element(e)
                     if e.attrs().iter().any(|a| a.name.local.as_ref() == SURFACE) =>
                 {
-                    if found {
-                        return Err(at_panel("only one panel can be declared"));
+                    let (id, panel) = declarations
+                        .next()
+                        .ok_or_else(|| invalid("unexpected panel after HTML recovery"))?;
+                    if e.attr(blitz_dom::local_name!("id")) != Some(id.as_str()) {
+                        return Err(misplaced(&id));
                     }
-                    found = true;
+                    roots.push(PanelRoot { id, panel, child });
                 }
                 _ => {
-                    return Err(at_panel(
-                        "make the panel the only direct child of body; put all visible content inside it and styles in head",
+                    return Err(invalid(
+                        "only panels can be direct children of body; put visible content inside a panel and styles in head",
                     ));
                 }
             }
         }
-        if !found {
-            return Err(at_panel("panel must be a direct child of body"));
+        if let Some((id, _)) = declarations.next() {
+            return Err(misplaced(&id));
         }
 
         let mut styles = self.styles.iter();
+        let mut recovered_ids = BTreeSet::new();
         let mut stack = vec![(0, false)];
         while let Some((id, in_head)) = stack.pop() {
             let node = document.get_node(id).expect("parsed node");
             let mut head = false;
             if let Some(element) = node.element_data() {
+                // The tree builder can clone a formatting element while
+                // repairing crossed tags, even with unique authored IDs.
+                if let Some(id) = element.attr(blitz_dom::local_name!("id"))
+                    && !recovered_ids.insert(id)
+                {
+                    return Err(located(
+                        source,
+                        self.ids[id].start,
+                        invalid(format!(
+                            "HTML recovery duplicated id `{id}`; check for misnested tags"
+                        )),
+                    ));
+                }
                 match element.name.local.as_ref() {
                     "head" => head = true,
                     "style" => {
@@ -521,7 +608,7 @@ impl Declarations {
                 invalid("place style elements inside head"),
             ));
         }
-        Ok(panel)
+        Ok(roots)
     }
 }
 

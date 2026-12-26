@@ -142,7 +142,7 @@ impl Keys {
     fn counts(&self) -> [u64; 2] {
         std::array::from_fn(|i| {
             self.state.output_instances[i]
-                .shared
+                .shared()
                 .overlay_activation_count
         })
     }
@@ -232,8 +232,8 @@ fn mapped_overlay_keys_use_xkb_and_one_press_per_action_on_the_focused_output() 
     k.tap(ENTER);
     assert_eq!(k.counts(), [2, 1]);
     k.tap(ESC);
-    assert!(k.state.output_instances[0].shared.overlay_open);
-    assert!(!k.state.output_instances[1].shared.overlay_open);
+    assert!(k.state.output_instances[0].shared().overlay_open);
+    assert!(!k.state.output_instances[1].shared().overlay_open);
     k.tap(TAB);
     k.tap(SPACE);
     let closed = &k.state.surfaces[3];
@@ -264,7 +264,7 @@ fn leave_invalid_map_and_retired_keyboard_cannot_activate_a_selection() {
     k.enter(1, &[]);
     k.tap(ENTER);
     assert_eq!(k.counts(), [0, 0]);
-    assert!(k.state.output_instances[0].shared.overlay_open);
+    assert!(k.state.output_instances[0].shared().overlay_open);
     k.tap(TAB);
     k.tap(TAB);
     k.enter(0, &[]); // An ineligible surface must not retain the old focus.
@@ -281,7 +281,7 @@ fn leave_invalid_map_and_retired_keyboard_cannot_activate_a_selection() {
     k.tap(ENTER);
     k.tap(ESC);
     assert_eq!(k.counts(), [0, 0]);
-    assert!(k.state.output_instances[0].shared.overlay_open);
+    assert!(k.state.output_instances[0].shared().overlay_open);
 }
 
 #[test]
@@ -293,7 +293,7 @@ fn replacement_and_output_retirement_do_not_inherit_the_keyboard_target() {
     let next = k.state.prepare_replacement().unwrap();
     k.state.commit_replacement(next).unwrap();
     k.tap(ESC); // still awaiting the first commit of the new document
-    assert!(k.state.output_instances[0].shared.overlay_open);
+    assert!(k.state.output_instances[0].shared().overlay_open);
     k.state.surfaces[1].awaiting_replacement_commit = false;
     k.tap(ENTER);
     assert_eq!(k.counts(), [0, 0]);
@@ -305,9 +305,11 @@ fn replacement_and_output_retirement_do_not_inherit_the_keyboard_target() {
         .registry_event(&mut k.state, wl_registry::Event::GlobalRemove { name: 42 });
     k.tap(ESC);
     assert_eq!(k.state.output_instances.len(), 1);
-    assert!(k.state.output_instances[0].shared.overlay_open);
+    assert!(k.state.output_instances[0].shared().overlay_open);
     assert_eq!(
-        k.state.output_instances[0].shared.overlay_activation_count,
+        k.state.output_instances[0]
+            .shared()
+            .overlay_activation_count,
         0
     );
 }

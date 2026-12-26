@@ -13,6 +13,7 @@ Follow the [step-by-step guide](guide/README.md) or go directly to a topic:
 - [Running from source](guide/running-from-source.md)
 - [Local install and rollback](guide/running-from-source.md#local-install-and-rollback)
 - [Build a clock panel in one HTML file](guide/single-file.md)
+- [Add a second panel with a shared theme](guide/single-file.md#add-a-bottom-panel)
 - [Create a panel and overlay package](guide/first-shell.md)
 - [Lay out a panel and an overlay](guide/layout.md)
 - [Local packages](guide/packages.md)

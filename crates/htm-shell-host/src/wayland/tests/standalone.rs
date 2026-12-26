@@ -1,5 +1,5 @@
 //! Standalone HTML takes the normal admission, rendering and teardown paths,
-//! with one real panel per output and no dependency on an input device.
+//! with one independent role per template and no dependency on an input device.
 use super::*;
 
 pub(super) const HTML: &str = r#"<!doctype html><html><head>
@@ -9,9 +9,13 @@ pub(super) const HTML: &str = r#"<!doctype html><html><head>
 </header></body></html>"#;
 
 pub(super) fn options() -> (TestPackage, ManifestHostOptions) {
+    options_for(HTML)
+}
+
+pub(super) fn options_for(html: &str) -> (TestPackage, ManifestHostOptions) {
     let fixture = TestPackage::new("standalone-panel");
     let path = fixture.0.join("desktop.html");
-    std::fs::write(&path, HTML).unwrap();
+    std::fs::write(&path, html).unwrap();
     let manifest = ValidatedManifest::load_html(path).unwrap();
     assert!(manifest.is_standalone());
     (
@@ -29,7 +33,11 @@ pub(super) fn options() -> (TestPackage, ManifestHostOptions) {
 }
 
 fn session() -> (TestPackage, LayerEventFixture, State) {
-    let (fixture, options) = options();
+    session_for(HTML)
+}
+
+fn session_for(html: &str) -> (TestPackage, LayerEventFixture, State) {
+    let (fixture, options) = options_for(html);
     let session = SessionOptions::for_manifest(options).unwrap();
     assert!(!session.needs_input());
     let mut state = State::new(session, Instant::now(), 0);
@@ -180,6 +188,248 @@ fn standalone_panel_tracks_only_declared_owners_through_scale_and_replug() {
     assert!(state.clock.poll_fd().is_none());
 }
 
+const DUO: &str = include_str!("../../../../../examples/single-file/meridian-duo.html");
+
+#[test]
+fn standalone_two_panels_have_independent_scale_callbacks_and_output_lifetimes() {
+    let (_fixture, events, mut state) = session_for(DUO);
+    let outputs = [40, 41, 42].map(|name| events.advertise(&mut state, name));
+    let summary = state.manifest_summary();
+    assert_eq!(summary.peak_runtime_documents, 6);
+    assert_eq!(summary.clock.declarations, 6);
+    assert_eq!(summary.clock.subscribers, 6);
+    assert_eq!(summary.clock.timer_descriptors, 1);
+    assert_eq!(summary.active_outputs.len(), 3);
+    let mut owners = std::collections::BTreeSet::new();
+    for output in &summary.active_outputs {
+        assert!(output.panel.is_none() && output.overlay.is_none());
+        assert_eq!(output.surfaces.len(), 2);
+        for (kind, panel) in &output.surfaces {
+            assert_eq!(*kind, TemplateKind::Panel);
+            assert_eq!(panel.output_key, output.output_key);
+            assert!(owners.insert(panel.owner));
+        }
+    }
+
+    let qh = events.queue.handle();
+    for index in 0..state.surfaces.len() {
+        let surface = &state.surfaces[index];
+        let role = surface.layer_surface.clone().unwrap();
+        let scale = surface.fractional_scale.clone().unwrap();
+        let height = if surface.template_id == "bar" { 52 } else { 36 };
+        assert_eq!(surface.layer_placement().2, height);
+        events.configure(&mut state, &role, 1, 800, height);
+        events.preferred_scale(&mut state, &scale, if index == 1 { 150 } else { 120 });
+    }
+    state.maybe_render_all(&qh).unwrap();
+    let SessionOptions::Manifest(options) = &mut state.options else {
+        unreachable!()
+    };
+    options.exit_after_initial_frames = true;
+    for index in 0..state.surfaces.len() {
+        let surface = &state.surfaces[index];
+        assert!(state.running, "must wait for every initial callback");
+        assert_eq!(
+            surface.summary.buffer_width,
+            if index == 1 { 1000 } else { 800 }
+        );
+        let height = surface.layer_placement().2;
+        assert_eq!(
+            surface.summary.buffer_height,
+            if index == 1 { height * 5 / 4 } else { height }
+        );
+        state.on_frame_done(surface.owner, 1);
+    }
+    assert!(!state.running);
+    assert!(
+        state
+            .surfaces
+            .iter()
+            .all(|s| s.scheduler.decision(true, true) == ScheduleDecision::Idle)
+    );
+    let removed = state
+        .surfaces
+        .iter()
+        .filter(|s| s.output_key == outputs[1])
+        .map(|s| s.owner)
+        .collect::<Vec<_>>();
+    assert_eq!(removed.len(), 2);
+    events.registry_event(
+        &mut state,
+        wl_registry::Event::GlobalRemove {
+            name: outputs[1].global_name,
+        },
+    );
+    assert_eq!(state.clock.declaration_count(), 4);
+    for owner in removed {
+        assert!(owners.remove(&owner));
+        assert!(state.surface_index_by_owner(owner).is_none());
+        state.on_frame_done(owner, 1);
+    }
+    assert_eq!(state.stale_callbacks_contained, 2);
+    let restored = events.advertise(&mut state, outputs[1].global_name);
+    assert_ne!(restored, outputs[1]);
+    assert_eq!(state.surfaces.len(), 6);
+    assert_eq!(state.clock.declaration_count(), 6);
+    assert_eq!(state.clock.summary().timer_descriptors, 1);
+    assert!(
+        state
+            .surfaces
+            .iter()
+            .all(|s| owners.contains(&s.owner) == (s.output_key != restored))
+    );
+    for key in [outputs[2], restored, outputs[0]] {
+        state.destroy_output_instance(key);
+    }
+    assert_eq!(state.clock.subscriber_count(), 0);
+    assert!(state.clock.poll_fd().is_none());
+    assert!(state.surfaces.is_empty());
+}
+
+#[test]
+fn standalone_initial_exit_rechecks_after_pending_display_is_retired() {
+    let static_html = r#"<!doctype html><body>
+        <header id="north" data-htm-surface="panel">Top</header>
+        <footer id="south" data-htm-surface="panel" data-htm-edge="bottom">Bottom</footer>
+    </body>"#;
+    let (_fixture, events, mut state) = session_for(static_html);
+    let SessionOptions::Manifest(options) = &mut state.options else {
+        unreachable!()
+    };
+    options.exit_after_initial_frames = true;
+    state.finish_event_batch();
+    assert!(state.running, "no outputs yet");
+    let healthy = events.advertise(&mut state, 40);
+    let pending = events.advertise(&mut state, 41);
+    for i in 0..state.surfaces.len() {
+        let role = state.surfaces[i].layer_surface.clone().unwrap();
+        events.configure(&mut state, &role, 1, 800, 40);
+    }
+    state.maybe_render_all(&events.queue.handle()).unwrap();
+    assert!(state.clock.poll_fd().is_none());
+    for i in 0..state.surfaces.len() {
+        if state.surfaces[i].output_key == healthy {
+            state.on_frame_done(state.surfaces[i].owner, 1);
+        }
+    }
+    state.finish_event_batch();
+    assert!(state.running, "still waiting on the second display");
+    state.destroy_output_instance(pending);
+    state.finish_event_batch();
+    assert!(!state.running);
+    assert_eq!(state.surfaces.len(), 2);
+    assert!(
+        state
+            .surfaces
+            .iter()
+            .all(|s| s.summary.frame_callbacks == 1)
+    );
+}
+
+#[test]
+fn standalone_clock_batch_only_wakes_matching_panels() {
+    for html in [
+        include_str!("../../../../../examples/single-file/two-panels.html"),
+        DUO,
+    ] {
+        let (_fixture, events, mut state) = session_for(html);
+        for id in 40..43 {
+            events.advertise(&mut state, id);
+        }
+        let owner_count = state.surfaces.len();
+        assert_eq!(owner_count, 6);
+        for index in 0..owner_count {
+            let surface = &state.surfaces[index];
+            let role = surface.layer_surface.clone().unwrap();
+            let height = surface.layer_placement().2;
+            events.configure(&mut state, &role, 1, 800, height);
+        }
+        let qh = events.queue.handle();
+        state.maybe_render_all(&qh).unwrap();
+        for i in 0..owner_count {
+            state.on_frame_done(state.surfaces[i].owner, 1);
+        }
+        // Simulate a non-minute boundary with real document-specific IDs.
+        let update = ClockUpdate {
+            legacy: None,
+            declarations: state
+                .surfaces
+                .iter()
+                .filter(|s| s.template_id == "bar")
+                .map(|s| {
+                    let runtime = s.runtime.as_ref().unwrap();
+                    let clock = &runtime.clock_declarations()[0];
+                    crate::clock::ClockDeclarationUpdate {
+                        id: clock.id.clone(),
+                        display_text: "Tick".into(),
+                        datetime: "2026-10-15T12:34:56Z".into(),
+                        enabled: true,
+                        sequence: 100,
+                    }
+                })
+                .collect(),
+            sequence: 100,
+        };
+        assert_eq!(update.declarations.len(), 3);
+        let before = state.clock.summary();
+        state.fanout_clock_update(&update);
+        state.fanout_clock_update(&update);
+        let after = state.clock.summary();
+        assert_eq!(after.timer_descriptors, 1);
+        assert_eq!(
+            after.panel_frames_scheduled - before.panel_frames_scheduled,
+            3
+        );
+        state.maybe_render_all(&qh).unwrap();
+        for i in 0..owner_count {
+            let s = &state.surfaces[i];
+            if s.template_id == "bar" {
+                assert_eq!(s.summary.frames_committed, 2);
+                state.on_frame_done(s.owner, 1);
+            } else {
+                assert_eq!(s.summary.frames_committed, 1);
+                assert_eq!(s.summary.frame_callbacks, 1);
+            }
+        }
+        state.maybe_render_all(&qh).unwrap();
+        assert!(
+            state
+                .surfaces
+                .iter()
+                .all(|s| s.scheduler.decision(true, true) == ScheduleDecision::Idle)
+        );
+    }
+}
+
+#[test]
+fn standalone_second_role_failure_rolls_back_only_the_new_output() {
+    let (_fixture, _events, mut state) = session_for(DUO);
+    let healthy = add_test_output(&mut state, 40);
+    state
+        .create_manifest_output(healthy, model_role_creation)
+        .unwrap();
+    let next = add_test_output(&mut state, 41);
+    let mut attempted = 0;
+    let result = state.create_manifest_output(next, |state, owner| {
+        attempted += 1;
+        let created = model_role_creation(state, owner)?;
+        if attempted == 2 {
+            return Err(ShellHostError::Wayland("second role rejected".into()));
+        }
+        Ok(created)
+    });
+    assert!(result.is_err());
+    assert_eq!(attempted, 2);
+    assert_eq!(state.output_instances.len(), 1);
+    assert_eq!(state.surfaces.len(), 2);
+    assert!(state.surfaces.iter().all(|s| s.output_key == healthy));
+    assert_eq!(state.clock.summary().maximum_subscribers, 2);
+    state
+        .create_manifest_output(next, model_role_creation)
+        .unwrap();
+    assert_eq!(state.clock.declaration_count(), 4);
+}
+
 #[test]
 fn standalone_role_failure_does_not_publish_clock_demand_or_partial_output() {
     let (_fixture, _events, mut state) = session();
@@ -193,7 +443,7 @@ fn standalone_role_failure_does_not_publish_clock_demand_or_partial_output() {
     assert!(state.clock.poll_fd().is_none());
     state.reconcile_output_with_role_creation(key, model_role_creation);
     assert_eq!(state.clock.declaration_count(), 1);
-    let panel = state.output_instances[0].panel_owner;
+    let panel = state.output_instances[0].panel_owner();
     assert!(
         state
             .handle_manifest_action(panel, LiveAction::ToggleOverlay)

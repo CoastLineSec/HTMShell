@@ -6,7 +6,7 @@ dependencies are documented by [`HTMShell.Package`](../HTMShell.Package/README.m
 
 ## Types
 
-- [`HtmlPanel`](HtmlPanel.md): One self-contained, click-through panel.
+- [`HtmlPanel`](HtmlPanel.md): One or two click-through panels in a self-contained HTML file.
 - [`ShellManifest`](ShellManifest.md): Version 1 compatibility and version 2 package manifest.
 - [`PanelSurface`](PanelSurface.md): Persistent full-width panel at the top or bottom.
 - [`OverlaySurface`](OverlaySurface.md): Output-local transient overlay.

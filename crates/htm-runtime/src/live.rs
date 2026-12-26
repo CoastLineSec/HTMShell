@@ -1266,7 +1266,6 @@ impl LiveDocument {
     ) -> Result<Self, RuntimeError> {
         let package_root = snapshot.root_package().canonical_root().to_path_buf();
         let source = surface.canonical_document().to_path_buf();
-        let html = surface.html().to_owned();
         let prepared_document = surface
             .prepared_document()
             .ok_or_else(|| RuntimeError::InvalidPackage("surface lacks a prepared root".into()))?;
@@ -1285,7 +1284,7 @@ impl LiveDocument {
         Self::load_prepared(
             package_root,
             source,
-            html,
+            surface.html(),
             Some(Arc::clone(prepared_document)),
             Some(snapshot),
             kind,
@@ -1348,7 +1347,7 @@ impl LiveDocument {
         Self::load_prepared(
             package_root,
             source,
-            html,
+            &html,
             None,
             None,
             kind,
@@ -1363,7 +1362,7 @@ impl LiveDocument {
     fn load_prepared(
         package_root: PathBuf,
         source: PathBuf,
-        html: String,
+        html: &str,
         prepared_document: Option<Arc<crate::PreparedDocument>>,
         package_snapshot: Option<Arc<crate::PackageSnapshot>>,
         kind: LiveDocumentKind,
@@ -1430,7 +1429,7 @@ impl LiveDocument {
                 )
             }
             _ => (
-                HtmlDocument::from_html(&html, config),
+                HtmlDocument::from_html(html, config),
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),

@@ -49,7 +49,18 @@ The zone is `local` by default. Exact `UTC` and validated named IANA zones are s
 
 One process timer serves every declaration and output. Each sequence samples once, converts each active zone once, and reuses each identical format-zone result. Disabled clocks freeze and contribute no deadline. Closed retained documents update without requesting a frame.
 
+Each output has its own instance of every declared panel. For example,
+[Meridian Duo](../../../examples/single-file/meridian-duo.html) on three
+displays has six instances of `clock-text`, but only two format-zone
+combinations. At a second boundary within a minute, only the three local
+clocks change. The UTC panels need no frame for that update.
+
 ## Limitations
+
+Each standalone file or manifest document can declare up to 64 clocks.
+The process accepts up to 256 clock instances across all outputs, 128
+distinct formats and 64 distinct time zone settings. A disabled clock
+still counts toward these limits.
 
 Names and meridiem output use fixed English text. Locale selection, alarms, countdowns, relative time, runtime format or zone mutation, and general expressions are unavailable.
 

@@ -26,7 +26,7 @@ fn setup(version: u32) -> (TestPackage, State, LayerEventFixture, usize) {
         .bind(12, version, &events.queue.handle(), ());
     state.pointer = Some(seat.get_pointer(&events.queue.handle(), ()));
     state.seat = Some(seat);
-    let owner = state.output_instances[0].overlay_owner.unwrap();
+    let owner = state.output_instances[0].overlay_owner();
     let index = state.surface_index_by_owner(owner).unwrap();
     for surface in &mut state.surfaces {
         surface.mapped = true;
@@ -98,8 +98,14 @@ fn one_logical_displacement_per_frame_only_on_the_focused_output() {
     let owner = state.surfaces[index].owner;
     state.pointer_button(owner, true);
     state.pointer_button(owner, false);
-    assert_eq!(state.output_instances[0].shared.overlay_activation_count, 1);
-    assert_eq!(state.output_instances[1].shared.overlay_activation_count, 0);
+    assert_eq!(
+        state.output_instances[0].shared().overlay_activation_count,
+        1
+    );
+    assert_eq!(
+        state.output_instances[1].shared().overlay_activation_count,
+        0
+    );
 }
 
 #[test]

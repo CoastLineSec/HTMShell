@@ -122,9 +122,13 @@ fn replacement_rejects_removed_output_and_retired_snapshot() {
 fn replacement_preserves_open_state_and_activations_but_drops_a_press() {
     let (fixture, mut state) = recovery_fixture(true, 0, 0);
     output(&mut state, 11);
-    let overlay = state.output_instances[0].overlay_owner.unwrap();
+    let overlay = state.output_instances[0].overlay_owner();
     let index = state.surface_index_by_owner(overlay).unwrap();
-    state.output_instances[0].shared.overlay_activation_count = 7;
+    state.output_instances[0]
+        .legacy
+        .as_mut()
+        .unwrap()
+        .overlay_activation_count = 7;
     state.pointer_focus = Some(overlay);
     state.surfaces[index].configures.receive(620, 480);
     state.surfaces[index].mapped = true;
@@ -152,8 +156,11 @@ fn replacement_preserves_open_state_and_activations_but_drops_a_press() {
     state.commit_replacement(next).unwrap();
     state.pointer_button(overlay, false);
     assert_eq!(state.pointer_focus, Some(overlay));
-    assert_eq!(state.output_instances[0].shared.overlay_activation_count, 7);
-    assert!(state.output_instances[0].shared.overlay_open);
+    assert_eq!(
+        state.output_instances[0].shared().overlay_activation_count,
+        7
+    );
+    assert!(state.output_instances[0].shared().overlay_open);
     assert!(state.surfaces[index].mapped && state.surfaces[index].scheduler.dirty());
     let runtime = state.surfaces[index].runtime.as_mut().unwrap();
     assert_eq!(runtime.snapshot().unwrap().interaction.click_count, 0);
@@ -164,17 +171,23 @@ fn replacement_preserves_open_state_and_activations_but_drops_a_press() {
     // press. A NEW click needs no motion: the compositor kept pointer focus.
     state.surfaces[index].awaiting_replacement_commit = false;
     state.pointer_button(overlay, false);
-    assert_eq!(state.output_instances[0].shared.overlay_activation_count, 7);
+    assert_eq!(
+        state.output_instances[0].shared().overlay_activation_count,
+        7
+    );
     state.pointer_button(overlay, true);
     state.pointer_button(overlay, false);
-    assert_eq!(state.output_instances[0].shared.overlay_activation_count, 8);
+    assert_eq!(
+        state.output_instances[0].shared().overlay_activation_count,
+        8
+    );
 }
 
 #[test]
 fn replacement_restores_host_state_on_the_new_legacy_classes_only() {
     let (fixture, mut state) = recovery_fixture(true, 0, 0);
     output(&mut state, 11);
-    let owner = state.output_instances[0].panel_owner;
+    let owner = state.output_instances[0].panel_owner();
     let index = state.surface_index_by_owner(owner).unwrap();
     state.surfaces[index].configures.receive(400, 40);
     for (class, expected) in [("compact", [255, 0, 0, 255]), ("wide", [0, 255, 0, 255])] {
@@ -211,7 +224,7 @@ fn replacement_rehits_the_focused_point_not_the_previous_button() {
     let (fixture, mut state) = recovery_fixture(true, 0, 0);
     output(&mut state, 11);
     output(&mut state, 12);
-    let owner = state.output_instances[0].overlay_owner.unwrap();
+    let owner = state.output_instances[0].overlay_owner();
     let index = state.surface_index_by_owner(owner).unwrap();
     state.pointer_focus = Some(owner);
     state.surfaces[index].configures.receive(620, 480);
@@ -247,7 +260,8 @@ fn replacement_rehits_the_focused_point_not_the_previous_button() {
             state
                 .output_instances
                 .iter()
-                .all(|pair| pair.shared.overlay_activation_count == 0 && pair.shared.overlay_open)
+                .all(|pair| pair.shared().overlay_activation_count == 0
+                    && pair.shared().overlay_open)
         );
     }
 }
@@ -344,6 +358,82 @@ fn standalone_watch_tracks_only_the_entry_and_recovers_without_a_companion() {
     assert_eq!(state.clock.subscriber_count(), 0);
     assert!(state.clock.poll_fd().is_none());
     assert_eq!(watch.timeout(Instant::now()), None);
+}
+
+#[test]
+fn standalone_watch_swaps_all_six_documents_by_name_or_none() {
+    let top = r#"<header id="bar" data-htm-surface="panel"><time id="clock" data-htm-element="clock-text" data-htm-format="%H:%M"></time></header>"#;
+    let bottom = r#"<footer id="status" data-htm-surface="panel" data-htm-edge="bottom"><span id="caption">Old</span></footer>"#;
+    let html = format!("<!doctype html><body>{top}{bottom}</body>");
+    let (fixture, options) = super::standalone::options_for(&html);
+    let path = fixture.0.join("desktop.html");
+    let (mut state, mut watch) = start_watch(options);
+    output(&mut state, 19);
+    output(&mut state, 41);
+    let initial = serials(&state);
+    assert_eq!(initial.len(), 6);
+    let memberships = |state: &State| {
+        state
+            .surfaces
+            .iter()
+            .map(|s| (s.output_key, s.template_id.clone(), s.owner))
+            .collect::<Vec<_>>()
+    };
+    let slots = memberships(&state);
+    let active = Arc::clone(state.active_manifest().unwrap().snapshot());
+    let clock = state.clock.summary().generation;
+    state.surfaces[5].scheduler.frame_committed();
+    for edit in [
+        html.clone(),
+        html.replace("bottom", "top"),
+        html.replace("status", "renamed"),
+        html.replace(bottom, ""),
+        html.replace("id=\"status\"", "id=\"status\" data-htm-thickness=\"86\""),
+        html.replace("Old", "Bad").replace("%H:%M", "%"),
+    ] {
+        std::fs::write(&path, edit).unwrap();
+        drive(&mut watch, &mut state);
+        assert!(Arc::ptr_eq(
+            &active,
+            state.active_manifest().unwrap().snapshot()
+        ));
+        assert_eq!(serials(&state), initial);
+        assert_eq!(memberships(&state), slots);
+        assert_eq!(state.clock.summary().generation, clock);
+        assert_eq!(state.clock.declaration_count(), 3);
+    }
+
+    let corrected = format!("<!doctype html><body>{bottom}{top}</body>")
+        .replace("%H:%M", "%H:%M:%S")
+        .replace(
+            r#"<span id="caption">Old</span>"#,
+            r#"<time id="caption" data-htm-element="clock-text" data-htm-format="New %H:%M"></time>"#,
+        );
+    std::fs::write(&path, corrected).unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(generation(&state), 2);
+    assert_eq!(state.clock.summary().generation, clock + 1);
+    assert_eq!(state.clock.declaration_count(), 6);
+    assert_eq!(state.clock.summary().timer_descriptors, 1);
+    assert_eq!(memberships(&state), slots);
+    assert!(serials(&state).iter().all(|id| !initial.contains(id)));
+    for surface in &state.surfaces {
+        let runtime = surface.runtime.as_ref().unwrap();
+        match surface.template_id.as_str() {
+            "bar" => assert_eq!(runtime.element_text("clock").unwrap().len(), 8),
+            "status" => assert!(runtime.element_text("caption").unwrap().starts_with("New ")),
+            _ => unreachable!(),
+        }
+        assert!(surface.scheduler.dirty());
+        assert!(Arc::ptr_eq(
+            surface.package_snapshot.as_ref().unwrap(),
+            state.active_manifest().unwrap().snapshot()
+        ));
+    }
+    assert!(state.surfaces[5].scheduler.frame_callback_outstanding());
+    state.on_frame_done(state.surfaces[5].owner, 1);
+    assert!(state.surfaces[5].scheduler.dirty());
+    assert!(!state.surfaces[5].scheduler.frame_callback_outstanding());
 }
 
 #[test]

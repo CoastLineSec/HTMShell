@@ -49,8 +49,8 @@ fn bottom_panel_survives_scale_and_replug_without_cross_output_changes() {
     let events = LayerEventFixture::new(&mut state);
     let stable = events.advertise(&mut state, 41);
     let removed = events.advertise(&mut state, 42);
-    let stable_owner = state.output_instances[0].panel_owner;
-    let owner = state.output_instances[1].panel_owner;
+    let stable_owner = state.output_instances[0].panel_owner();
+    let owner = state.output_instances[1].panel_owner();
     let index = state.surface_index_by_owner(owner).unwrap();
     let role = state.surfaces[index].layer_surface.clone().unwrap();
     let scale = state.surfaces[index].fractional_scale.clone().unwrap();
@@ -83,7 +83,7 @@ fn bottom_panel_survives_scale_and_replug_without_cross_output_changes() {
     let restored = events.advertise(&mut state, removed.global_name);
     assert_ne!(removed, restored);
     assert_eq!(state.surfaces.len(), 4);
-    let next = state.output_instances[1].panel_owner;
+    let next = state.output_instances[1].panel_owner();
     assert_ne!(next, owner);
     // Late notifications belong to the old output, even with the same global name.
     events.preferred_scale(&mut state, &scale, 180);
@@ -97,7 +97,7 @@ fn bottom_panel_survives_scale_and_replug_without_cross_output_changes() {
         LIVE_SCALE_DENOMINATOR
     );
     assert_eq!(state.output_instances[0].key, stable);
-    assert_eq!(state.output_instances[0].panel_owner, stable_owner);
+    assert_eq!(state.output_instances[0].panel_owner(), stable_owner);
     assert_eq!(state.stale_callbacks_contained, 1);
     assert_eq!(state.stale_scale_events_contained, 1);
 }

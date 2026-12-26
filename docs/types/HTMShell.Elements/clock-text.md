@@ -37,7 +37,9 @@ HTMShell owns the element's text, `datetime`, and `data-htm-state`. Authors must
 
 The format is compiled once. Text and attributes update incrementally from one sampled process instant. Configure, scale, clock updates, and overlay role recreation preserve element and document identity.
 
-Formats may produce at most 256 UTF-8 bytes. Each document may contain 64 clocks. Invalid formats, zones, booleans, tags, attributes, and target relationships reject document initialization.
+Formats may produce at most 256 UTF-8 bytes. Each document may contain 64 clocks.
+In standalone HTML this is a single limit across all panels in the file.
+Invalid formats, zones, booleans, tags, attributes, and target relationships reject document initialization.
 
 ## See also
 

@@ -369,130 +369,61 @@ fn run_entry(
             "output_{}_overlay_open={}",
             key.generation, output.overlay_open
         );
-        if let Some(panel) = &output.panel {
+        for (kind, surface) in &output.surfaces {
+            let (role, unique) = match kind {
+                htm_shell_host::SurfaceKind::Panel => ("panel", output.panel.is_some()),
+                htm_shell_host::SurfaceKind::Overlay => ("overlay", output.overlay.is_some()),
+            };
+            // Preserve existing single-role keys; identify independent panels
+            // by their stable template names, not their declaration positions.
+            let mut prefix = format!("output_{}_{role}", key.generation);
+            if !unique {
+                prefix.push('_');
+                prefix.push_str(&surface.template_id);
+            }
             println!(
-                "output_{}_panel_instance={} owner={}",
-                key.generation, panel.instance_generation, panel.owner
+                "{prefix}_instance={} owner={}",
+                surface.instance_generation, surface.owner
             );
+            println!("{prefix}_parse_count={}", surface.metrics.html_parse_count);
             println!(
-                "output_{}_panel_parse_count={}",
-                key.generation, panel.metrics.html_parse_count
+                "{prefix}_scale={}/{} fractional={} logical={}x{} physical={}x{} scale_commit_us={} scale_callback_us={}",
+                surface.metrics.preferred_scale_numerator,
+                surface.metrics.scale_denominator,
+                surface.metrics.fractional_viewport_active,
+                surface.metrics.logical_width,
+                surface.metrics.logical_height,
+                surface.metrics.buffer_width,
+                surface.metrics.buffer_height,
+                surface.metrics.last_scale_change_to_commit_us,
+                surface.metrics.last_scale_change_to_frame_callback_us
             );
+            println!("{prefix}_frames={}", surface.metrics.frames_committed);
+            println!("{prefix}_callbacks={}", surface.metrics.frame_callbacks);
+            println!("{prefix}_releases={}", surface.metrics.buffer_releases);
             println!(
-                "output_{}_panel_scale={}/{} fractional={} logical={}x{} physical={}x{} scale_commit_us={} scale_callback_us={}",
-                key.generation,
-                panel.metrics.preferred_scale_numerator,
-                panel.metrics.scale_denominator,
-                panel.metrics.fractional_viewport_active,
-                panel.metrics.logical_width,
-                panel.metrics.logical_height,
-                panel.metrics.buffer_width,
-                panel.metrics.buffer_height,
-                panel.metrics.last_scale_change_to_commit_us,
-                panel.metrics.last_scale_change_to_frame_callback_us
-            );
-            println!(
-                "output_{}_panel_frames={}",
-                key.generation, panel.metrics.frames_committed
-            );
-            println!(
-                "output_{}_panel_callbacks={}",
-                key.generation, panel.metrics.frame_callbacks
-            );
-            println!(
-                "output_{}_panel_releases={}",
-                key.generation, panel.metrics.buffer_releases
-            );
-            println!(
-                "output_{}_panel_allocations={}",
-                key.generation, panel.metrics.buffer_allocations
+                "{prefix}_allocations={}",
+                surface.metrics.buffer_allocations
             );
             println!(
-                "output_{}_panel_mapped_peak={}",
-                key.generation, panel.metrics.mapped_memory_peak
+                "{prefix}_mapped_peak={}",
+                surface.metrics.mapped_memory_peak
             );
             println!(
-                "output_{}_panel_busy_skips={} actions={}",
-                key.generation, panel.metrics.busy_buffer_skips, panel.metrics.action_count
+                "{prefix}_busy_skips={} actions={}",
+                surface.metrics.busy_buffer_skips, surface.metrics.action_count
             );
             println!(
-                "output_{}_panel_render_us={} pixel_conversion_us={}",
-                key.generation,
-                panel.metrics.last_render_us,
-                panel.metrics.last_pixel_conversion_us
+                "{prefix}_render_us={} pixel_conversion_us={}",
+                surface.metrics.last_render_us, surface.metrics.last_pixel_conversion_us
             );
             println!(
-                "output_{}_panel_pointer={}/{}/{}",
-                key.generation,
-                panel.metrics.pointer_enters,
-                panel.metrics.pointer_motions,
-                panel.metrics.pointer_buttons
+                "{prefix}_pointer={}/{}/{}",
+                surface.metrics.pointer_enters,
+                surface.metrics.pointer_motions,
+                surface.metrics.pointer_buttons
             );
-            print_built_in_metrics(&format!("output_{}_panel", key.generation), &panel.metrics);
-        }
-        if let Some(overlay) = &output.overlay {
-            println!(
-                "output_{}_overlay_instance={} owner={}",
-                key.generation, overlay.instance_generation, overlay.owner
-            );
-            println!(
-                "output_{}_overlay_parse_count={}",
-                key.generation, overlay.metrics.html_parse_count
-            );
-            println!(
-                "output_{}_overlay_scale={}/{} fractional={} logical={}x{} physical={}x{} scale_commit_us={} scale_callback_us={}",
-                key.generation,
-                overlay.metrics.preferred_scale_numerator,
-                overlay.metrics.scale_denominator,
-                overlay.metrics.fractional_viewport_active,
-                overlay.metrics.logical_width,
-                overlay.metrics.logical_height,
-                overlay.metrics.buffer_width,
-                overlay.metrics.buffer_height,
-                overlay.metrics.last_scale_change_to_commit_us,
-                overlay.metrics.last_scale_change_to_frame_callback_us
-            );
-            println!(
-                "output_{}_overlay_frames={}",
-                key.generation, overlay.metrics.frames_committed
-            );
-            println!(
-                "output_{}_overlay_callbacks={}",
-                key.generation, overlay.metrics.frame_callbacks
-            );
-            println!(
-                "output_{}_overlay_releases={}",
-                key.generation, overlay.metrics.buffer_releases
-            );
-            println!(
-                "output_{}_overlay_allocations={}",
-                key.generation, overlay.metrics.buffer_allocations
-            );
-            println!(
-                "output_{}_overlay_mapped_peak={}",
-                key.generation, overlay.metrics.mapped_memory_peak
-            );
-            println!(
-                "output_{}_overlay_busy_skips={} actions={}",
-                key.generation, overlay.metrics.busy_buffer_skips, overlay.metrics.action_count
-            );
-            println!(
-                "output_{}_overlay_render_us={} pixel_conversion_us={}",
-                key.generation,
-                overlay.metrics.last_render_us,
-                overlay.metrics.last_pixel_conversion_us
-            );
-            println!(
-                "output_{}_overlay_pointer={}/{}/{}",
-                key.generation,
-                overlay.metrics.pointer_enters,
-                overlay.metrics.pointer_motions,
-                overlay.metrics.pointer_buttons
-            );
-            print_built_in_metrics(
-                &format!("output_{}_overlay", key.generation),
-                &overlay.metrics,
-            );
+            print_built_in_metrics(&prefix, &surface.metrics);
         }
     }
     println!("peak_output_instances={}", summary.peak_output_instances);

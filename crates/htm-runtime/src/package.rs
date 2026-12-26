@@ -1452,6 +1452,20 @@ impl ValidatedManifest {
         self.snapshot.root_package().schema_source() == PackageSchemaSource::StandaloneHtml
     }
 
+    /// Standalone templates retain the same complete, immutable source bytes.
+    /// Comparing the entry once also covers shared styles and root reordering.
+    pub fn same_html_entry(&self, other: &Self) -> bool {
+        self.is_standalone()
+            && other.is_standalone()
+            && self.source == other.source
+            && self
+                .manifest
+                .surfaces
+                .first()
+                .zip(other.manifest.surfaces.first())
+                .is_some_and(|(a, b)| a.html() == b.html())
+    }
+
     /// Repeat the initial admission under newly installed directory watches.
     pub fn reload_live(&self) -> Result<Self, PackageLoadError> {
         self.read_generation(PackageSnapshotGeneration::FIRST)
@@ -1480,7 +1494,7 @@ impl ValidatedManifest {
         )
     }
 
-    /// Check both live templates before publishing the initial package.
+    /// Check every live template before publishing the initial package.
     pub fn load_live(path: impl AsRef<Path>) -> Result<Self, PackageLoadError> {
         Self::load_for(
             path.as_ref(),

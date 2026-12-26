@@ -24,7 +24,7 @@ fn session(limit: Option<u64>) -> (TestPackage, LayerEventFixture, State) {
 }
 
 fn close(state: &mut State, output: usize) {
-    let owner = state.output_instances[output].overlay_owner.unwrap();
+    let owner = state.output_instances[output].overlay_owner();
     let index = state.surface_index_by_owner(owner).unwrap();
     state.dispatch_action(index, LiveAction::CloseOverlay, None);
     assert!(state.failure.is_none());
@@ -50,7 +50,7 @@ fn final_close_exits_without_a_new_frame_on_either_output() {
 #[test]
 fn final_close_waits_for_dirty_work_and_callbacks_on_another_output() {
     let (_fixture, _events, mut state) = session(Some(1));
-    let owner = state.output_instances[1].panel_owner;
+    let owner = state.output_instances[1].panel_owner();
     let index = state.surface_index_by_owner(owner).unwrap();
     let role = state.surfaces[index].role_generation;
     state.surfaces[index].scheduler.mark_dirty();
@@ -69,7 +69,7 @@ fn final_close_waits_for_dirty_work_and_callbacks_on_another_output() {
 #[test]
 fn action_limit_exits_when_a_repaint_needs_no_commit() {
     let (_fixture, _events, mut state) = session(Some(1));
-    let owner = state.output_instances[0].panel_owner;
+    let owner = state.output_instances[0].panel_owner();
     let index = state.surface_index_by_owner(owner).unwrap();
     state.surfaces[index].scheduler.mark_dirty();
     close(&mut state, 0);
@@ -169,9 +169,9 @@ fn reject_overlay_presentation(
     state.shm = Some(events.registry.bind(5, 1, &qh, ()));
     events.advertise(&mut state, 42);
     let output = &state.output_instances[0];
-    let panel = state.surface_index_by_owner(output.panel_owner).unwrap();
+    let panel = state.surface_index_by_owner(output.panel_owner()).unwrap();
     let overlay = state
-        .surface_index_by_owner(output.overlay_owner.unwrap())
+        .surface_index_by_owner(output.overlay_owner())
         .unwrap();
     let panel_role = state.surfaces[panel].layer_surface.clone().unwrap();
     let role = state.surfaces[overlay].layer_surface.clone().unwrap();
@@ -203,7 +203,7 @@ fn reject_overlay_presentation(
 fn assert_presentation_failure(state: &State) {
     assert!(!state.running, "cannot wait for a failed presentation");
     let error = state.failure.as_deref().expect("must not report success");
-    let owner = state.output_instances[0].overlay_owner.unwrap();
+    let owner = state.output_instances[0].overlay_owner();
     assert!(
         error.contains(&format!("surface instance {owner}")),
         "{error}"
@@ -246,7 +246,7 @@ fn failed_presentation_stops_even_before_the_exit_condition_is_met() {
 fn unlimited_manifest_keeps_presenting_the_healthy_panel() {
     let (_fixture, events, mut state) = reject_overlay_presentation(false, |_| {});
     assert!(state.running && state.failure.is_none());
-    let owner = state.output_instances[0].panel_owner;
+    let owner = state.output_instances[0].panel_owner();
     let index = state.surface_index_by_owner(owner).unwrap();
     let role = state.surfaces[index].layer_surface.clone().unwrap();
     events.configure(&mut state, &role, 4, 1440, 40);

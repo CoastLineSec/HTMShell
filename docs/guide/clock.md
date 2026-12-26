@@ -59,4 +59,7 @@ All declarations share one process timer and one sampled instant per update sequ
 
 See the tracked [`formatted-clock`](../../examples/formatted-clock/shell.json) example, [`clock-text`](../types/HTMShell.Elements/clock-text.md), [clock actions](../types/HTMShell.Actions/Clock.md), and [clock service](../types/HTMShell.Services.Clock/Clock.md).
 
-Locale selection, translated names, alarms, countdowns, relative time, live format changes, and expressions are not supported.
+Edit the format in the source file and [reload](single-file.md#edit-and-recover)
+or restart to replace the declaration. There is no runtime action for changing
+the format. Locale selection, translated names, alarms, countdowns, relative
+time and expressions are not supported.

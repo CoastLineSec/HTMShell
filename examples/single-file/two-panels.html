@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Two panels</title>
+  <style>
+    html, body { margin: 0; height: 100%; }
+    header, footer {
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: white;
+      background: #162233;
+    }
+    footer { background: #283451; }
+  </style>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel">
+    <time id="local-time" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+  </header>
+  <footer id="status" data-htm-surface="panel" data-htm-edge="bottom"
+          data-htm-thickness="32" data-htm-reserve-space="false">
+    Studio
+  </footer>
+</body>
+</html>

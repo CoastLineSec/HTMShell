@@ -20,8 +20,8 @@ An incompatible edit leaves the running documents and their controls in place.
 
 | Entry point | What it checks | What happens when you edit a file |
 | --- | --- | --- |
-| [Single HTML file](../guide/single-file.md) with `--validate-live` | Checks a standalone panel and its clocks without a desktop | Run it again. No file watching or rendering. |
-| Single HTML file, live | Creates one passive panel per eligible output without an overlay | Restart or opt in to `--watch`. A rejected edit keeps the previous panel on every output. |
+| [Single HTML file](../guide/single-file.md) with `--validate-live` | Checks all panel declarations, edge conflicts and clocks without a desktop | Run it again. No file watching or rendering. |
+| Single HTML file, live | Creates one or two passive panels per eligible output without an overlay | Restart or opt in to `--watch`. A rejected edit keeps all previous panels on every output. |
 | Headless package | Renders the root `index.html` where present | Run it again. It does not host a panel or overlay. |
 | Manifest with `--validate-only` | Validates the local package graph and prepared roots | Run it again. It does not check all required live controls. |
 | Manifest with [`--validate-live`](../guide/running-from-source.md#validate-a-manifest) | Also checks both expanded live templates without a desktop or services | Run it again. It does not watch files or test a specific output. |

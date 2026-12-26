@@ -10,7 +10,9 @@ use crate::ShellHostError;
 use crate::buffer::{BufferData, BufferPoolStats, ShmBufferPool};
 use crate::clock::{ClockService, ClockServiceSummary, ClockUpdate};
 use crate::lifecycle::LayerLifecycle;
-use crate::manifest::{PanelEdge, PanelTemplate, SurfaceTemplate, ValidatedManifest};
+use crate::manifest::{
+    PanelEdge, PanelTemplate, SurfaceKind as TemplateKind, SurfaceTemplate, ValidatedManifest,
+};
 use crate::output::{OutputCatalog, OutputEligibility, OutputKey};
 use crate::pipewire::{PipeWireDemand, PipeWireSnapshot, PipeWireSource, duration_to_timespec};
 use crate::power::{
@@ -489,6 +491,9 @@ pub struct ManifestOutputHostSummary {
     pub overlay_activation_count: u64,
     pub output_ready_us: u64,
     pub first_panel_frame_us: u64,
+    /// Every admitted template on this output, including retained documents.
+    pub surfaces: Vec<(TemplateKind, ManifestSurfaceHostSummary)>,
+    /// Compatibility views, populated only when that role is unambiguous.
     pub panel: Option<ManifestSurfaceHostSummary>,
     pub overlay: Option<ManifestSurfaceHostSummary>,
 }
@@ -659,26 +664,56 @@ struct BoundOutput {
     advertised_at: Instant,
 }
 
+/// Stable membership is (output generation, template ID). The owner is the
+/// local handle for events; a reload changes the document, not the owner.
+#[derive(Debug, Clone)]
+struct OutputSurfaceSlot {
+    template_id: String,
+    kind: TemplateKind,
+    owner: u64,
+}
+
+/// A detached live document. Wayland roles and service subscriptions are
+/// staged separately so a rejected output never publishes a partial group.
+struct PendingSurface<'a> {
+    template: &'a SurfaceTemplate,
+    owner: u64,
+    kind: SurfaceKind,
+    generation: u64,
+    mapped: bool,
+    runtime: LiveDocument,
+}
+
 #[derive(Debug, Clone)]
 struct OutputShellInstance {
     key: OutputKey,
     diagnostic_label: String,
-    panel_owner: u64,
-    overlay_owner: Option<u64>,
-    shared: SharedShellState,
+    slots: Vec<OutputSurfaceSlot>,
+    // Only the existing paired manifest profile has shared overlay controls.
+    legacy: Option<SharedShellState>,
     created_at: Instant,
     output_ready_us: u64,
     first_panel_frame_us: u64,
 }
 
 impl OutputShellInstance {
-    fn require_overlay(&self) -> Result<u64, ShellHostError> {
-        self.overlay_owner
-            .ok_or_else(|| ShellHostError::Manifest("this output has no declared overlay".into()))
+    fn unique_owner(&self, kind: TemplateKind) -> Option<u64> {
+        let mut matches = self.slots.iter().filter(|slot| slot.kind == kind);
+        let owner = matches.next()?.owner;
+        matches.next().is_none().then_some(owner)
     }
 
-    fn owners(&self) -> impl Iterator<Item = u64> {
-        std::iter::once(self.panel_owner).chain(self.overlay_owner)
+    fn paired_controls(&mut self) -> Result<(u64, u64, &mut SharedShellState), ShellHostError> {
+        match (
+            self.unique_owner(TemplateKind::Panel),
+            self.unique_owner(TemplateKind::Overlay),
+            self.legacy.as_mut(),
+        ) {
+            (Some(panel), Some(overlay), Some(shared)) => Ok((panel, overlay, shared)),
+            _ => Err(ShellHostError::Manifest(
+                "no paired manifest controls for this output".into(),
+            )),
+        }
     }
 
     // Initial admission and watched replacement bind the same output-local
@@ -699,10 +734,9 @@ impl OutputShellInstance {
             owner,
             generation,
         )?;
-        if self.overlay_owner.is_none() {
+        let Some(shared) = &self.legacy else {
             return Ok(());
-        }
-        let shared = &self.shared;
+        };
         if template.panel().is_some() {
             runtime.update_panel_state(shared.overlay_open, &shared.last_action)?;
         } else {
@@ -2036,46 +2070,38 @@ impl State {
             .find(|bound| bound.key == key)
             .map(|bound| elapsed_us(bound.advertised_at))
             .unwrap_or_default();
-        let templates = &options.manifest.manifest().surfaces;
-        let panel = templates
-            .iter()
-            .find(|s| s.panel().is_some())
-            .ok_or_else(|| ShellHostError::Manifest("panel template is missing".into()))?;
-        let overlay = templates.iter().find(|s| s.overlay().is_some());
-        let overlay_open = overlay
-            .and_then(SurfaceTemplate::overlay)
-            .is_some_and(|preset| preset.initially_open);
-        let mut allocate_owner = || {
-            self.next_surface_owner = self
-                .next_surface_owner
-                .checked_add(1)
-                .ok_or_else(|| ShellHostError::Manifest("surface owner exhausted".into()))?;
-            Ok::<_, ShellHostError>(self.next_surface_owner)
-        };
+        // Preserve panel-first package diagnostics, but never use list
+        // position for routing, admission or replacement.
+        let mut templates: Vec<_> = options.manifest.manifest().surfaces.iter().collect();
+        templates.sort_by_key(|template| (template.kind() == TemplateKind::Overlay, template.id()));
         let mut instance = OutputShellInstance {
             key,
             diagnostic_label,
-            panel_owner: allocate_owner()?,
-            overlay_owner: overlay.map(|_| allocate_owner()).transpose()?,
-            shared: SharedShellState {
-                overlay_open,
+            slots: Vec::with_capacity(templates.len()),
+            legacy: (!options.manifest.is_standalone()).then(|| SharedShellState {
+                overlay_open: templates
+                    .iter()
+                    .any(|t| t.overlay().is_some_and(|o| o.initially_open)),
                 last_action: "Ready".into(),
                 ..SharedShellState::default()
-            },
+            }),
             created_at: Instant::now(),
             output_ready_us,
             first_panel_frame_us: 0,
         };
 
         // Prepare every declared document before creating any Wayland role.
-        // Keep panel-first ordering even if the manifest sorts by template id.
         let mut documents = Vec::with_capacity(templates.len());
-        for (owner, template) in instance.owners().zip(std::iter::once(panel).chain(overlay)) {
-            let kind = if template.panel().is_some() {
-                SurfaceKind::Panel
-            } else {
-                SurfaceKind::Overlay
+        for template in templates {
+            let kind = match template.kind() {
+                TemplateKind::Panel => SurfaceKind::Panel,
+                TemplateKind::Overlay => SurfaceKind::Overlay,
             };
+            self.next_surface_owner = self
+                .next_surface_owner
+                .checked_add(1)
+                .ok_or_else(|| ShellHostError::Manifest("surface owner exhausted".into()))?;
+            let owner = self.next_surface_owner;
             self.next_instance_generation = self
                 .next_instance_generation
                 .checked_add(1)
@@ -2096,38 +2122,50 @@ impl State {
                 LIVE_SCALE_DENOMINATOR,
                 PresentationProfile::Scale1,
             )?;
-            documents.push((owner, template, kind, generation, runtime));
-        }
-        for &(owner, template, kind, generation, _) in &documents {
-            self.stage_surface_for_output(
-                kind,
+            instance.slots.push(OutputSurfaceSlot {
+                template_id: template.id().into(),
+                kind: template.kind(),
                 owner,
+            });
+            let mapped = template.overlay().is_none_or(|o| o.initially_open);
+            documents.push(PendingSurface {
+                owner,
+                template,
+                kind,
+                generation,
+                mapped,
+                runtime,
+            });
+        }
+        for doc in &documents {
+            let template = doc.template;
+            self.stage_surface_for_output(
+                doc.kind,
+                doc.owner,
                 key,
                 options.manifest.package_root().to_path_buf(),
                 Some(template.document().to_path_buf()),
                 template.id(),
                 template.namespace(),
                 Some((template.id().into(), instance.diagnostic_label.clone())),
-                kind == SurfaceKind::Panel || overlay_open,
+                doc.mapped,
                 template.panel().cloned(),
             )
-            .instance_generation = generation;
+            .instance_generation = doc.generation;
         }
         // A bufferless role cannot present a frame. Don't install provider
         // demand until every initially mapped role has been staged.
-        for &(owner, _, kind, _, _) in &documents {
-            if (kind == SurfaceKind::Panel || overlay_open)
-                && let Err(error) = create_role(self, owner)
-            {
+        for doc in documents.iter().filter(|doc| doc.mapped) {
+            if let Err(error) = create_role(self, doc.owner) {
                 self.remove_output_surfaces(&instance);
                 return Err(error);
             }
         }
-        for (owner, _, _, _, runtime) in documents {
+        for doc in documents {
             let index = self
-                .surface_index_by_owner(owner)
+                .surface_index_by_owner(doc.owner)
                 .expect("staged surface must exist");
-            self.surfaces[index].runtime = Some(runtime);
+            self.surfaces[index].runtime = Some(doc.runtime);
             self.surfaces[index].package_snapshot = Some(Arc::clone(options.manifest.snapshot()));
         }
         if let Err(error) = self.reconcile_runtime_providers() {
@@ -2144,33 +2182,31 @@ impl State {
         }
         self.peak_output_instances = self.peak_output_instances.max(self.output_instances.len());
         self.peak_runtime_documents = self.peak_runtime_documents.max(self.surfaces.len());
-        self.maybe_stop_after_output_events();
         Ok(())
     }
 
-    fn maybe_stop_after_output_events(&mut self) {
-        let target = match &self.options {
-            SessionOptions::Manifest(options) => options.exit_after_output_events,
-            _ => None,
+    fn maybe_stop_when_outputs_ready(&mut self) {
+        let SessionOptions::Manifest(options) = &self.options else {
+            return;
         };
-        if target.is_some_and(|target| {
+        let events_reached = options.exit_after_output_events.is_some_and(|target| {
             self.output_additions.saturating_add(self.output_removals) >= target
-                && !self.output_instances.is_empty()
-                && self
-                    .surfaces
-                    .iter()
-                    .filter(|surface| surface.desired_mapped)
-                    .all(|surface| surface.summary.frame_callbacks > 0)
-        }) {
+        });
+        if (options.exit_after_initial_frames || events_reached)
+            && !self.output_instances.is_empty()
+            && self
+                .surfaces
+                .iter()
+                .all(|s| !s.desired_mapped || s.summary.frame_callbacks > 0)
+        {
             self.running = false;
         }
     }
 
     fn remove_output_surfaces(&mut self, instance: &OutputShellInstance) {
-        if let Some(owner) = instance.overlay_owner {
-            self.remove_surface_owner(owner);
+        for slot in instance.slots.iter().rev() {
+            self.remove_surface_owner(slot.owner);
         }
-        self.remove_surface_owner(instance.panel_owner);
     }
 
     fn destroy_output_instance(&mut self, key: OutputKey) {
@@ -3299,8 +3335,7 @@ impl State {
         let was_mapped = self.surfaces[index].mapped;
         let manifest_shared = self
             .output_instance_index_by_owner(owner)
-            .filter(|&group| self.output_instances[group].overlay_owner.is_some())
-            .map(|group| self.output_instances[group].shared.clone());
+            .and_then(|group| self.output_instances[group].legacy.clone());
         let shm = self
             .shm
             .as_ref()
@@ -4104,7 +4139,7 @@ impl State {
     fn output_instance_index_by_owner(&self, owner: u64) -> Option<usize> {
         self.output_instances
             .iter()
-            .position(|instance| instance.owners().any(|id| id == owner))
+            .position(|instance| instance.slots.iter().any(|slot| slot.owner == owner))
     }
 
     fn handle_manifest_action(
@@ -4115,19 +4150,19 @@ impl State {
         let group_index = self
             .output_instance_index_by_owner(owner)
             .ok_or_else(|| ShellHostError::Wayland(format!("surface instance {owner} is stale")))?;
-        let instance = &self.output_instances[group_index];
-        let overlay_owner = instance.require_overlay()?;
+        let (panel_owner, overlay_owner, shared) =
+            self.output_instances[group_index].paired_controls()?;
         validate_manifest_action_source(
             &action,
             owner,
-            instance.panel_owner,
+            panel_owner,
             overlay_owner,
-            instance.shared.overlay_open,
+            shared.overlay_open,
         )
         .map_err(|message| ShellHostError::Wayland(message.into()))?;
         match action {
             LiveAction::ToggleOverlay => {
-                if self.output_instances[group_index].shared.overlay_open {
+                if shared.overlay_open {
                     self.close_manifest_overlay(group_index, "Closed from panel")?;
                 } else {
                     self.open_manifest_overlay(group_index, "Opened from panel")?;
@@ -4137,17 +4172,10 @@ impl State {
                 self.close_manifest_overlay(group_index, "Closed from overlay")?;
             }
             LiveAction::ActivateOverlay => {
-                let (count, action, panel_owner) = {
-                    let instance = &mut self.output_instances[group_index];
-                    instance.shared.overlay_activation_count =
-                        instance.shared.overlay_activation_count.saturating_add(1);
-                    instance.shared.last_action = "Overlay state updated".into();
-                    (
-                        instance.shared.overlay_activation_count,
-                        instance.shared.last_action.clone(),
-                        instance.panel_owner,
-                    )
-                };
+                shared.overlay_activation_count = shared.overlay_activation_count.saturating_add(1);
+                shared.last_action = "Overlay state updated".into();
+                let count = shared.overlay_activation_count;
+                let action = shared.last_action.clone();
                 if let Some(index) = self.surface_index_by_owner(overlay_owner) {
                     let legacy_changed = self.surfaces[index]
                         .runtime
@@ -4193,6 +4221,9 @@ impl State {
                 self.running = false;
             }
         }
+        // The last pending initial callback may have belonged to a retired
+        // output. Already-idle panels will never send a replacement wakeup.
+        self.maybe_stop_when_outputs_ready();
         // A close or no-op repaint may leave no callback to wake the host.
         // Test all drain-based limits after rendering, before going to sleep.
         if self.manifest_limit_reached()
@@ -4231,16 +4262,15 @@ impl State {
         group_index: usize,
         action: &str,
     ) -> Result<(), ShellHostError> {
-        if self.output_instances[group_index].shared.overlay_open {
+        let (panel_owner, overlay_owner, shared) =
+            self.output_instances[group_index].paired_controls()?;
+        if shared.overlay_open {
             return Ok(());
         }
-        let instance = &mut self.output_instances[group_index];
-        let overlay_owner = instance.require_overlay()?;
-        instance.shared.overlay_open = true;
-        instance.shared.last_action = action.into();
-        let panel_owner = instance.panel_owner;
-        let count = instance.shared.overlay_activation_count;
-        let last_action = instance.shared.last_action.clone();
+        shared.overlay_open = true;
+        shared.last_action = action.into();
+        let count = shared.overlay_activation_count;
+        let last_action = shared.last_action.clone();
         let created = self.ensure_surface_role(overlay_owner)?;
         if let Some(index) = self.surface_index_by_owner(overlay_owner) {
             let configured = self.surfaces[index].configures.latest().is_some();
@@ -4273,15 +4303,14 @@ impl State {
         group_index: usize,
         action: &str,
     ) -> Result<(), ShellHostError> {
-        if !self.output_instances[group_index].shared.overlay_open {
+        let (panel_owner, overlay_owner, shared) =
+            self.output_instances[group_index].paired_controls()?;
+        if !shared.overlay_open {
             return Ok(());
         }
-        let instance = &mut self.output_instances[group_index];
-        let overlay_owner = instance.require_overlay()?;
-        instance.shared.overlay_open = false;
-        instance.shared.last_action = action.into();
-        let panel_owner = instance.panel_owner;
-        let last_action = instance.shared.last_action.clone();
+        shared.overlay_open = false;
+        shared.last_action = action.into();
+        let last_action = shared.last_action.clone();
         self.keyboard_unmap(overlay_owner);
         if self.pointer_focus == Some(overlay_owner) {
             self.clear_pointer_focus();
@@ -4356,7 +4385,9 @@ impl State {
         let Some(group_index) = self.output_instance_index_by_owner(owner) else {
             return Ok(false);
         };
-        let shared = self.output_instances[group_index].shared.clone();
+        let Some(shared) = self.output_instances[group_index].legacy.as_ref() else {
+            return Ok(false);
+        };
         let Some(index) = self.surface_index_by_owner(owner) else {
             return Ok(false);
         };
@@ -4626,22 +4657,7 @@ impl State {
         {
             self.running = false;
         }
-        if matches!(
-            &self.options,
-            SessionOptions::Manifest(ManifestHostOptions {
-                exit_after_initial_frames: true,
-                ..
-            })
-        ) && !self.output_instances.is_empty()
-            && self
-                .surfaces
-                .iter()
-                .filter(|surface| surface.desired_mapped)
-                .all(|surface| surface.summary.frame_callbacks > 0)
-        {
-            self.running = false;
-        }
-        self.maybe_stop_after_output_events();
+        self.maybe_stop_when_outputs_ready();
     }
 
     fn on_buffer_release(&mut self, owner: u64, id: u64) {
@@ -5040,15 +5056,33 @@ impl State {
                         }
                     })
                 };
+                let surfaces: Vec<_> = instance
+                    .slots
+                    .iter()
+                    .filter_map(|slot| {
+                        surface_summary(slot.owner).map(|summary| (slot.kind, summary))
+                    })
+                    .collect();
+                let unique = |kind| {
+                    let owner = instance.unique_owner(kind)?;
+                    surfaces
+                        .iter()
+                        .find(|(_, s)| s.owner == owner)
+                        .map(|(_, s)| s.clone())
+                };
                 ManifestOutputHostSummary {
                     output_key: Some(instance.key),
                     diagnostic_label: instance.diagnostic_label.clone(),
-                    overlay_open: instance.shared.overlay_open,
-                    overlay_activation_count: instance.shared.overlay_activation_count,
+                    overlay_open: instance.legacy.as_ref().is_some_and(|s| s.overlay_open),
+                    overlay_activation_count: instance
+                        .legacy
+                        .as_ref()
+                        .map_or(0, |s| s.overlay_activation_count),
                     output_ready_us: instance.output_ready_us,
                     first_panel_frame_us: instance.first_panel_frame_us,
-                    panel: surface_summary(instance.panel_owner),
-                    overlay: instance.overlay_owner.and_then(surface_summary),
+                    panel: unique(TemplateKind::Panel),
+                    overlay: unique(TemplateKind::Overlay),
+                    surfaces,
                 }
             })
             .collect();
@@ -5643,7 +5677,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     release_output(output.proxy);
                 }
                 state.output_removals = state.output_removals.saturating_add(1);
-                state.maybe_stop_after_output_events();
+                state.maybe_stop_when_outputs_ready();
                 if state.selected_output == Some(key) {
                     state.selected_output = None;
                     state.running = false;
@@ -6090,6 +6124,22 @@ mod tests {
     mod replacement;
     mod scroll;
     mod standalone;
+
+    impl OutputShellInstance {
+        fn panel_owner(&self) -> u64 {
+            self.unique_owner(TemplateKind::Panel)
+                .expect("one test panel")
+        }
+
+        fn overlay_owner(&self) -> u64 {
+            self.unique_owner(TemplateKind::Overlay)
+                .expect("one test overlay")
+        }
+
+        fn shared(&self) -> &SharedShellState {
+            self.legacy.as_ref().expect("paired test manifest")
+        }
+    }
     #[cfg(feature = "gpu-renderer")]
     #[test]
     fn callback_metadata_stays_with_its_surface_commit() {
@@ -6430,7 +6480,7 @@ mod tests {
         events.registry_event(&mut state, wl_registry::Event::GlobalRemove { name: 12 });
         assert!(state.pointer.is_none());
         let (seat, pointer) = advertise_seat(&mut state, 13);
-        let owner = state.output_instances[0].panel_owner;
+        let owner = state.output_instances[0].panel_owner();
         state.pointer_focus = Some(owner);
         let index = state.surface_index_by_owner(owner).unwrap();
         let motion = |state: &mut State, pointer| {
@@ -6468,9 +6518,9 @@ mod tests {
         let rejected = events.advertise(&mut state, 43);
         assert_eq!(state.output_additions, 2);
         assert_eq!(state.clock.subscriber_count(), 4);
-        let healthy_owner = state.output_instances[0].panel_owner;
-        let rejected_panel = state.output_instances[1].panel_owner;
-        let overlay = state.output_instances[1].overlay_owner.unwrap();
+        let healthy_owner = state.output_instances[0].panel_owner();
+        let rejected_panel = state.output_instances[1].panel_owner();
+        let overlay = state.output_instances[1].overlay_owner();
         let index = state.surface_index_by_owner(healthy_owner).unwrap();
         let healthy_role = state.surfaces[index].layer_surface.clone().unwrap();
         events.configure(&mut state, &healthy_role, 10, 1280, 40);
@@ -6532,7 +6582,7 @@ mod tests {
         assert_eq!(state.output_additions, 3);
         assert_eq!(state.output_removals, 1);
         assert_eq!(state.clock.subscriber_count(), 4);
-        let retried_panel = state.output_instances[1].panel_owner;
+        let retried_panel = state.output_instances[1].panel_owner();
         assert_ne!(retried_panel, rejected_panel);
         let index = state.surface_index_by_owner(retried_panel).unwrap();
         let retried_role = state.surfaces[index].layer_surface.clone().unwrap();
@@ -6574,7 +6624,7 @@ mod tests {
         let events = LayerEventFixture::new(&mut state);
         let healthy = events.advertise(&mut state, 42);
         let rejected = events.advertise(&mut state, 43);
-        let owner = state.output_instances[1].panel_owner;
+        let owner = state.output_instances[1].panel_owner();
         let index = state.surface_index_by_owner(owner).unwrap();
         let scale = state.surfaces[index].fractional_scale.clone().unwrap();
         events.preferred_scale(&mut state, &scale, 0);
@@ -6659,7 +6709,7 @@ mod tests {
         let candidate = add_test_output(&mut state, 50);
         state.reconcile_output_with_role_creation(healthy, model_role_creation);
         let group = state.output_instances[0].clone();
-        let index = state.surface_index_by_owner(group.panel_owner).unwrap();
+        let index = state.surface_index_by_owner(group.panel_owner()).unwrap();
         let panel = &mut state.surfaces[index];
         let runtime = panel.runtime.as_ref().unwrap();
         let document = runtime.document_identity();
@@ -6712,7 +6762,7 @@ mod tests {
         let retried = &state.output_instances[1];
         assert_eq!(retried.key, retry);
         for (owner, (failed_owner, failed_generation, _)) in
-            [retried.panel_owner, retried.overlay_owner.unwrap()]
+            [retried.panel_owner(), retried.overlay_owner()]
                 .into_iter()
                 .zip(&staged)
         {
@@ -6734,15 +6784,15 @@ mod tests {
         assert_eq!(state.output_additions, 2);
         assert_eq!(state.clock.subscriber_count(), 4);
 
-        let panel = &state.surfaces[state.surface_index_by_owner(group.panel_owner).unwrap()];
+        let panel = &state.surfaces[state.surface_index_by_owner(group.panel_owner()).unwrap()];
         assert_eq!(
             panel.runtime.as_ref().unwrap().document_identity(),
             document
         );
         assert_eq!(panel.summary.frame_callbacks, 0);
         assert!(panel.scheduler.frame_callback_outstanding());
-        state.on_frame_done(group.panel_owner, 1);
-        let panel = &state.surfaces[state.surface_index_by_owner(group.panel_owner).unwrap()];
+        state.on_frame_done(group.panel_owner(), 1);
+        let panel = &state.surfaces[state.surface_index_by_owner(group.panel_owner()).unwrap()];
         assert_eq!(panel.summary.frame_callbacks, 1);
         assert!(!panel.scheduler.frame_callback_outstanding());
         state.destroy_output_instance(retry);
@@ -6794,7 +6844,7 @@ mod tests {
         assert_eq!(state.output_instances.len(), 2);
         assert_eq!(state.output_additions, 3);
         assert_eq!(state.clock.declaration_count(), 208);
-        let overlay_owner = state.output_instances[1].overlay_owner.unwrap();
+        let overlay_owner = state.output_instances[1].overlay_owner();
         let overlay = &state.surfaces[state.surface_index_by_owner(overlay_owner).unwrap()];
         assert!(!overlay.desired_mapped);
         assert!(!overlay.scheduler.dirty() && !overlay.scheduler.frame_callback_outstanding());

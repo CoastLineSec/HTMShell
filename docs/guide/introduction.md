@@ -3,8 +3,8 @@
 Design your desktop like a website. Run it like a native application.
 
 Start with [one HTML file](single-file.md) for a read-only panel with
-embedded CSS and a native clock. Add a manifest when you need an interactive
-panel, an overlay or other services.
+embedded CSS and a native clock. You can [use both edges of the screen](single-file.md#add-a-bottom-panel)
+in that file. Choose a manifest for an interactive panel, an overlay or other services.
 
 An HTMShell package is a local directory with a manifest, HTML documents,
 CSS and optional assets:

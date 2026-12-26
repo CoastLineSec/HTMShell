@@ -97,7 +97,11 @@ cargo run -p htmshell-live --release --locked -- examples/single-file/clock.html
 ```
 
 Use `examples/single-file/polished-clock.html` for a design with local
-time, date and UTC. Substitute your own `desktop.html` to work on a copy.
+time, date and UTC. For [two panels](single-file.md#add-a-bottom-panel),
+substitute `examples/single-file/two-panels.html` or
+`examples/single-file/meridian-duo.html`. Validation should report
+`surface_templates=2`. On three eligible outputs that means six native
+panels. Substitute your own `desktop.html` to work on a copy.
 Pass `--watch` after the filename to [reload edits](single-file.md#edit-and-recover).
 Stop with Ctrl+C. Do not add `manifest` before an HTML entry.
 

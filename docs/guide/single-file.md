@@ -70,14 +70,64 @@ The first command should report `html_result=valid`, one template and
    `#162233` to `#382252` to try another background.
 
 Watch mode follows saves of this file, including a save that replaces it by
-rename. Keep the file's directory in place. Restart for changes to the
-surface ID, edge, height or space reservation. Normal launches don't watch
-for changes. Validation checks the panel declaration and clocks, not whether
+rename. Keep the file's directory in place. Normal launches don't watch
+for changes. Validation checks panel declarations and clocks, not whether
 every CSS property will paint as expected.
+
+| Edit | How to apply it |
+| --- | --- |
+| Change CSS, text, clock format or time zone | Save with `--watch` running. |
+| Add or remove a panel, rename its surface ID, change edge, thickness or space reservation | Stop and restart the shell. A watch run keeps the previous configuration. |
+
+## Add a bottom panel
+
+Stop the running example. In `desktop.html`, put this footer **after**
+`</header>` and before `</body>`:
+
+```html
+  <footer id="status" data-htm-surface="panel" data-htm-edge="bottom"
+          data-htm-thickness="32" data-htm-reserve-space="false">
+    Studio
+  </footer>
+```
+
+Change the CSS selector `header` to `header, footer`. Restart with
+`htmshell-live desktop.html --watch`. Look for the clock at the top and
+**Studio** at the bottom of each display. The top panel reserves 40 logical
+pixels. The bottom one is 32 pixels high and lets windows extend behind it.
+Clicks pass through both. With three eligible displays you get six panels.
+
+Placement comes from `data-htm-edge`, not the tag or its order. Omitting it
+means `top`, even on a footer. Only one panel per edge is supported. To try
+recovery, change `bottom` to `top` and change the shared background color
+in the same save. The conflict should leave **both** panels unchanged on
+every display. Restore `bottom` and save. Both backgrounds should update.
+
+## Share a theme, not a layout
+
+Put colors on `:root` and fonts on `body`. A shared class or selector list
+can style both panels. Use each panel's ID to customize just that panel.
+For example, add these rules to the end of the style block:
+
+```css
+:root { --accent: #97e6ef; }
+body { font-family: sans-serif; }
+header, footer { color: var(--accent); }
+#status { justify-content: flex-start; }
+```
+
+Each panel lays out its own contents, not the other panel. A selector such
+as `header + footer` won't match. Use `100vh` for the height of the current
+panel, not the whole monitor. See [how CSS is scoped](../types/HTMShell/HtmlPanel.md#shared-css).
+
+Change the clock to `%H:%M:%S`. The top panel updates every second, but that
+tick alone doesn't request a frame for the static footer. The
+[Clock service](../types/HTMShell.Services.Clock/Clock.md) shares one timer
+across all panels and displays.
 
 ## Try another design
 
-Copy either example anywhere, then run its filename as above:
+Copy any one of these files anywhere, then run its filename as above:
 
 - [Clock](../../examples/single-file/clock.html) is the exact file in this guide.
 - [Meridian](../../examples/single-file/polished-clock.html) uses a gradient,
@@ -85,11 +135,19 @@ Copy either example anywhere, then run its filename as above:
   the local time stays centered, and UTC appears on the right. The panel
   requests 52 logical pixels. Edit the gold and blue CSS variables to
   change the accents.
+- [Two panels](../../examples/single-file/two-panels.html) adds a static
+  footer below a clock that displays seconds.
+- [Meridian Duo](../../examples/single-file/meridian-duo.html) shares a
+  gradient and accent colors. A 52-pixel top grid centers local time with
+  seconds. A 36-pixel bottom flex row shows UTC on the right, changing
+  once a minute. Edit `--gold` to recolor the sun and the start of the
+  bottom rule together.
 
 ## Add controls or an overlay
 
 For buttons, other services, an overlay, external assets or reusable
-components, start with the [manifest walkthrough](first-shell.md). Copy
+components, start with the [manifest walkthrough](first-shell.md). A
+manifest defines one panel and one overlay, not two panels. Copy
 the `time` element into its panel, keeping its ID unique. You can keep
 the clock's CSS in a `style` block or move it to the package stylesheet.
 Move the native settings to the manifest's [panel entry](surfaces.md#panels):

@@ -7,6 +7,12 @@ fn panel(attrs: &str, content: &str) -> String {
     format!(r#"<header id="bar" data-htm-surface="panel" {attrs}>{content}</header>"#)
 }
 
+fn footer(content: &str) -> String {
+    format!(
+        r#"<footer id="status" data-htm-surface="panel" data-htm-edge="bottom" data-htm-thickness="32" data-htm-reserve-space="false">{content}</footer>"#
+    )
+}
+
 fn read(html: &str) -> Result<ValidatedManifest, PackageLoadError> {
     let fixture = Fixture::new();
     let path = fixture.root.join("desktop.html");
@@ -63,6 +69,172 @@ fn standalone_minimal_and_explicit_settings_share_the_existing_panel_domain() {
         assert!(shell.snapshot().root_package().manifest_source().is_none());
         shell.validate_for_live().unwrap();
     }
+}
+
+#[test]
+fn standalone_panels_share_one_source_but_only_instantiate_their_own_subtrees() {
+    let html = format!(
+        r#"<!doctype html><html lang="en">
+           <head><style>:root {{ --ink: white }}</style><style>.label {{ color: var(--ink) }}</style></head>
+           <body class="theme">{}<!-- separate native surfaces -->{}</body></html>"#,
+        footer("<span id=label class=label>Status</span>"),
+        panel("", CLOCK),
+    );
+    let shell = read(&html).unwrap();
+    let [bottom, top] = shell.manifest().surfaces.as_slice() else {
+        panic!("expected one template per panel");
+    };
+    assert_eq!((bottom.id(), top.id()), ("status", "bar"));
+    assert_eq!(bottom.panel().unwrap().edge, PanelEdge::Bottom);
+    assert_eq!(bottom.panel().unwrap().thickness, 32);
+    assert!(!bottom.panel().unwrap().reserve_space);
+    assert_eq!(top.panel().unwrap().edge, PanelEdge::Top);
+    assert!(top.panel().unwrap().reserve_space);
+    assert_ne!(bottom.namespace(), top.namespace());
+    assert_ne!(bottom.resource_owner(), top.resource_owner());
+    assert_eq!(shell.parse_count(), 1);
+    assert_eq!(shell.snapshot().source_inventory().len(), 1);
+    assert_eq!(shell.watch_inputs(), [PathBuf::from("desktop.html")].into());
+    assert!(Arc::ptr_eq(&bottom.html, &top.html));
+    assert_eq!(top.html(), html);
+
+    for (serial, selected, expected, excluded) in [
+        (
+            1,
+            bottom,
+            "body.theme > #status:only-child > #label",
+            "#time",
+        ),
+        (2, top, "body.theme > #bar:only-child > #time", "#label"),
+    ] {
+        let document = shell
+            .snapshot()
+            .instantiate_document(
+                selected.prepared_document().unwrap(),
+                serial,
+                structural_document_config("htm-package://candidate/desktop.html"),
+            )
+            .unwrap()
+            .document;
+        assert!(
+            document.query_selector(expected).unwrap().is_some(),
+            "{expected}"
+        );
+        assert!(
+            document.query_selector(excluded).unwrap().is_none(),
+            "{excluded}"
+        );
+        assert!(
+            document
+                .query_selector("html[lang=en] > head > style + style")
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn standalone_panels_reject_ambiguous_edges_and_duplicate_ids_with_both_locations() {
+    let first = panel("", "<span id=common>label</span>");
+    for (second, detail) in [
+        (footer("").replace("bottom", "top"), "top edge"),
+        (
+            footer("").replace(r#" data-htm-edge="bottom""#, ""),
+            "top edge",
+        ),
+        (footer("").replace("status", "bar"), "unique id"),
+    ] {
+        let error = read(&format!("\n  {first}\n    {second}"))
+            .unwrap_err()
+            .html_diagnostic();
+        assert!(
+            error.contains("desktop.html: 3:5:") && error.contains("2:3") && error.contains(detail),
+            "{error}"
+        );
+    }
+    let error = read(&format!("{first}{}", footer("<span id=common></span>"))).unwrap_err();
+    assert!(error.html_diagnostic().contains("unique id"));
+    let error = read(&format!(
+        "{}{}",
+        footer(""),
+        panel("data-htm-edge=bottom", "")
+    ))
+    .unwrap_err();
+    assert!(error.html_diagnostic().contains("bottom edge"));
+    let error = read(&format!(
+        "{first}{}<div id=extra data-htm-surface=panel></div>",
+        footer("")
+    ))
+    .unwrap_err();
+    assert!(
+        error
+            .html_diagnostic()
+            .contains("only one top and one bottom")
+    );
+}
+
+#[test]
+fn standalone_panels_must_remain_direct_siblings_in_the_recovered_tree() {
+    let top = panel("", "");
+    let bottom = footer("");
+    for html in [
+        panel("", &bottom),
+        format!("{top}<div>{bottom}</div>"),
+        format!("{top}stray text{bottom}"),
+        format!("{top}<p>{bottom}</p>"),
+        format!("{top}<table>{bottom}</table>"),
+        format!("{top}{}<div>other</div>", footer("")),
+        format!("{top}{}", footer("<b id=ink><p>nested</b>text</p>")),
+    ] {
+        assert!(read(&html).is_err(), "{html}");
+    }
+}
+
+#[test]
+fn standalone_shared_head_counts_against_the_aggregate_projection_limit() {
+    // Each projection contains document, html, head, body, the panel and
+    // shared head comments. A single new text node affects only the footer.
+    let limit = crate::MAX_COMPONENT_EXPANDED_NODES;
+    let common = "<!---->".repeat(limit / 2 - 5);
+    let document = |text: &str| {
+        format!(
+            "<head>{common}</head><body>{}{}</body>",
+            panel("", ""),
+            footer(text)
+        )
+    };
+    let shell = read(&document("")).unwrap();
+    assert_eq!(
+        shell
+            .manifest()
+            .surfaces
+            .iter()
+            .map(|s| s.prepared_document().unwrap().stats().expanded_nodes)
+            .sum::<usize>(),
+        limit,
+    );
+    let error = read(&document("x")).unwrap_err();
+    assert_eq!(error.kind(), PackageErrorKind::ComponentExpandedNodeLimit);
+    assert!(error.html_diagnostic().contains("in total"));
+}
+
+#[test]
+fn standalone_clock_budget_and_error_positions_are_file_wide() {
+    let clocks = (0..crate::MAX_CLOCK_DECLARATIONS_PER_DOCUMENT)
+        .map(|index| CLOCK.replace("id=\"time\"", &format!("id=\"clock-{index}\"")))
+        .collect::<Vec<_>>();
+    let split = clocks.len() / 2;
+    let top = panel("", &clocks[..split].concat());
+    let bottom = clocks[split..].concat();
+    read(&format!("{top}{}", footer(&bottom))).unwrap();
+    let error = read(&format!("{top}{}", footer(&format!("{bottom}{CLOCK}")))).unwrap_err();
+    assert!(error.html_diagnostic().contains("at most 64 clocks"));
+    let bad = CLOCK.replace("%H:%M", "%");
+    let error = read(&format!("{top}\n{}", footer(&format!("\n  {bad}")))).unwrap_err();
+    assert!(
+        error.html_diagnostic().contains("desktop.html:3:3"),
+        "{error}"
+    );
 }
 
 #[test]
