@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, Weak};
 mod literals;
 mod semantic_version;
 pub(crate) use literals::parse_component_input_default;
-use literals::parse_component_input_literal;
+pub(crate) use literals::parse_component_input_literal;
 use semantic_version::{SemanticVersionBuilder, SharedSemanticVersion};
 
 pub const MAX_COMPONENT_NAME_BYTES: usize = 64;
@@ -1913,6 +1913,7 @@ pub(crate) enum UnresolvedTemplateNode {
     },
     Use {
         reference: ComponentReference,
+        site: Option<crate::package::WidgetCallSite>,
         supplied_inputs: Vec<(ComponentInputName, String)>,
         children: Vec<UnresolvedInvocationChild>,
         source_ordinal: u32,
@@ -2919,70 +2920,16 @@ pub(crate) fn parse_component_source(
                         format!("component template `{name}` is declared more than once"),
                     ));
                 }
-                let mut ordinal = 0u32;
-                let mut source_node_count = 0usize;
-                let expected_definition = expected
-                    .get(&name)
-                    .expect("validated component export interface exists");
-                let context = ComponentNormalizationContext {
+                let definition = normalize_definition(
+                    &document,
+                    &node.children,
                     owner,
                     logical_source,
-                    definition_name: &name,
-                    inputs: &expected_definition.inputs,
-                    slots: &expected_definition.slots,
-                    resources: &expected_definition.resources,
-                };
-                let mut located_slots = BTreeSet::new();
-                let children = node
-                    .children
-                    .iter()
-                    .map(|child| {
-                        normalize_component_node(
-                            &document,
-                            *child,
-                            context,
-                            &mut ordinal,
-                            &mut source_node_count,
-                            &mut located_slots,
-                            ComponentContentMode::Definition,
-                        )
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                for declaration in expected_definition.slots.iter() {
-                    if !located_slots.contains(declaration.name()) {
-                        return Err(component_error(
-                            PackageErrorKind::ComponentSlotDefinitionMissing,
-                            owner,
-                            logical_source,
-                            format!(
-                                "component `{name}` declares slot `{}` but has no matching `<slot>`",
-                                declaration.name()
-                            ),
-                        ));
-                    }
-                }
-                if source_node_count > MAX_COMPONENT_SOURCE_NODES {
-                    return Err(component_error(
-                        PackageErrorKind::ComponentSourceNodeLimit,
-                        owner,
-                        logical_source,
-                        format!(
-                            "component `{name}` contains {source_node_count} source nodes; limit is {MAX_COMPONENT_SOURCE_NODES}"
-                        ),
-                    ));
-                }
-                definitions.insert(
-                    name.clone(),
-                    UnresolvedComponentDefinition {
-                        key: ComponentDefinitionKey::new(owner.clone(), name.clone()),
-                        logical_source: logical_source.to_owned(),
-                        nodes: children,
-                        source_node_count,
-                        inputs: Arc::clone(&expected_definition.inputs),
-                        slots: Arc::clone(&expected_definition.slots),
-                        resources: Arc::clone(&expected_definition.resources),
-                    },
-                );
+                    &name,
+                    &expected[&name],
+                    None,
+                )?;
+                definitions.insert(name, definition);
             }
             _ => {
                 return Err(component_error(
@@ -3005,6 +2952,82 @@ pub(crate) fn parse_component_source(
         }
     }
     Ok(definitions)
+}
+
+/// Declarations are counted against the definition's source limit even
+/// though they do not produce live nodes or take part in expansion.
+pub(crate) struct InlineDefinitionMetadata<'a> {
+    pub declaration_nodes: usize,
+    pub sites: &'a WidgetSites,
+}
+
+pub(crate) fn normalize_definition(
+    document: &HtmlDocument,
+    children: &[usize],
+    owner: &PackageId,
+    logical_source: &str,
+    name: &ComponentName,
+    expected_definition: &ExpectedComponentDefinition,
+    inline: Option<InlineDefinitionMetadata<'_>>,
+) -> Result<UnresolvedComponentDefinition, PackageLoadError> {
+    let mut ordinal = 0u32;
+    let mut source_node_count = inline.as_ref().map_or(0, |meta| meta.declaration_nodes);
+    let context = ComponentNormalizationContext {
+        owner,
+        logical_source,
+        definition_name: name,
+        sites: inline.map(|meta| meta.sites),
+        inputs: &expected_definition.inputs,
+        slots: &expected_definition.slots,
+        resources: &expected_definition.resources,
+    };
+    let mut located_slots = BTreeSet::new();
+    let children = children
+        .iter()
+        .map(|child| {
+            normalize_component_node(
+                document,
+                *child,
+                context,
+                &mut ordinal,
+                &mut source_node_count,
+                &mut located_slots,
+                ComponentContentMode::Definition,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for declaration in expected_definition.slots.iter() {
+        if !located_slots.contains(declaration.name()) {
+            return Err(component_error(
+                PackageErrorKind::ComponentSlotDefinitionMissing,
+                owner,
+                logical_source,
+                format!(
+                    "component `{name}` declares slot `{}` but has no matching `<slot>`",
+                    declaration.name()
+                ),
+            ));
+        }
+    }
+    if source_node_count > MAX_COMPONENT_SOURCE_NODES {
+        return Err(component_error(
+            PackageErrorKind::ComponentSourceNodeLimit,
+            owner,
+            logical_source,
+            format!(
+                "component `{name}` contains {source_node_count} source nodes; limit is {MAX_COMPONENT_SOURCE_NODES}"
+            ),
+        ));
+    }
+    Ok(UnresolvedComponentDefinition {
+        key: ComponentDefinitionKey::new(owner.clone(), name.clone()),
+        logical_source: logical_source.to_owned(),
+        nodes: children,
+        source_node_count,
+        inputs: Arc::clone(&expected_definition.inputs),
+        slots: Arc::clone(&expected_definition.slots),
+        resources: Arc::clone(&expected_definition.resources),
+    })
 }
 
 pub(crate) fn build_component_catalog(
@@ -3108,7 +3131,10 @@ pub(crate) fn build_component_catalog(
     })
 }
 
+type WidgetSites = BTreeMap<usize, crate::package::WidgetCallSite>;
+
 pub(crate) struct RootSurfaceAssignmentContext<'a> {
+    sites: Option<&'a WidgetSites>,
     resource_owner: Option<&'a SurfaceResourceOwner>,
     resources: &'a [ComponentResourceDeclaration],
     state_references: &'a [Arc<SurfaceStateReferenceAuthorization>],
@@ -3124,6 +3150,7 @@ impl<'a> RootSurfaceAssignmentContext<'a> {
         action_references: &'a [Arc<SurfaceActionReferenceAuthorization>],
     ) -> Self {
         Self {
+            sites: None,
             resource_owner: Some(resource_owner),
             resources,
             state_references,
@@ -3137,8 +3164,10 @@ impl<'a> RootSurfaceAssignmentContext<'a> {
     pub(crate) const fn standalone(
         owner: &'a SurfaceResourceOwner,
         body_child: Option<usize>,
+        sites: &'a WidgetSites,
     ) -> Self {
         Self {
+            sites: Some(sites),
             resource_owner: Some(owner),
             body_child,
             ..Self::headless()
@@ -3147,6 +3176,7 @@ impl<'a> RootSurfaceAssignmentContext<'a> {
 
     pub(crate) const fn headless() -> Self {
         Self {
+            sites: None,
             resource_owner: None,
             resources: &[],
             state_references: &[],
@@ -3216,6 +3246,7 @@ pub(crate) fn prepare_parsed_root_document(
         has_component_repeat_prototypes: false,
     };
     let context = RootNormalizationContext {
+        sites: surface.sites,
         logical_path,
         owner,
         catalog,
@@ -3290,6 +3321,7 @@ enum RootContentMode {
 
 #[derive(Clone, Copy)]
 struct RootNormalizationContext<'a> {
+    sites: Option<&'a WidgetSites>,
     logical_path: &'a str,
     owner: &'a ResolvedPackage,
     catalog: &'a ComponentCatalog,
@@ -3305,6 +3337,7 @@ struct ComponentNormalizationContext<'a> {
     owner: &'a PackageId,
     logical_source: &'a str,
     definition_name: &'a ComponentName,
+    sites: Option<&'a WidgetSites>,
     inputs: &'a [ComponentInputDeclaration],
     slots: &'a [ComponentSlotDeclaration],
     resources: &'a [ComponentResourceDeclaration],
@@ -3331,10 +3364,12 @@ fn normalize_component_node(
         owner,
         logical_source,
         definition_name,
+        sites,
         inputs,
         slots,
         resources,
     } = context;
+    let inline = sites.is_some();
     *count = count.checked_add(1).ok_or_else(|| {
         component_error(
             PackageErrorKind::ComponentSourceNodeLimit,
@@ -3397,7 +3432,7 @@ fn normalize_component_node(
                         ),
                     ));
                 }
-                let name = parse_slot_element_name(element, owner, logical_source)?;
+                let name = parse_slot_element_name(element, owner, logical_source, inline)?;
                 let declaration = slots
                     .iter()
                     .find(|declaration| declaration.name() == &name)
@@ -3487,6 +3522,7 @@ fn normalize_component_node(
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 return Ok(UnresolvedTemplateNode::Use {
+                    site: sites.and_then(|sites| sites.get(&slot)).cloned(),
                     reference,
                     supplied_inputs,
                     children,
@@ -3499,7 +3535,7 @@ fn normalize_component_node(
                     owner,
                     logical_source,
                     mode == ComponentContentMode::InvocationDirect,
-                    &[],
+                    if inline { &["src"] } else { &[] },
                 )?;
                 if element_attr(element, "srcset").is_some() {
                     return Err(component_error(
@@ -3517,6 +3553,27 @@ fn normalize_component_node(
                         "component image requires `src=\"resource:<name>\"` or `src=\"input:<name>\"`",
                     )
                 })?;
+                if inline {
+                    // Paths have already passed standalone admission. Keep the
+                    // authored src for selectors; resolve only this owner's file.
+                    let path = reference.strip_prefix("./").unwrap_or(reference);
+                    let image = resources
+                        .iter()
+                        .find(|d| d.source().as_str() == path)
+                        .ok_or_else(|| {
+                            component_error(
+                                PackageErrorKind::ComponentResourceReferenceUnknown,
+                                owner,
+                                logical_source,
+                                format!("unknown image in widget `{definition_name}`"),
+                            )
+                        })?;
+                    return Ok(UnresolvedTemplateNode::ResourceImage {
+                        name: image.name().clone(),
+                        attributes: attributes_without_slot(element),
+                        source_ordinal,
+                    });
+                }
                 if reference.starts_with("input:") {
                     let input = parse_component_input_reference(reference, owner, logical_source)
                         .map_err(|error| {
@@ -3659,6 +3716,7 @@ fn normalize_root_node(
     mode: RootContentMode,
 ) -> Result<ComponentTemplateNode, PackageLoadError> {
     let RootNormalizationContext {
+        sites,
         logical_path,
         owner,
         catalog,
@@ -3724,7 +3782,10 @@ fn normalize_root_node(
                 ));
             }
             if tag == USE_ELEMENT {
-                if owner.schema_source() != PackageSchemaSource::SchemaV2 {
+                if !matches!(
+                    owner.schema_source(),
+                    PackageSchemaSource::SchemaV2 | PackageSchemaSource::StandaloneHtml
+                ) {
                     return Err(component_error(
                         PackageErrorKind::ComponentFeatureNotSupported,
                         owner.id(),
@@ -3732,6 +3793,13 @@ fn normalize_root_node(
                         "`htm-use` requires a schema-v2 shell package",
                     ));
                 }
+                let annotate = |error| match sites.and_then(|m| m.get(&slot)) {
+                    Some(site) => site.annotate(
+                        element_attr(element, "component").unwrap_or_default(),
+                        error,
+                    ),
+                    None => error,
+                };
                 let item_source = match mode {
                     RootContentMode::ItemPrototype(source) => Some(source),
                     _ => None,
@@ -3750,7 +3818,8 @@ fn normalize_root_node(
                     owner.id(),
                     logical_path,
                     mode == RootContentMode::InvocationDirect,
-                )?;
+                )
+                .map_err(annotate)?;
                 let reference = ComponentReference::parse(
                     element_attr(element, "component")
                         .expect("validated htm-use has component attribute"),
@@ -3783,7 +3852,8 @@ fn normalize_root_node(
                     surface_state_references,
                     surface_action_references,
                     item_source,
-                )?;
+                )
+                .map_err(annotate)?;
                 let children = node
                     .children
                     .iter()
@@ -3796,7 +3866,8 @@ fn normalize_root_node(
                     owner.id(),
                     definition.key().name(),
                     logical_path,
-                )?;
+                )
+                .map_err(annotate)?;
                 return Ok(ComponentTemplateNode::Host {
                     reference,
                     target,
@@ -3897,6 +3968,16 @@ fn normalize_root_node(
             };
             let children = slots
                 .iter()
+                .filter(|child| {
+                    // Inline definitions have been compiled, never project
+                    // them (or their styles) into a live surface.
+                    !(tag == "head"
+                        && owner.schema_source() == PackageSchemaSource::StandaloneHtml
+                        && document
+                            .get_node(**child)
+                            .and_then(|n| n.element_data())
+                            .is_some_and(|el| el.name.local.as_ref() == TEMPLATE_ELEMENT))
+                })
                 .map(|child| {
                     let mode = match item_root {
                         Some((root, source)) if root == *child => {
@@ -4086,15 +4167,19 @@ fn invocation_child_slot_name(
     }
 }
 
-fn parse_slot_element_name(
+pub(crate) fn parse_slot_element_name(
     element: &blitz_dom::ElementData,
     owner: &PackageId,
     logical_source: &str,
+    inline: bool,
 ) -> Result<ComponentSlotName, PackageLoadError> {
-    if element.attrs().is_empty() {
+    let mut attrs = element.attrs().iter().filter(|a| {
+        !(inline && a.name.local.as_ref() == "data-htm-required" && a.value.is_empty())
+    });
+    let Some(attr) = attrs.next() else {
         return Ok(ComponentSlotName::Default);
-    }
-    if element.attrs().len() != 1 || element.attrs()[0].name.local.as_ref() != "name" {
+    };
+    if attrs.next().is_some() || attr.name.local.as_ref() != "name" {
         return Err(component_error(
             PackageErrorKind::ComponentSlotAttributesUnsupported,
             owner,
@@ -4102,7 +4187,7 @@ fn parse_slot_element_name(
             "`slot` accepts only one `name` attribute for a named insertion point",
         ));
     }
-    let name = ComponentSlotName::parse(element.attrs()[0].value.as_str())
+    let name = ComponentSlotName::parse(attr.value.as_str())
         .map_err(|error| error.in_package(owner.to_string()).at(logical_source))?;
     if name.is_default() {
         return Err(component_error(
@@ -4549,7 +4634,7 @@ fn validate_static_component_element(
     owner: &PackageId,
     logical_source: &str,
     allow_slot_routing: bool,
-    allowed_runtime_attributes: &[&str],
+    allowed_attributes: &[&str],
 ) -> Result<(), PackageLoadError> {
     let tag = element.name.local.as_ref();
     if matches!(
@@ -4623,7 +4708,7 @@ fn validate_static_component_element(
             ));
         }
         if name.starts_with("data-htm-") {
-            if allowed_runtime_attributes.contains(&name) {
+            if allowed_attributes.contains(&name) {
                 continue;
             }
             let kind = if name == BUILTIN_ATTRIBUTE
@@ -4656,7 +4741,9 @@ fn validate_static_component_element(
                 | "formaction"
         ) && !(tag == "img"
             && name == "src"
-            && (value.starts_with("resource:") || value.starts_with("input:")))
+            && (allowed_attributes.contains(&"src")
+                || value.starts_with("resource:")
+                || value.starts_with("input:")))
         {
             return Err(component_error(
                 PackageErrorKind::ComponentResourceNotSupported,
@@ -5367,7 +5454,12 @@ fn resolve_nodes(
                 supplied_inputs,
                 children,
                 source_ordinal,
+                site,
             } => {
+                let annotate = |error| match &site {
+                    Some(site) => site.annotate(reference.name().as_str(), error),
+                    None => error,
+                };
                 let package = context.packages.get(owner.package_id()).ok_or_else(|| {
                     PackageLoadError::new(
                         PackageErrorKind::ComponentExportUnknown,
@@ -5409,7 +5501,8 @@ fn resolve_nodes(
                     &[],
                     &[],
                     None,
-                )?;
+                )
+                .map_err(annotate)?;
                 let children = children
                     .into_iter()
                     .map(|child| {
@@ -5432,7 +5525,8 @@ fn resolve_nodes(
                     owner.package_id(),
                     &target.name,
                     "component template",
-                )?;
+                )
+                .map_err(annotate)?;
                 if context.dependency_set.insert(target.clone()) {
                     context.dependencies.push(target.clone());
                 }
@@ -7434,7 +7528,7 @@ pub(crate) fn structural_document_config(base_url: &str) -> DocumentConfig {
     }
 }
 
-fn validate_document_depth(
+pub(crate) fn validate_document_depth(
     document: &HtmlDocument,
     owner: &PackageId,
     logical_source: &str,
@@ -7571,6 +7665,14 @@ pub(crate) fn parse_checked_html(
                 {
                     *self.error.borrow_mut() = Some(error.at(self.logical_source));
                 }
+            }
+            if let html5ever::tokenizer::Token::TagToken(tag) = &token
+                && tag.kind == TagKind::EndTag
+                && self.error.borrow().is_none()
+                && let Some(inspect) = self.inspect
+                && let Err(error) = inspect(tag, self.previous_token_end.get().min(end)..end)
+            {
+                *self.error.borrow_mut() = Some(error.at(self.logical_source));
             }
             if matches!(token, html5ever::tokenizer::Token::EOFToken)
                 && self.error.borrow().is_none()

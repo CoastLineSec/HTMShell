@@ -42,6 +42,11 @@ use `<img src="assets/mark.png" alt="Meridian">` inside a panel or card.
 [Meridian Atlas](examples/images/meridian.html) shares a PNG and an SVG
 across two panels and a UTC card. Try `htmshell-live examples/images/meridian.html --watch`.
 
+To [reuse widgets in one file](docs/guide/widgets.md), try
+[Twins](examples/widgets/twins.html). It uses one template for a mint
+local clock and an apricot UTC clock. [Meridian Relay](examples/widgets/meridian.html)
+shares widgets between two panels and an interactive card.
+
 See [running from source](docs/guide/running-from-source.md#run-a-single-html-file)
 if you haven't installed the executable.
 

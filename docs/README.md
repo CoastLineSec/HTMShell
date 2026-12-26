@@ -18,6 +18,7 @@ Follow the [step-by-step guide](guide/README.md) or go directly to a topic:
 - [Open a Details card in the same file](guide/single-file.md#open-a-details-card)
 - [Link a local stylesheet without a manifest](guide/single-file.md#link-a-local-stylesheet)
 - [Show a local image in a panel or card](guide/single-file.md#show-a-local-image)
+- [Reuse a widget in one HTML file](guide/widgets.md)
 - [Create a panel and overlay package](guide/first-shell.md)
 - [Lay out a panel and an overlay](guide/layout.md)
 - [Local packages](guide/packages.md)
@@ -36,6 +37,7 @@ Follow the [step-by-step guide](guide/README.md) or go directly to a topic:
 Browse the [full type reference](types/README.md) or start with a module:
 
 - [`HTMShell`](types/HTMShell/README.md)
+  - [Inline widgets](types/HTMShell/HtmlWidget.md)
 - [`HTMShell.Package`](types/HTMShell.Package/README.md)
 - [`HTMShell.Component`](types/HTMShell.Component/README.md)
   - [Component inputs](types/HTMShell.Component/Input.md)

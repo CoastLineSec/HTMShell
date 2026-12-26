@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Meridian Relay</title>
+  <link rel="stylesheet" href="theme.css">
+
+  <template data-htm-component="station-mark">
+    <htm-input name="label" default="MERIDIAN"></htm-input>
+    <style>
+      .station {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 12px;
+        letter-spacing: 2px;
+        color: var(--accent);
+      }
+      img { width: var(--size); height: var(--size); }
+    </style>
+    <div class="station">
+      <img src="assets/mark.png" alt="">
+      <span data-htm-element="state-text" data-htm-bind="input.label"></span>
+    </div>
+  </template>
+
+  <template data-htm-component="route-star">
+    <style>
+      .station { display: flex; align-items: center; gap: 8px; }
+    </style>
+    <div class="station">
+      <slot></slot>
+      <img src="assets/compass.svg" width="22" height="22" alt="">
+    </div>
+  </template>
+
+  <template data-htm-component="time-window">
+    <style>
+      .window {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 10px;
+      }
+      .tick { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
+    </style>
+    <div class="window">
+      <span class="tick"></span>
+      <slot data-htm-required></slot>
+      <span class="tick"></span>
+    </div>
+  </template>
+</head>
+<body>
+  <header id="bar" class="panel" data-htm-surface="panel" data-htm-thickness="60">
+    <htm-use component="station-mark"></htm-use>
+    <htm-use component="time-window">
+      <time id="local-time" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+    </htm-use>
+    <div class="row controls">
+      <htm-use component="route-star"></htm-use>
+      <button id="open-details" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.toggle" data-htm-target="details">Details</button>
+    </div>
+  </header>
+
+  <footer id="status" class="panel row" data-htm-surface="panel"
+          data-htm-edge="bottom" data-htm-thickness="40">
+    <htm-use component="station-mark" input-label="LOCAL"></htm-use>
+    <span class="route"></span>
+    <htm-use component="route-star"><span class="destination">UTC</span></htm-use>
+  </footer>
+
+  <aside id="details" data-htm-surface="overlay" data-htm-keyboard-interactivity="on-demand">
+    <div class="row heading">
+      <htm-use component="station-mark" input-label="UTC"></htm-use>
+      <htm-use component="route-star"></htm-use>
+      <button id="close-details" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.close">Close</button>
+    </div>
+    <htm-use component="time-window">
+      <time id="details-time" data-htm-element="clock-text"
+            data-htm-time-zone="UTC" data-htm-format="%H:%M:%S"></time>
+    </htm-use>
+  </aside>
+</body>
+</html>

@@ -1,0 +1,206 @@
+//! The same fixed-time checks run on CPU and on the opt-in physical renderer.
+use super::images::{BLUE, Files, GREEN, RED, cpu, sample};
+use super::*;
+use style_traits::ToCss;
+
+const COLLISIONS: &str = r#"<!doctype html><head>
+    <style>
+        body { margin: 0 }
+        header { display: grid; grid-template-columns: repeat(7, 40px);
+                 grid-template-rows: 40px; background: black }
+        .tile { background: #e02040 }
+    </style>
+    <template data-htm-component="tile-pair">
+        <!-- parent sheet -->
+        <div class="tile"></div>
+        <slot><div class="tile"></div></slot>
+        <htm-use component="tile-end"></htm-use>
+    </template>
+    <template data-htm-component="tile-end">
+        <!-- child sheet -->
+        <div class="tile"></div>
+    </template>
+</head><body>
+    <header id="bar" data-htm-surface="panel">
+        <div class="tile"></div>
+        <htm-use component="tile-pair">
+            <div class="tile"></div>
+        </htm-use>
+        <htm-use component="tile-pair">
+            <!-- Whitespace and comments must not suppress fallback. -->
+        </htm-use>
+    </header>
+</body>"#;
+
+#[test]
+fn standalone_widget_first_and_last_stylesheet_preserve_slot_and_nested_ownership() {
+    sheet_changes("widget-sheets", cpu);
+}
+
+pub(crate) fn sheet_changes(
+    name: &str,
+    mut paint: impl FnMut(&mut LiveDocument, LiveRenderRequest, u64, u64) -> Vec<u8>,
+) {
+    let files = Files::new(name, COLLISIONS);
+    let mut entry = files.load();
+    let parent = COLLISIONS.replace(
+        "<!-- parent sheet -->",
+        "<style>.tile { background: #20c060 }</style>",
+    );
+    let both = parent.replace(
+        "<!-- child sheet -->",
+        "<style>.tile { background: #2050e0 }</style>",
+    );
+    let black = [0, 0, 0, 255];
+    for (edit, pair, child) in [
+        (None, black, black),
+        (Some(parent.as_str()), GREEN, black),
+        (Some(both.as_str()), GREEN, BLUE),
+        (Some(COLLISIONS), black, black),
+    ] {
+        if let Some(html) = edit {
+            std::fs::write(files.0.join("desktop.html"), html).unwrap();
+            entry = entry.prepare_replacement().unwrap();
+        }
+        let mut live = instantiate(&entry, LiveDocumentKind::Panel).unwrap();
+        assert_eq!(live.component_instances().len(), 4);
+        assert!(live.clock_declarations().is_empty());
+        let request = LiveRenderRequest::new(480, 40, 120).unwrap();
+        let pixels = paint(&mut live, request, 81, entry.snapshot().generation().get());
+        // Root tile; parent/projected/child; parent/fallback/child.
+        let expected = [RED, pair, RED, child, pair, pair, child];
+        for (column, color) in expected.into_iter().enumerate() {
+            sample(request, &pixels, 40 * column as u32 + 20, 20, color);
+        }
+    }
+}
+
+const CHIPS: &str = r#"<!doctype html><head>
+    <style>
+        body { margin: 0 }
+        header { display: flex; width: 480px }
+        .first { --fill: #122030; color: white; font: 700 16px sans-serif }
+        .second { --fill: #403020; color: #ffeedd; font: 400 12px sans-serif }
+        img { width: 16px; height: 16px }
+    </style>
+    <template data-htm-component="time-chip">
+        <htm-input name="label" default="Local"></htm-input>
+        <style>
+            .chip { display: flex; align-items: center; width: 240px; height: 40px;
+                    background: var(--fill) }
+            img[src="icon.png"] { width: 32px; height: 16px }
+            .label { width: 64px }
+        </style>
+        <div class="chip">
+            <img src="icon.png" alt="">
+            <slot name="icon"><img src="symbol.svg" alt=""></slot>
+            <span class="label" data-htm-element="state-text" data-htm-bind="input.label"></span>
+            <slot></slot>
+        </div>
+    </template>
+    <template data-htm-component="unused-chip">
+        <style>.chip { background: red }</style>
+        <img src="icon.png" alt="">
+    </template>
+</head><body>
+    <header id="bar" data-htm-surface="panel">
+        <div class="first">
+            <htm-use component="time-chip">
+                <time id="clock" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+            </htm-use>
+        </div>
+        <div class="second">
+            <htm-use component="time-chip" input-label="Zone">
+                <img slot="icon" src="symbol.svg" alt="">
+                <span id="zone">East</span>
+            </htm-use>
+        </div>
+    </header>
+</body>"#;
+
+fn check_instances(live: &LiveDocument) {
+    let [first, second] = live.component_instances() else {
+        panic!("only the two instantiated chips should have live instances");
+    };
+    assert_eq!(first.definition_id(), second.definition_id());
+    assert_ne!(first.id(), second.id());
+    let [icon, fallback, repeated] = live.component_resource_usages() else {
+        panic!("only definition-owned images and selected fallback are component usages");
+    };
+    assert_eq!(icon.instance(), first.id());
+    assert_eq!(fallback.instance(), first.id());
+    assert_eq!(repeated.instance(), second.id());
+    assert_ne!(icon.id(), repeated.id());
+    assert!(Arc::ptr_eq(icon.source(), repeated.source()));
+
+    let doc = &live.document;
+    // The component sheet matches the original relative src attribute, not
+    // a synthetic image catalog key or the root's 16px image selector.
+    for image in [icon, repeated] {
+        let bounds = node_bounds(doc.get_node(image.node_slot()).unwrap());
+        assert_eq!((bounds.width, bounds.height), (32., 16.));
+    }
+    let labels = doc.query_selector_all(".label").unwrap();
+    assert_eq!(labels.len(), 2);
+    for (index, label, projected, ink, size, weight) in [
+        (0, "Local", "#clock", "rgb(255, 255, 255)", 16., "700"),
+        (1, "Zone", "#zone", "rgb(255, 238, 221)", 12., "400"),
+    ] {
+        let node = doc.get_node(labels[index]).unwrap();
+        assert_eq!(node.text_content(), label);
+        let style = node.primary_styles().unwrap();
+        let child = doc.query_selector(projected).unwrap().unwrap();
+        let projected = doc.get_node(child).unwrap().primary_styles().unwrap();
+        assert_eq!(style.clone_color().to_css_string(), ink);
+        assert_eq!(style.clone_font_weight().to_css_string(), weight);
+        assert_eq!(style.clone_font_size().computed_size().px(), size);
+        assert_eq!(projected.clone_color(), style.clone_color());
+        assert_eq!(projected.clone_font_size(), style.clone_font_size());
+    }
+}
+
+#[test]
+fn standalone_widget_instances_inherit_their_own_theme_and_share_static_images() {
+    themed_chips("widget-chips", cpu);
+}
+
+pub(crate) fn themed_chips(
+    name: &str,
+    mut paint: impl FnMut(&mut LiveDocument, LiveRenderRequest, u64, u64) -> Vec<u8>,
+) {
+    // Drop all files before instantiating either output.
+    let entry = Files::new(name, CHIPS).load();
+    for (owner, scale) in [(82, 120), (83, 150)] {
+        let mut live = instantiate(&entry, LiveDocumentKind::Panel).unwrap();
+        let [clock] = &live.clock_declarations()[..] else {
+            panic!("only one projected Clock");
+        };
+        assert_eq!(clock.id, live.element_identity("clock").unwrap());
+        assert!(live.live_state_consumer_metadata().is_empty());
+        let request = LiveRenderRequest::new(480, 40, scale).unwrap();
+        let mut tick = |text: &str| {
+            live.apply_clock_output(&clock.id, text, &format!("2026-12-25T{text}Z"), true)
+                .unwrap();
+            let pixels = paint(&mut live, request, owner, 1);
+            check_instances(&live);
+            for (x, fill) in [(0, [18, 32, 48, 255]), (240, [64, 48, 32, 255])] {
+                sample(request, &pixels, x + 16, 20, RED);
+                sample(request, &pixels, x + 40, 20, GREEN);
+                sample(request, &pixels, x + 230, 4, fill);
+            }
+            pixels
+        };
+        let first = tick("10:59:59");
+        let second = tick("11:00:00");
+        let stride = request.buffer_width as usize * 4;
+        let mut changed = false;
+        for (before, after) in first.chunks_exact(stride).zip(second.chunks_exact(stride)) {
+            assert!(
+                before[stride / 2..] == after[stride / 2..],
+                "clock update changed the neighboring static chip"
+            );
+            changed |= before[..stride / 2] != after[..stride / 2];
+        }
+        assert!(changed, "the projected clock must repaint its own chip");
+    }
+}

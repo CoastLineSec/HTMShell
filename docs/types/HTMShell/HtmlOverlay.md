@@ -29,6 +29,8 @@ or a [linked theme](../../guide/single-file.md#link-a-local-stylesheet).
 Put [local images](HtmlPanel.md#local-images) inside the card just as
 you would in a panel. Even images used only in a closed card must load
 successfully before the shell starts.
+The card can share [inline widgets](HtmlWidget.md) with the panel.
+Place the Close button beside a widget, never inside one.
 
 ## Members
 

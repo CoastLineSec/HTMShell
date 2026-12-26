@@ -73,13 +73,14 @@ Watch mode follows the HTML file, [linked stylesheets](#link-a-local-stylesheet)
 and [local images](#show-a-local-image),
 including saves that replace a file by rename. Keep the HTML directory in
 place. Normal launches don't watch for changes. Validation checks the
-surface declarations, clocks, button targets, stylesheet links and images,
+surface declarations, clocks, button targets, widgets, stylesheet links and images,
 not whether every CSS property will paint as expected.
 
 | Edit | How to apply it |
 | --- | --- |
 | Change CSS, add or remove a stylesheet link, edit text, clock format or time zone | Save with `--watch` running. |
 | Add or remove an `img`, change its path or replace the image file | Save with `--watch` running. No HTML edit is needed to replace the file. |
+| Change an [inline widget](widgets.md), its inputs or its scoped styles | Save with `--watch` running. All uses must still be valid. |
 | Add, remove or rename a surface, change its output, edge, thickness, space reservation or keyboard policy | Stop and restart the shell. A watch run keeps the previous configuration. |
 | Add, remove, rename or retarget an overlay control | Stop and restart the shell. Changing the text on a button is fine with `--watch`. |
 
@@ -315,8 +316,9 @@ If validation fails, check the path, file type and
 
 ## Move to a manifest
 
-For other services, more actions or reusable
-components, start with the [manifest walkthrough](first-shell.md). A
+To reuse markup within this file, [define an inline widget](widgets.md).
+For other services, more actions or reusable libraries, start with the
+[manifest walkthrough](first-shell.md). A
 manifest defines one panel and one overlay, not two panels. Copy
 the `time` element into its panel, keeping its ID unique. You can keep
 the clock's CSS in a `style` block or move it to the package stylesheet.

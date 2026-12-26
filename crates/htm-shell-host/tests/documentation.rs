@@ -558,6 +558,166 @@ fn local_image_walkthrough_shares_the_mark_and_recolors_the_compass() {
     check_images(&pink.prepare_replacement().unwrap(), false);
 }
 
+fn widget_surface(entry: &ValidatedManifest, id: &str, width: u32) -> LiveDocument {
+    let surface = entry.surface(id).unwrap();
+    let (kind, height) = match surface.panel() {
+        Some(panel) => (LiveDocumentKind::Panel, panel.thickness),
+        None => (LiveDocumentKind::TransientOverlay, 480),
+    };
+    LiveDocument::load_surface_snapshot(entry.snapshot().clone(), surface, kind, width, height)
+        .unwrap()
+}
+
+#[test]
+fn minimal_widget_walkthrough_paints_like_two_handwritten_labels() {
+    let root = workspace_root();
+    let page = fs::read_to_string(root.join("docs/guide/widgets.md")).unwrap();
+    let html = snippet(&page, "Start with a slot", "html");
+    let file = fs::read_to_string(root.join("examples/widgets/minimal.html")).unwrap();
+    assert_eq!(html, file.trim());
+    let scratch = Scratch::new("widget-minimal");
+    let path = scratch.0.join("desktop.html");
+    let render = |html: &str, uses: usize| {
+        fs::write(&path, html).unwrap();
+        let entry = ValidatedManifest::load_html(&path).unwrap();
+        assert_eq!(entry.watch_inputs(), [PathBuf::from("desktop.html")].into());
+        let mut panel = widget_surface(&entry, "bar", 480);
+        assert_eq!(panel.component_instances().len(), uses);
+        assert!(panel.clock_declarations().is_empty());
+        let frame = panel.render().unwrap();
+        assert!(frame.input_regions.is_empty());
+        frame.premultiplied_rgba
+    };
+    let (_, body) = html.split_once("<body").unwrap();
+    let handwritten = format!("<!doctype html><body{body}")
+        .replace(r#"<htm-use component="note-chip">"#, "<strong>")
+        .replace("</htm-use>", "</strong>")
+        .replace("<strong></strong>", "<strong>Ready</strong>");
+    let expected = render(&handwritten, 0);
+    assert!(render(html, 2) == expected);
+    let commented = html.replace("></htm-use>", ">\n  <!-- empty -->\n</htm-use>");
+    assert!(render(&commented, 2) == expected);
+    assert!(render(&commented.replace("<!-- empty -->", "Hello"), 2) != expected);
+}
+
+#[test]
+fn twins_walkthrough_edits_both_widgets_and_keeps_their_distinct_inputs() {
+    let root = workspace_root();
+    let page = fs::read_to_string(root.join("docs/guide/widgets.md")).unwrap();
+    let html = fs::read_to_string(root.join("examples/widgets/twins.html")).unwrap();
+    for section in ["Give each copy its own time and color", "Supply both slots"] {
+        for line in snippet(&page, section, "html").lines() {
+            assert!(html.contains(line.trim()), "missing {line}");
+        }
+    }
+    let scratch = Scratch::new("widget-twins");
+    let path = scratch.0.join("desktop.html");
+    fs::write(&path, &html).unwrap();
+    let first = ValidatedManifest::load_html(&path).unwrap();
+    assert_eq!(first.watch_inputs(), [PathBuf::from("desktop.html")].into());
+    let check = |entry: &ValidatedManifest, background: [u8; 4], right: &str| {
+        let mut panel = widget_surface(entry, "bar", 480);
+        assert_eq!(panel.component_instances().len(), 4);
+        let values: Vec<_> = panel
+            .component_instances()
+            .iter()
+            .flat_map(|instance| instance.inputs().values())
+            .map(|input| input.value().canonical_string())
+            .collect();
+        assert_eq!(values, ["1", "LOCAL", right, "UTC"]);
+        let clocks = panel.clock_declarations();
+        assert_eq!(clocks.len(), 2);
+        for clock in clocks {
+            let (format, time) = match clock.id.html_id.as_str() {
+                "local-time" => ("%H:%M:%S", "12:34:56"),
+                "utc-time" => ("%H:%M", "17:34"),
+                id => panic!("unexpected Clock {id}"),
+            };
+            assert_eq!(clock.format.source(), format);
+            panel
+                .apply_clock_output(&clock.id, time, "2026-09-30T17:34:56Z", true)
+                .unwrap();
+        }
+        let frame = panel.render().unwrap();
+        assert!(frame.input_regions.is_empty());
+        let pixels = frame.premultiplied_rgba.as_chunks::<4>().0;
+        for (left, accent) in [(0, [121, 237, 211, 255]), (240, [255, 194, 135, 255])] {
+            let paints = |color| {
+                pixels
+                    .as_chunks::<480>()
+                    .0
+                    .iter()
+                    .any(|row| row[left..left + 240].contains(&color))
+            };
+            assert!(paints(accent) && paints(background), "chip at {left}");
+        }
+        let local = panel.element_bounds("local-time").unwrap();
+        let utc = panel.element_bounds("utc-time").unwrap();
+        assert!(local.width > 0.0 && local.x + local.width < utc.x);
+        assert!(utc.width > 0.0 && utc.x + utc.width <= 480.0);
+    };
+    check(&first, [16, 23, 41, 255], "2");
+    let edited = html.replace("#101729", "#442458");
+    fs::write(&path, &edited).unwrap();
+    let purple = first.prepare_replacement().unwrap();
+    check(&purple, [68, 36, 88, 255], "2");
+    let change_index = |new: &str| {
+        fs::write(
+            &path,
+            edited.replace("input-index=\"2\"", &format!("input-index=\"{new}\"")),
+        )
+        .unwrap();
+    };
+    change_index("two");
+    assert!(purple.prepare_replacement().is_err());
+    check(&purple, [68, 36, 88, 255], "2");
+    change_index("3");
+    check(
+        &purple.prepare_replacement().unwrap(),
+        [68, 36, 88, 255],
+        "3",
+    );
+}
+
+#[test]
+fn meridian_relay_renders_the_two_widget_images_on_all_three_surfaces() {
+    let examples = workspace_root().join("examples/widgets");
+    let scratch = Scratch::new("widget-relay");
+    let files = [
+        "meridian.html",
+        "theme.css",
+        "assets/mark.png",
+        "assets/compass.svg",
+    ];
+    fs::create_dir(scratch.0.join("assets")).unwrap();
+    for file in files {
+        fs::copy(examples.join(file), scratch.0.join(file)).unwrap();
+    }
+    let entry = ValidatedManifest::load_html(scratch.0.join("meridian.html")).unwrap();
+    assert_eq!(entry.watch_inputs(), files.map(PathBuf::from).into());
+    // The theme also uses gold, so check the actual SVG with a distinctive color.
+    let svg = scratch.0.join("assets/compass.svg");
+    let markup = fs::read_to_string(&svg).unwrap();
+    fs::write(svg, markup.replace("#ffcf84", "#ff42dc")).unwrap();
+    let pink = entry.prepare_replacement().unwrap();
+    for (surface, clocks, controls) in [("bar", 1, 1), ("status", 0, 0), ("details", 1, 1)] {
+        for (generation, recolored) in [(&entry, false), (&pink, true)] {
+            let mut document = widget_surface(generation, surface, 640);
+            assert_eq!(document.component_resource_usages().len(), 2);
+            assert_eq!(document.clock_declarations().len(), clocks);
+            let frame = document.render().unwrap();
+            let pixels = frame.premultiplied_rgba.as_chunks::<4>().0;
+            assert!(pixels.contains(&[255, 107, 107, 255]), "{surface}: PNG");
+            assert_eq!(
+                pixels.contains(&[255, 66, 220, 255]),
+                recolored,
+                "{surface}: SVG"
+            );
+            assert_eq!(frame.input_regions.len(), controls, "{surface}");
+        }
+    }
+}
+
 #[test]
 fn two_panel_examples_keep_their_documented_settings_when_copied_alone() {
     use htm_runtime::PanelEdge;

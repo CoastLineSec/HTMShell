@@ -1,5 +1,8 @@
 # Components
 
+For reusable markup in a single HTML file, use [inline widgets](widgets.md).
+This page covers components exported by manifest packages.
+
 HTMShell schema version 2 packages can export inert, reusable HTML fragments. A component definition is parsed and validated once while an immutable package snapshot candidate is built. An explicit `htm-use` then creates a fresh instance by cloning normalized template nodes. No source text is substituted or reparsed per instance.
 
 Components may declare bounded literal inputs and required resource-reference, state-reference, or action-reference inputs, up to 32 default or named content slots, up to 16 package-owned stylesheets, and up to 32 static raster or simple SVG resources. Surfaces may declare up to 32 strict local resources, 64 strict local state aliases, and 64 strict local action aliases for typed assignment. Components still have no local IDs, local state or action definitions, implicit actions or service discovery, SVG subresources, CSS URL assets, or fonts.

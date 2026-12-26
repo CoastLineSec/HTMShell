@@ -254,9 +254,14 @@ impl ComponentStyleCatalog {
         reachable: &[ComponentDefinitionKey],
         generation: PackageSnapshotGeneration,
         ownership_aware: bool,
+        standalone: bool,
     ) -> Result<StyleActivationMode, RuntimeError> {
-        let has_reachable_styles = self.has_reachable_styles(reachable);
-        if ownership_aware != has_reachable_styles {
+        let expected = if standalone {
+            !reachable.is_empty()
+        } else {
+            self.has_reachable_styles(reachable)
+        };
+        if ownership_aware != expected {
             return Err(RuntimeError::InvalidPackage(
                 "prepared stylesheet matching mode disagrees with reachable component styles"
                     .into(),

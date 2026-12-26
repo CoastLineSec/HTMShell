@@ -4,14 +4,14 @@ use super::*;
 use std::fs;
 
 type Pixel = [u8; 4];
-const RED: Pixel = [224, 32, 64, 255];
-const BLUE: Pixel = [32, 80, 224, 255];
-const GREEN: Pixel = [32, 192, 96, 255];
+pub(super) const RED: Pixel = [224, 32, 64, 255];
+pub(super) const BLUE: Pixel = [32, 80, 224, 255];
+pub(super) const GREEN: Pixel = [32, 192, 96, 255];
 
-struct Files(PathBuf);
+pub(super) struct Files(pub(super) PathBuf);
 
 impl Files {
-    fn new(name: &str, html: &str) -> Self {
+    pub(super) fn new(name: &str, html: &str) -> Self {
         let path =
             std::env::temp_dir().join(format!("htmshell-images-{}-{name}", std::process::id()));
         fs::create_dir(&path).unwrap();
@@ -35,7 +35,7 @@ impl Files {
         .unwrap();
     }
 
-    fn load(&self) -> ValidatedManifest {
+    pub(super) fn load(&self) -> ValidatedManifest {
         ValidatedManifest::load_html(self.0.join("desktop.html")).unwrap()
     }
 }
@@ -46,7 +46,7 @@ impl Drop for Files {
     }
 }
 
-fn sample(request: LiveRenderRequest, pixels: &[u8], x: u32, y: u32, expected: Pixel) {
+pub(super) fn sample(request: LiveRenderRequest, pixels: &[u8], x: u32, y: u32, expected: Pixel) {
     let physical = |v: u32| v * request.scale_numerator / request.scale_denominator;
     let offset = ((physical(y) * request.buffer_width + physical(x)) * 4) as usize;
     let pixel = &pixels[offset..offset + 4];
@@ -57,7 +57,7 @@ fn sample(request: LiveRenderRequest, pixels: &[u8], x: u32, y: u32, expected: P
     );
 }
 
-fn cpu(
+pub(super) fn cpu(
     live: &mut LiveDocument,
     request: LiveRenderRequest,
     owner: u64,

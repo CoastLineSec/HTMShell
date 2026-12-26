@@ -17,6 +17,7 @@ If you know Quickshell, [compare common tasks and limits](from-quickshell.md).
 
 - [Link a local stylesheet](single-file.md#link-a-local-stylesheet): edit a shared panel and card theme without a manifest.
 - [Show a local image](single-file.md#show-a-local-image): share a PNG and a simple SVG across two panels and a card.
+- [Reuse a widget in one file](widgets.md): give each clock its own label, content and colors.
 - [Local packages](packages.md): manifests, libraries, dependencies and asset paths.
 - [Components](components.md): templates, inputs, slots, scoped styles and images.
 - [Theme a reusable button](components.md#give-one-button-two-palettes): caller colors, typography, labels and shared icons.

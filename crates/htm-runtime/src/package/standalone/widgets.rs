@@ -1,0 +1,542 @@
+//! Inline definitions are metadata in the checked HTML tree. Only normalized
+//! component nodes, never declarations, are copied into a live document.
+use super::*;
+use crate::component::{
+    ComponentDefinitionKey, InlineDefinitionMetadata, UnresolvedComponentDefinition,
+    normalize_definition, parse_component_input_literal, parse_slot_element_name,
+};
+use blitz_dom::ElementData;
+
+const TEMPLATE: &str = "data-htm-component";
+const REQUIRED: &str = "data-htm-required";
+
+fn attr<'a>(e: &'a ElementData, name: &str) -> Option<&'a str> {
+    e.attr(blitz_dom::LocalName::from(name))
+}
+
+#[derive(Default)]
+pub(super) struct Markup {
+    // Track directives rather than trying to reimplement HTML's element stack.
+    open: Vec<(&'static str, usize)>,
+    tags: Vec<(&'static str, usize)>,
+    definitions: BTreeMap<ComponentName, usize>,
+}
+
+fn directive(name: &str) -> Option<&'static str> {
+    ["template", "htm-input", "htm-use", "slot"]
+        .into_iter()
+        .find(|s| *s == name)
+}
+
+impl Markup {
+    pub(super) fn in_template(&self) -> bool {
+        matches!(self.open.first(), Some(("template", _)))
+    }
+
+    pub(super) fn start(&mut self, tag: &Tag, start: usize) -> Result<(), PackageLoadError> {
+        let name = tag.name.as_ref();
+        let Some(kind) = directive(name) else {
+            if name == "style" && self.in_template() {
+                self.tags.push(("style", start));
+            }
+            if name == "button" && !self.open.is_empty() {
+                return Err(invalid("keep interactive buttons outside passive widgets"));
+            }
+            return Ok(());
+        };
+        if tag.self_closing {
+            return Err(invalid(format!("close <{kind}> explicitly with </{kind}>")));
+        }
+        if self.open.len() >= crate::adapter::MAX_DOM_DEPTH {
+            return Err(invalid("widget markup exceeds the document nesting limit"));
+        }
+        match kind {
+            "template" => {
+                if !self.open.is_empty() || tag.attrs.len() != 1 {
+                    return Err(invalid(
+                        "use a top-level <template data-htm-component=\"name-here\"> in head",
+                    ));
+                }
+                let name = ComponentName::parse(
+                    tag_attr(tag, TEMPLATE)
+                        .ok_or_else(|| invalid("template needs data-htm-component"))?,
+                )?;
+                if self.definitions.insert(name.clone(), start).is_some() {
+                    return Err(invalid(format!("duplicate widget definition `{name}`")));
+                }
+                if self.definitions.len() > MAX_COMPONENT_EXPORTS_PER_PACKAGE {
+                    return Err(invalid("at most 256 widget definitions per entry"));
+                }
+            }
+            "htm-input" | "slot" if !self.in_template() => {
+                return Err(invalid(format!("place <{kind}> in a widget definition")));
+            }
+            "htm-use" => {
+                for attribute in &tag.attrs {
+                    let key = attribute.name.local.as_ref();
+                    if !matches!(key, "component" | "slot") && !key.starts_with("input-") {
+                        return Err(invalid(format!(
+                            "remove `{key}`: htm-use accepts component, input-* and slot; style an enclosing element instead"
+                        )));
+                    }
+                }
+                let target = tag_attr(tag, "component")
+                    .ok_or_else(|| invalid("htm-use needs a component name"))?;
+                ComponentName::parse(target).map_err(|_| invalid("use a local widget name such as component=\"time-chip\"; library imports are not supported"))?;
+            }
+            _ => {}
+        }
+        self.tags.push((kind, start));
+        self.open.push((kind, start));
+        Ok(())
+    }
+
+    pub(super) fn end(&mut self, name: &str) -> Result<(), PackageLoadError> {
+        if let Some(kind) = directive(name)
+            && self.open.pop().map(|s| s.0) != Some(kind)
+        {
+            return Err(invalid(format!(
+                "unexpected </{kind}>; check widget nesting"
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CallSite {
+    line: usize,
+    column: usize,
+    definition: (usize, usize),
+}
+
+impl CallSite {
+    pub(crate) fn annotate(&self, name: &str, mut error: PackageLoadError) -> PackageLoadError {
+        let (line, column) = self.definition;
+        error.message = bounded_message(format!(
+            "{}:{}: htm-use `{name}` (defined at {line}:{column}): {}",
+            self.line, self.column, error.message
+        ));
+        error
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Widgets {
+    pub exports: Vec<ComponentExport>,
+    pub definitions: Vec<UnresolvedComponentDefinition>,
+    pub sites: BTreeMap<usize, CallSite>,
+    sheets: Vec<Arc<ComponentStylesheetSource>>,
+    associations: Vec<ComponentStylesheetAssociation>,
+    image_count: usize,
+}
+
+impl Widgets {
+    pub fn styles(self) -> ComponentStyleCatalog {
+        let totals = ComponentStyleValidationTotals {
+            source_count: self.sheets.len(),
+            source_parse_count: self.sheets.len(),
+            association_count: self.associations.len(),
+            // The HTML entry has already been charged once.
+            ..Default::default()
+        };
+        ComponentStyleCatalog::new(self.sheets, self.associations, totals)
+    }
+}
+
+// Reconcile authored directives with the recovered tree before reading files.
+// Source positions are calculated in one forward pass even for repeated uses.
+impl Markup {
+    pub(super) fn collect(
+        &self,
+        document: &HtmlDocument,
+        source: &str,
+        path: &str,
+        owner: &PackageId,
+        images: &mut images::Requests,
+    ) -> Result<Widgets, PackageLoadError> {
+        let mut widgets = Widgets::default();
+        if let Some((kind, start)) = self.open.last() {
+            return Err(located(
+                source,
+                *start,
+                invalid(format!("missing </{kind}>")),
+            ));
+        }
+        if self.tags.is_empty() {
+            return Ok(widgets);
+        }
+        crate::component::validate_document_depth(document, owner, path)?;
+        let mut tags = self.tags.iter();
+        let mut templates = Vec::new();
+        let mut pos = BTreeMap::new();
+        let mut offsets = BTreeMap::new();
+        let mut calls = Vec::new();
+        let mut previous = 0;
+        let (mut line, mut column) = (1, 1);
+        let mut stack = vec![(0, false, false, false)];
+        while let Some((id, mut definition, mut button, mut projected)) = stack.pop() {
+            let node = document.get_node(id).expect("parsed node");
+            if let Some(e) = node.element_data() {
+                let tag = e.name.local.as_ref();
+                if directive(tag).is_some() || (definition && tag == "style") {
+                    let Some(&(_, start)) = tags.next().filter(|(kind, _)| *kind == tag) else {
+                        return Err(invalid(
+                            "HTML recovery moved a widget declaration; check the nesting",
+                        ));
+                    };
+                    let span = source
+                        .get(previous..start)
+                        .ok_or_else(|| invalid("invalid widget source range"))?;
+                    for ch in span.chars() {
+                        if ch == '\n' {
+                            line += 1;
+                            column = 1;
+                        } else {
+                            column += 1;
+                        }
+                    }
+                    previous = start;
+                    offsets.insert(id, start);
+                    match tag {
+                        "template" => {
+                            let name = ComponentName::parse(attr(e, TEMPLATE).unwrap_or_default())?;
+                            if self.definitions.get(&name) != Some(&start) || definition {
+                                return Err(located(
+                                    source,
+                                    start,
+                                    invalid("misplaced widget template"),
+                                ));
+                            }
+                            pos.insert(name.clone(), (line, column));
+                            templates.push((id, name));
+                            definition = true;
+                        }
+                        "htm-use" => {
+                            if button {
+                                return Err(located(
+                                    source,
+                                    start,
+                                    invalid("keep widgets outside button labels"),
+                                ));
+                            }
+                            let name =
+                                ComponentName::parse(attr(e, "component").unwrap_or_default())?;
+                            calls.push((id, name, line, column));
+                            projected = true;
+                        }
+                        "htm-input" | "style"
+                            if !templates.last().is_some_and(|(slot, _)| {
+                                definition && node.parent == Some(*slot)
+                            }) =>
+                        {
+                            return Err(located(
+                                source,
+                                start,
+                                invalid(
+                                    "place inputs and styles directly at the start of a widget template",
+                                ),
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                if tag == "button" {
+                    if projected || definition {
+                        return Err(invalid("keep controls outside passive widgets"));
+                    }
+                    button = true;
+                }
+            }
+            stack.extend(
+                node.children
+                    .iter()
+                    .rev()
+                    .map(|child| (*child, definition, button, projected)),
+            );
+        }
+        if let Some((kind, start)) = tags.next() {
+            return Err(located(
+                source,
+                *start,
+                invalid(format!("HTML recovery discarded <{kind}>; check nesting")),
+            ));
+        }
+        for (id, name, line, column) in calls {
+            let definition = *pos.get(&name).ok_or_else(|| {
+                invalid(format!(
+                    "{line}:{column}: unknown widget `{name}`; declare its template in head"
+                ))
+            })?;
+            widgets.sites.insert(
+                id,
+                CallSite {
+                    line,
+                    column,
+                    definition,
+                },
+            );
+        }
+        let context = Entry {
+            document,
+            source,
+            path,
+            owner,
+            offsets,
+        };
+        for (id, name) in templates {
+            widgets
+                .declare(&context, id, &name, images)
+                .map_err(|mut e| {
+                    let (line, column) = pos[&name];
+                    e.message = bounded_message(format!(
+                        "widget `{name}` defined at {line}:{column}: {}",
+                        e.message
+                    ));
+                    e
+                })?;
+        }
+        Ok(widgets)
+    }
+}
+
+struct Entry<'a> {
+    document: &'a HtmlDocument,
+    source: &'a str,
+    path: &'a str,
+    owner: &'a PackageId,
+    offsets: BTreeMap<usize, usize>,
+}
+
+fn input(e: &ElementData) -> Result<ComponentInputDeclaration, PackageLoadError> {
+    if e.attrs().iter().any(|a| {
+        !matches!(
+            a.name.local.as_ref(),
+            "name" | "type" | "required" | "default"
+        )
+    }) {
+        return Err(invalid(
+            "htm-input accepts only name, type and either required or default",
+        ));
+    }
+    let name = ComponentInputName::parse(
+        attr(e, "name").ok_or_else(|| invalid("htm-input needs a name"))?,
+    )?;
+    let ty = ComponentInputType::parse(attr(e, "type").unwrap_or("string"))?;
+    if matches!(
+        ty,
+        ComponentInputType::ResourceReference
+            | ComponentInputType::StateReference
+            | ComponentInputType::ActionReference
+    ) {
+        return Err(invalid(
+            "standalone widget inputs accept literal types only",
+        ));
+    }
+    let default = match (attr(e, "required"), attr(e, "default")) {
+        (Some(""), None) => None,
+        (None, Some(text)) => Some(parse_component_input_literal(ty, text)?),
+        _ => {
+            return Err(invalid(format!(
+                "input `{name}` needs exactly one of bare required or default=\"...\""
+            )));
+        }
+    };
+    Ok(ComponentInputDeclaration::new(
+        name,
+        ty,
+        default.is_none(),
+        default,
+        None,
+        None,
+    ))
+}
+
+impl Widgets {
+    fn declare(
+        &mut self,
+        entry: &Entry<'_>,
+        template: usize,
+        name: &ComponentName,
+        images: &mut images::Requests,
+    ) -> Result<(), PackageLoadError> {
+        let document = entry.document;
+        let mut inputs = Vec::new();
+        let mut styles = Vec::new();
+        let mut children = Vec::new();
+        let mut prelude = true;
+        let mut declaration_nodes = 0;
+        for &id in &document.get_node(template).unwrap().children {
+            let node = document.get_node(id).unwrap();
+            let tag = node.element_data().map(|e| e.name.local.as_ref());
+            let here = |e| located(entry.source, entry.offsets[&id], e);
+            match tag {
+                Some("htm-input") => {
+                    if !prelude || !styles.is_empty() || !node.children.is_empty() {
+                        return Err(here(invalid(
+                            "place empty htm-input declarations before styles and content",
+                        )));
+                    }
+                    if inputs.len() == MAX_COMPONENT_INPUTS {
+                        return Err(here(invalid("at most 64 inputs per widget")));
+                    }
+                    let declaration = input(node.element_data().unwrap()).map_err(here)?;
+                    if inputs
+                        .iter()
+                        .any(|i: &ComponentInputDeclaration| i.name() == declaration.name())
+                    {
+                        return Err(here(invalid(format!(
+                            "duplicate input `{}`",
+                            declaration.name()
+                        ))));
+                    }
+                    declaration_nodes += 1;
+                    inputs.push(declaration);
+                }
+                Some("style") => {
+                    if !prelude || !node.element_data().unwrap().attrs().is_empty() {
+                        return Err(here(invalid(
+                            "use plain widget style blocks before content",
+                        )));
+                    }
+                    let path = self
+                        .add_style(entry, name, styles.len(), &node.text_content())
+                        .map_err(here)?;
+                    // A style element can only have raw text children.
+                    declaration_nodes += 1 + node.children.len();
+                    styles.push(path);
+                }
+                _ => {
+                    let ignorable = matches!(&node.data, NodeData::Comment)
+                        || matches!(&node.data, NodeData::Text(t) if t.content.trim().is_empty());
+                    prelude &= ignorable;
+                    children.push(id);
+                }
+            }
+        }
+        let mut slots = Vec::new();
+        let mut resources = Vec::new();
+        let mut stack: Vec<_> = children.iter().rev().copied().collect();
+        while let Some(id) = stack.pop() {
+            let node = document.get_node(id).unwrap();
+            if let Some(e) = node.element_data() {
+                match e.name.local.as_ref() {
+                    "slot" => {
+                        let slot = parse_slot_element_name(e, entry.owner, entry.path, true)?;
+                        if slots.len() == MAX_COMPONENT_SLOTS {
+                            return Err(invalid("at most 32 slots per widget"));
+                        }
+                        if slots
+                            .iter()
+                            .any(|s: &ComponentSlotDeclaration| s.name() == &slot)
+                        {
+                            return Err(invalid(format!("duplicate widget slot `{slot}`")));
+                        }
+                        slots.push(ComponentSlotDeclaration::new(
+                            slot,
+                            attr(e, REQUIRED).is_some(),
+                        ));
+                    }
+                    "img" => {
+                        let path = images.claim(e)?;
+                        if !resources
+                            .iter()
+                            .any(|r: &ComponentResourceDeclaration| r.source().as_str() == path)
+                        {
+                            if resources.len() == MAX_COMPONENT_RESOURCE_DECLARATIONS
+                                || self.image_count
+                                    == MAX_COMPONENT_RESOURCE_ASSOCIATIONS_PER_PACKAGE
+                            {
+                                return Err(invalid(
+                                    "at most 32 distinct images per widget and 4096 widget associations per entry",
+                                ));
+                            }
+                            resources.push(ComponentResourceDeclaration::new(
+                                ComponentResourceName::parse(&format!(
+                                    "image-{}",
+                                    resources.len()
+                                ))?,
+                                images.kind(path),
+                                ComponentResourcePath::new(path.to_owned()),
+                            ));
+                            self.image_count += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            stack.extend(node.children.iter().rev().copied());
+        }
+        let export = ComponentExport::new(
+            name.clone(),
+            entry.path.to_owned(),
+            inputs,
+            slots,
+            styles,
+            resources,
+        );
+        let expected = ExpectedComponentDefinition {
+            inputs: export.inputs().into(),
+            slots: export.slots().into(),
+            resources: export.resources().into(),
+        };
+        let definition = normalize_definition(
+            document,
+            &children,
+            entry.owner,
+            entry.path,
+            name,
+            &expected,
+            Some(InlineDefinitionMetadata {
+                declaration_nodes,
+                sites: &self.sites,
+            }),
+        )?;
+        self.exports.push(export);
+        self.definitions.push(definition);
+        Ok(())
+    }
+
+    fn add_style(
+        &mut self,
+        entry: &Entry<'_>,
+        name: &ComponentName,
+        ordinal: usize,
+        css: &str,
+    ) -> Result<ComponentStylesheetPath, PackageLoadError> {
+        if ordinal == MAX_COMPONENT_STYLESHEETS
+            || self.sheets.len() == MAX_COMPONENT_STYLESHEET_FILES_PER_PACKAGE
+        {
+            return Err(invalid(
+                "at most 16 scoped styles per widget and 64 per entry",
+            ));
+        }
+        if css.len() as u64 > MAX_COMPONENT_STYLESHEET_BYTES {
+            return Err(invalid("widget stylesheet exceeds 1 MiB"));
+        }
+        check_css(css, "widget CSS")?;
+        // A logical source identity, never opened or watched as a file.
+        let path = ComponentStylesheetPath::new(format!("{}#{name}:{ordinal}", entry.path));
+        let parsed = prepare_component_author_stylesheet(css, path.as_str()).map_err(|e| {
+            invalid(format!(
+                "widget CSS {}:{}: {}",
+                e.line + 1,
+                e.column,
+                e.message
+            ))
+        })?;
+        let sheet = Arc::new(ComponentStylesheetSource::new(
+            ComponentStylesheetSourceKey::new(entry.owner.clone(), path.clone()),
+            ComponentStylesheetSemanticVersion::new(parsed.semantic_version()),
+            parsed,
+            css.len() as u64,
+        ));
+        self.associations.push(ComponentStylesheetAssociation::new(
+            ComponentDefinitionKey::new(entry.owner.clone(), name.clone()),
+            Arc::clone(&sheet),
+            ordinal as u16,
+        ));
+        self.sheets.push(sheet);
+        Ok(path)
+    }
+}

@@ -1,8 +1,9 @@
 # Edit a running shell
 
 For standalone HTML panels and cards, try the [one-file recovery walkthrough](single-file.md#edit-and-recover),
-[edit a linked stylesheet](single-file.md#link-a-local-stylesheet)
-or [replace a local image](single-file.md#show-a-local-image).
+[edit a linked stylesheet](single-file.md#link-a-local-stylesheet),
+[replace a local image](single-file.md#show-a-local-image) or
+[edit a shared widget](widgets.md#edit-both-instances-together).
 The steps below cover manifest packages.
 
 Use a copy of the example files and the [source build prerequisites](running-from-source.md).
@@ -60,7 +61,7 @@ edits, see [watched files and limits](packages.md#development-reload).
 
 | Task | Start with | What to keep in mind |
 | --- | --- | --- |
-| Make a small reusable label | [First shell](first-shell.md) and [component definition](../types/HTMShell.Component/README.md#component-definition) | Use schema 2 to export a component. A literal label needs no provider. |
+| Make a small reusable label | [Inline widget](widgets.md) or [component definition](../types/HTMShell.Component/README.md#component-definition) | Define it in one file or use schema 2 to export it. A literal label needs no provider. |
 | Share a library of buttons | [Package graph](../../examples/package-graph/shell.json) | Pass the label and the action separately. Each surface authorizes its own actions. |
 | Put a panel on each display | [Multi-output shell](../../examples/multi-output-shell/shell.json) | Each output owns its overlay and count. The panel settings apply to all eligible outputs. |
 | Build a device dashboard | [Audio control center](../../examples/audio-control-center/shell.json) and [audio guide](audio.md) | The panel reports the default output. The dashboard uses real PipeWire controls. Use validation only if you do not want to interact with your devices. |

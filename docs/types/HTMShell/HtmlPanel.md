@@ -83,9 +83,11 @@ Static content needs no built-ins. For live text, use
 with its own `id` and `data-htm-format`. Zone and enabled settings apply
 as usual. To open an overlay use an [explicit toggle button](HtmlOverlay.md#routing).
 The file can contain up to 64 clocks and 64 action buttons in total.
-Do not use other built-ins, components, scripts, event handlers, hyperlinks,
-ordinary buttons or form controls. Use a [manifest](ShellManifest.md)
-for other actions.
+[Inline widgets](HtmlWidget.md) can display literal inputs and accept
+clocks in their slots. Keep buttons outside widgets. Other built-ins
+at the root, scripts, event handlers, hyperlinks, ordinary buttons and
+form controls are not supported. Use a [manifest](ShellManifest.md) for
+other actions.
 
 ## Linked stylesheets
 
@@ -154,7 +156,7 @@ Each use has its own layout, and each surface receives only the images
 it references. Use
 [ordinary root paths](../../guide/packages.md#ordinary-root-files) in a manifest
 document and [declared resources](../HTMShell.Component/Resource.md) inside
-a reusable component instead.
+a packaged component instead.
 
 ### Image layout
 
@@ -185,7 +187,9 @@ independently in each instance:
 
 - Custom properties on `:root` and inherited properties on `body` reach
   every surface. An override inside one surface stays there.
-- A shared class can match in every surface. Within each, `body > :only-child`
+- A shared class can match in every surface, but document selectors
+  do not reach into [widget internals](HtmlWidget.md#styling-and-images).
+  Within each, `body > :only-child`
   matches its root element. Sibling selectors between surfaces cannot match.
   No surface contributes to another's grid, flex or normal flow.
 - `100vw` and `100vh` refer to the configured surface's logical width and
@@ -202,7 +206,8 @@ Missing or invalid images, invalid stylesheet links and prohibited CSS
 resources fail validation. Each distinct image appears as `image=path`.
 Ordinary CSS errors can still be ignored by the CSS parser.
 
-Use `--watch` instead for changes to linked or embedded CSS, images, content and clock declarations.
+Use `--watch` instead for changes to widgets, linked or embedded CSS,
+images, content and clock declarations.
 The host prepares all replacements before switching. An invalid edit in
 any surface leaves the last working configuration active on every output.
 If you add a valid path to a missing stylesheet or image during a watch

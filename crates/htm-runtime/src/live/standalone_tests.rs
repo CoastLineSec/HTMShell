@@ -4,6 +4,7 @@ use crate::ValidatedManifest;
 pub(crate) mod images;
 mod independent;
 mod overlay;
+pub(crate) mod widgets;
 
 // Drop the source before instantiation. The prepared template, not another
 // read from disk or a sibling package, must supply the document and its style.

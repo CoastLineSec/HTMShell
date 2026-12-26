@@ -84,7 +84,8 @@ with both roles. Each entry also includes its path relative to the shell root.
 
 For [standalone HTML](../HTMShell/HtmlPanel.md#linked-stylesheets), the
 inventory records the entry document, each distinct linked stylesheet and
-each [local image](../HTMShell/HtmlPanel.md#local-images). The HTML file's
+each [local image](../HTMShell/HtmlPanel.md#local-images), including images
+declared in [inline widgets](../HTMShell/HtmlWidget.md). The HTML file's
 directory acts as the root. Both stylesheets and images are required,
 unlike ordinary manifest root files that can retain a missing-file response.
 

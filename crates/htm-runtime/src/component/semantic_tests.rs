@@ -302,6 +302,7 @@ fn node_lists_frame_text_boundaries_and_preserve_child_order() {
 fn nested_use_versions_frame_raw_assignments_and_normalize_attribute_order() {
     let encode = |supplied: &[(&str, &str)]| {
         let node = UnresolvedTemplateNode::Use {
+            site: None,
             reference: ComponentReference::parse("child-card").unwrap(),
             supplied_inputs: supplied
                 .iter()

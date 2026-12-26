@@ -8,6 +8,7 @@ dependencies are documented by [`HTMShell.Package`](../HTMShell.Package/README.m
 
 - [`HtmlPanel`](HtmlPanel.md): One or two panels with embedded CSS, [local stylesheets](HtmlPanel.md#linked-stylesheets) and [images](HtmlPanel.md#local-images).
 - [`HtmlOverlay`](HtmlOverlay.md): An optional card opened by a button in the same file.
+- [`HtmlWidget`](HtmlWidget.md): Inline templates with literal inputs, slots and scoped styles.
 - [`ShellManifest`](ShellManifest.md): Version 1 compatibility and version 2 package manifest.
 - [`PanelSurface`](PanelSurface.md): Persistent full-width panel at the top or bottom.
 - [`OverlaySurface`](OverlaySurface.md): Output-local transient overlay.

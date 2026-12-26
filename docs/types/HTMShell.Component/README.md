@@ -2,6 +2,9 @@
 
 **Kind:** Declarative composition | **Status:** Experimental
 
+For a standalone HTML document, see [inline widgets](../HTMShell/HtmlWidget.md).
+The following rules describe manifest packages.
+
 `HTMShell.Component` describes manifest-owned inert templates, literal, resource-reference, state-reference, and action-reference inputs, bounded default and named content slots, scoped package-owned stylesheets, declared static raster and simple SVG resources, explicit references, and deterministic component uses in schema version 2 packages.
 
 ## Component definition

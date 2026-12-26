@@ -150,6 +150,18 @@ The first command should list `image=assets/mark.png`. The second also
 uses a compass SVG and a linked theme. Keep the `assets` directory next
 to the HTML when copying these examples.
 
+To [reuse widgets](widgets.md), validate Twins or open Meridian Relay:
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  examples/widgets/twins.html --validate-live
+cargo run -p htmshell-live --release --locked -- \
+  examples/widgets/meridian.html --watch
+```
+
+Twins is self-contained. Meridian Relay needs the adjacent `theme.css`
+and `assets` folder. Click **Details** to compare the projected clocks.
+
 For a short check, standalone HTML also supports
 [automatic exit](#automatic-exit-checks) after initial frames, output
 events, scale changes or Clock updates. The action option requires

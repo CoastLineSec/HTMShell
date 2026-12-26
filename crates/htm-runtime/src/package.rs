@@ -46,7 +46,7 @@ use crate::stylesheet::{ComponentCssErrorKind, prepare_component_author_styleshe
 mod diagnostics;
 pub(crate) mod root_resources;
 mod standalone;
-pub(crate) use standalone::StandaloneImages;
+pub(crate) use standalone::{StandaloneImages, WidgetCallSite};
 
 pub const PACKAGE_MANIFEST_FILE: &str = "shell.json";
 pub const MAX_PACKAGE_ID_BYTES: usize = 255;
@@ -713,12 +713,20 @@ pub struct SurfaceTemplate {
 enum SurfaceProfile {
     Package,
     Standalone {
+        images: Arc<StandaloneImages>,
         positions: Arc<BTreeMap<String, (usize, usize)>>,
         controls: Arc<standalone::Controls>,
     },
 }
 
 impl SurfaceTemplate {
+    fn entry_images(&self) -> Option<&StandaloneImages> {
+        match &self.profile {
+            SurfaceProfile::Standalone { images, .. } => Some(images),
+            SurfaceProfile::Package => None,
+        }
+    }
+
     pub fn is_standalone(&self) -> bool {
         matches!(self.profile, SurfaceProfile::Standalone { .. })
     }
@@ -1101,6 +1109,7 @@ impl PackageSnapshot {
                 prepared.referenced_definition_keys(),
                 self.generation,
                 prepared.ownership_aware_styles(),
+                self.root_package().schema_source() == PackageSchemaSource::StandaloneHtml,
             )
             .map_err(|error| {
                 PackageLoadError::new(
@@ -1492,8 +1501,7 @@ impl ValidatedManifest {
         self.snapshot.root_package().schema_source() == PackageSchemaSource::StandaloneHtml
     }
 
-    /// HTML and the head are shared. Images belong to individual surface
-    /// projections, including cards that have never been opened.
+    /// Compare the complete entry, including images in unused widget templates.
     pub fn same_html_entry(&self, other: &Self) -> bool {
         self.is_standalone()
             && other.is_standalone()
@@ -1505,19 +1513,10 @@ impl ValidatedManifest {
                 .zip(other.manifest.surfaces.first())
                 .is_some_and(|(a, b)| {
                     a.html() == b.html()
+                        && a.entry_images() == b.entry_images()
                         && a.prepared_document()
                             .zip(b.prepared_document())
                             .is_some_and(|(a, b)| a.root_resources == b.root_resources)
-                })
-            && self
-                .manifest
-                .surfaces
-                .iter()
-                .zip(&other.manifest.surfaces)
-                .all(|(a, b)| {
-                    a.prepared_document()
-                        .zip(b.prepared_document())
-                        .is_some_and(|(a, b)| a.standalone_images == b.standalone_images)
                 })
     }
 
@@ -3437,7 +3436,11 @@ fn collect_package_source_inventory(
                         PackageSourceRole::StandaloneStylesheet,
                     );
                 }
-                for path in document.standalone_images.paths() {
+                for path in surface
+                    .entry_images()
+                    .into_iter()
+                    .flat_map(StandaloneImages::paths)
+                {
                     record(
                         root.id(),
                         Path::new(path),
@@ -3462,6 +3465,12 @@ fn collect_package_source_inventory(
         );
     }
     for source in component_styles.sources() {
+        // Standalone component sheets are spans of the HTML entry, not files.
+        if root.schema_source() == PackageSchemaSource::StandaloneHtml
+            && source.package_id() == root.id()
+        {
+            continue;
+        }
         record(
             source.package_id(),
             Path::new(source.path().as_str()),

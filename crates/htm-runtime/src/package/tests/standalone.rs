@@ -2,6 +2,7 @@ use super::*;
 
 mod images;
 mod stylesheets;
+mod widgets;
 
 const CLOCK: &str =
     r#"<time id="time" data-htm-element="clock-text" data-htm-format="%H:%M"></time>"#;

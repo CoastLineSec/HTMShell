@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Twins</title>
+  <style>
+    body { margin: 0; font-family: "DejaVu Sans", sans-serif; color: #faf7ff; }
+    header {
+      height: 100vh;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 12px;
+      background: linear-gradient(100deg, #0e3338, #111728 45%, #32223b);
+    }
+    .home { --accent: #79edd3; --tint: #143436; }
+    .away { --accent: #ffc287; --tint: #402b38; }
+    time { font-size: 20px; font-weight: 700; }
+  </style>
+
+  <template data-htm-component="zone-index">
+    <style>
+      .index {
+        width: 22px;
+        height: 22px;
+        text-align: center;
+        line-height: 22px;
+        border-radius: 50%;
+        font-size: 12px;
+        font-weight: 700;
+        background: var(--accent);
+        color: var(--tint);
+      }
+    </style>
+    <div class="index"><slot data-htm-required></slot></div>
+  </template>
+
+  <template data-htm-component="time-chip">
+    <htm-input name="index" type="number" required></htm-input>
+    <htm-input name="label" default="LOCAL"></htm-input>
+    <style>
+      .chip {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 14px 8px 8px;
+        background: #101729;
+        border: 1px solid var(--tint);
+        border-radius: 22px;
+      }
+      .caption {
+        color: var(--accent);
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 1px;
+      }
+    </style>
+    <div class="chip">
+      <htm-use component="zone-index">
+        <span data-htm-element="state-text" data-htm-bind="input.index"></span>
+      </htm-use>
+      <div class="caption">
+        <span data-htm-element="state-text" data-htm-bind="input.label"></span>
+        <div><slot name="interval">SEC</slot></div>
+      </div>
+      <slot data-htm-required></slot>
+    </div>
+  </template>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="64">
+    <div class="home">
+      <htm-use component="time-chip" input-index="1">
+        <time id="local-time" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+      </htm-use>
+    </div>
+    <div class="away">
+      <htm-use component="time-chip" input-index="2" input-label="UTC">
+        <span slot="interval">MIN</span>
+        <time id="utc-time" data-htm-element="clock-text"
+              data-htm-time-zone="UTC" data-htm-format="%H:%M"></time>
+      </htm-use>
+    </div>
+  </header>
+</body>
+</html>

@@ -120,6 +120,10 @@ impl Requests {
         self.files.keys().map(String::as_str)
     }
 
+    pub(super) fn kind(&self, claimed: &str) -> ComponentResourceKind {
+        self.files[claimed].kind
+    }
+
     pub(super) fn capture(
         &self,
         source: &str,
@@ -135,9 +139,9 @@ impl Requests {
                 entry
                     .manifest
                     .surfaces
-                    .iter()
-                    .filter_map(SurfaceTemplate::prepared_document)
-                    .find_map(|doc| doc.standalone_images.0.get(path))
+                    .first()
+                    .and_then(SurfaceTemplate::entry_images)
+                    .and_then(|images| images.0.get(path))
             });
             let image = request
                 .read(root, path, owner, budget, remaining, old)
@@ -218,13 +222,16 @@ impl Request {
                     .0
             }
         };
-        Ok(Arc::new(Image { encoded, decoded }))
+        Ok(Arc::new(Image {
+            encoded,
+            decoded: Arc::new(decoded),
+        }))
     }
 }
 
 struct Image {
     encoded: Vec<u8>,
-    decoded: ComponentResourceSource,
+    decoded: Arc<ComponentResourceSource>,
 }
 
 impl PartialEq for Image {
@@ -244,6 +251,52 @@ impl fmt::Debug for StandaloneImages {
 }
 
 impl StandaloneImages {
+    /// Definition-local associations share the captured source with ordinary
+    /// images. Nothing is re-read or decoded during catalog construction.
+    pub(super) fn widget_catalog(&self, package: &ResolvedPackage) -> ComponentResourceCatalog {
+        let mut sources = BTreeMap::new();
+        let mut associations = Vec::new();
+        for export in package.components() {
+            let key =
+                crate::ComponentDefinitionKey::new(package.id().clone(), export.name().clone());
+            for (ordinal, declaration) in export.resources().iter().enumerate() {
+                let path = declaration.source().as_str();
+                let image = &self.0[path].decoded;
+                sources.entry(path).or_insert_with(|| Arc::clone(image));
+                associations.push(ComponentResourceAssociation::new(
+                    key.clone(),
+                    declaration.name().clone(),
+                    Arc::clone(image),
+                    ordinal as u16,
+                ));
+            }
+        }
+        let mut totals = ComponentResourceValidationTotals {
+            source_count: sources.len(),
+            source_read_count: sources.len(),
+            association_count: associations.len(),
+            ..Default::default()
+        };
+        for image in sources.values() {
+            totals.encoded_bytes += image.encoded_bytes();
+            totals.decoded_bytes += image.decoded_bytes();
+            match image.as_ref() {
+                ComponentResourceSource::Raster(_) => totals.source_decode_count += 1,
+                ComponentResourceSource::Svg(svg) => {
+                    totals.source_parse_count += 1;
+                    totals.svg_node_count += svg.statistics().node_count;
+                    totals.svg_path_segment_count += svg.statistics().path_segment_count;
+                }
+            }
+        }
+        ComponentResourceCatalog::new(
+            sources.into_values().collect(),
+            associations,
+            Vec::new(),
+            totals,
+        )
+    }
+
     pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str)
     }
@@ -278,7 +331,7 @@ impl StandaloneImages {
             let url = base
                 .join(path)
                 .map_err(|_| image_error("invalid prepared image path"))?;
-            let resource = match &image.decoded {
+            let resource = match image.decoded.as_ref() {
                 ComponentResourceSource::Raster(raster) => Resource::Image(
                     ImageType::Image,
                     raster.width(),

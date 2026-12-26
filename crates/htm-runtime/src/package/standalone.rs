@@ -3,14 +3,16 @@
 
 mod images;
 mod stylesheets;
+mod widgets;
 
 pub(crate) use images::StandaloneImages;
+pub(crate) use widgets::CallSite as WidgetCallSite;
 
 use super::*;
 use crate::component::{parse_checked_html, prepare_parsed_root_document};
 use blitz_dom::node::NodeData;
 use blitz_html::HtmlDocument;
-use html5ever::tokenizer::Tag;
+use html5ever::tokenizer::{Tag, TagKind};
 use std::cell::RefCell;
 use std::ops::Range;
 
@@ -114,9 +116,16 @@ fn load(
     let parse_us = elapsed_us(started);
     let validation = Instant::now();
     let mut declarations = declarations.into_inner();
+    let package_id = PackageId::compatibility("local.standalone".into())?;
+    let mut widgets = declarations.widgets.collect(
+        &document,
+        &source,
+        name,
+        &package_id,
+        &mut declarations.images,
+    )?;
     let positions = Arc::new(declarations.builtin_positions(&source));
     let roots = declarations.validate(&document, &source)?;
-    let package_id = PackageId::compatibility("local.standalone".into())?;
     // Only a structurally valid document can extend the retry set. Keep
     // both kinds of dependency covered even if the first file fails.
     let retry = |mut error: PackageLoadError| {
@@ -132,10 +141,12 @@ fn load(
     };
     let sheets = stylesheets::capture(&declarations.links, &source, &fs, &root, &mut budget)
         .map_err(retry)?;
-    let images = declarations
-        .images
-        .capture(&source, &root, &package_id, &mut budget, previous)
-        .map_err(retry)?;
+    let images = Arc::new(
+        declarations
+            .images
+            .capture(&source, &root, &package_id, &mut budget, previous)
+            .map_err(retry)?,
+    );
     let package = Arc::new(ResolvedPackage {
         id: package_id.clone(),
         kind: PackageKind::Shell,
@@ -146,11 +157,20 @@ fn load(
         canonical_root: root.clone(),
         manifest_source: None,
         dependencies: Vec::new(),
-        components: Vec::new(),
+        components: std::mem::take(&mut widgets.exports),
     });
-    let components = ComponentCatalog::empty();
-    let component_resources = ComponentResourceCatalog::default();
-    let component_styles = ComponentStyleCatalog::empty();
+    let definitions = std::mem::take(&mut widgets.definitions);
+    let totals = ComponentValidationTotals {
+        export_count: definitions.len(),
+        source_document_count: usize::from(!definitions.is_empty()),
+        source_parse_count: usize::from(!definitions.is_empty()),
+        source_node_count: definitions.iter().map(|d| d.source_node_count).sum(),
+        ..Default::default()
+    };
+    let components = build_component_catalog(std::slice::from_ref(&package), definitions, totals)?;
+    let component_resources = images.widget_catalog(&package);
+    let sites = std::mem::take(&mut widgets.sites);
+    let component_styles = widgets.styles();
     let mut surfaces = Vec::with_capacity(roots.len());
     // A single panel already owns the entire document, including body
     // whitespace that can be significant under white-space: pre.
@@ -160,7 +180,7 @@ fn load(
         declaration,
         child,
         controls,
-        image_paths,
+        mut image_paths,
     } in roots
     {
         let SurfaceDeclaration {
@@ -176,8 +196,20 @@ fn load(
             &components,
             &component_resources,
             |_| Ok(Arc::clone(&sheets)),
-            RootSurfaceAssignmentContext::standalone(&owner, project.then_some(child)),
+            RootSurfaceAssignmentContext::standalone(&owner, project.then_some(child), &sites),
         )?;
+        let reachable = prepared.referenced_definition_keys();
+        for key in reachable {
+            if let Some(definition) = components.definition(key) {
+                image_paths.extend(
+                    definition
+                        .resources()
+                        .iter()
+                        .map(|r| r.source().as_str().to_owned()),
+                );
+            }
+        }
+        prepared.select_style_matching_mode(!reachable.is_empty());
         prepared.standalone_images = images.project(image_paths);
         // The shared head, including styles, is instantiated in each DOM.
         // Account for those nodes each time, but read the source only once.
@@ -194,6 +226,7 @@ fn load(
             })?;
         surfaces.push(SurfaceTemplate {
             profile: SurfaceProfile::Standalone {
+                images: Arc::clone(&images),
                 positions: Arc::clone(&positions),
                 controls: Arc::new(controls),
             },
@@ -275,6 +308,7 @@ fn local_path(value: &str, max_bytes: usize) -> Option<&str> {
 
 #[derive(Default)]
 struct Declarations {
+    widgets: widgets::Markup,
     ids: BTreeMap<String, Range<usize>>,
     surfaces: Vec<SurfaceDeclaration>,
     styles: Vec<Range<usize>>,
@@ -396,10 +430,27 @@ impl Declarations {
         source: &str,
     ) -> Result<(), PackageLoadError> {
         let name = tag.name.as_ref();
+        if tag.kind == TagKind::EndTag {
+            return self.widgets.end(name);
+        }
         if tag.had_duplicate_attributes {
             return Err(invalid(format!(
                 "remove the duplicate attribute on <{name}>"
             )));
+        }
+        self.widgets.start(tag, span.start)?;
+        let widget = self.widgets.in_template();
+        if matches!(name, "template" | "htm-input" | "htm-use" | "slot") {
+            // Each of these has its own strict attribute schema.
+            return Ok(());
+        }
+        if widget
+            && matches!(
+                name,
+                "head" | "body" | "html" | "link" | "title" | "meta" | "button"
+            )
+        {
+            return Err(invalid(format!("a passive widget cannot contain <{name}>")));
         }
         if name == "link" {
             if self.links.len() == MAX_COMPONENT_STYLESHEETS {
@@ -418,7 +469,21 @@ impl Declarations {
             Some(_) => return Err(invalid("data-htm-surface must be panel or overlay")),
         };
         let builtin = attr(ELEMENT);
-        if !matches!(builtin, None | Some("clock-text" | "action-button")) {
+        if widget {
+            if surface.is_some() || attr("id").is_some() {
+                return Err(invalid(
+                    "keep IDs and native surfaces outside widget definitions",
+                ));
+            }
+            if !matches!(
+                builtin,
+                None | Some("state-text" | "state-token" | "state-value")
+            ) {
+                return Err(invalid(
+                    "only literal input displays are allowed in passive widgets; project a surface Clock through a slot",
+                ));
+            }
+        } else if !matches!(builtin, None | Some("clock-text" | "action-button")) {
             return Err(invalid(
                 "use data-htm-element=\"clock-text\" or \"action-button\"; other built-ins require a manifest",
             ));
@@ -464,7 +529,6 @@ impl Declarations {
             name,
             "base"
                 | "script"
-                | "template"
                 | "iframe"
                 | "embed"
                 | "object"
@@ -486,7 +550,7 @@ impl Declarations {
                 "<{name}> is not supported in standalone HTML; use static HTML and local CSS"
             )));
         }
-        if name == "style" {
+        if name == "style" && !widget {
             self.styles.push(span.clone());
         }
         if name == "img" {
@@ -536,6 +600,9 @@ impl Declarations {
                 check_css(&attribute.value, "embedded CSS")?;
             }
             if !key.starts_with("data-htm-") {
+                continue;
+            }
+            if widget && matches!(key, ELEMENT | "data-htm-bind") {
                 continue;
             }
             let supported = match (surface, builtin) {
@@ -811,6 +878,18 @@ impl Declarations {
                 }
                 match element.name.local.as_ref() {
                     "head" => head = true,
+                    "template" => {
+                        if !in_head {
+                            return Err(invalid("place widget templates directly inside head"));
+                        }
+                        // Widget inputs, styles and images are checked separately.
+                        continue;
+                    }
+                    "htm-use" if owner.is_none() => {
+                        return Err(invalid(
+                            "place htm-use inside a surface or widget definition",
+                        ));
+                    }
                     "img" => {
                         let index =
                             owner.ok_or_else(|| invalid("place img inside a panel or overlay"))?;

@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <title>First widget</title>
+  <template data-htm-component="note-chip">
+    <strong><slot>Ready</slot></strong>
+  </template>
+</head>
+<body style="margin: 0">
+  <header id="bar" data-htm-surface="panel" style="background: white; color: black; padding: 8px">
+    <htm-use component="note-chip"></htm-use>
+    <htm-use component="note-chip">Desktop</htm-use>
+  </header>
+</body>
+</html>

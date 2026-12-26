@@ -1,0 +1,70 @@
+:root {
+  --gold: #ffcf84;
+  --ice: #97e6ef;
+  --ink: #12192e;
+  --line: #40516e;
+  --sky: linear-gradient(105deg, #302341, var(--ink) 50%, #102d39);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { color: #f5f7ff; font-family: "DejaVu Sans", sans-serif; }
+time { font-weight: 700; letter-spacing: 1px; }
+
+.panel {
+  --accent: var(--ice);
+  height: 100%;
+  align-items: center;
+  padding: 0 20px;
+  background: var(--sky);
+}
+.row { display: flex; align-items: center; gap: 12px; }
+
+#bar {
+  --size: 32px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  border-bottom: 1px solid var(--line);
+}
+.controls { justify-content: flex-end; }
+#local-time { font-size: 23px; }
+
+#status { --size: 22px; border-top: 1px solid var(--line); }
+.route {
+  flex: 1;
+  height: 2px;
+  background: linear-gradient(to right, var(--ice), var(--line) 30%,
+                              var(--line) 70%, var(--gold));
+}
+.destination { color: var(--gold); font-size: 12px; font-weight: 700; letter-spacing: 2px; }
+
+button {
+  width: 104px;
+  height: 36px;
+  color: var(--ink);
+  background: var(--ice);
+  border: 0;
+  border-radius: 8px;
+  font: bold 15px "DejaVu Sans", sans-serif;
+}
+button:hover { background: var(--gold); }
+button:focus { outline: 3px solid var(--gold); }
+
+#details {
+  --accent: var(--gold);
+  --size: 28px;
+  width: 320px;
+  max-width: 94%;
+  margin: 140px auto 0;
+  padding: 20px;
+  background: var(--sky);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+.heading {
+  padding-bottom: 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.heading button { margin-left: auto; }
+#details-time { font-size: 40px; }

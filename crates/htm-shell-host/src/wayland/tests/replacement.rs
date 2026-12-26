@@ -2,6 +2,7 @@ use super::*;
 
 mod images;
 mod linked_css;
+mod widgets;
 
 fn output(state: &mut State, name: u32) -> OutputKey {
     let key = add_test_output(state, name);

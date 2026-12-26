@@ -66,7 +66,7 @@ pub(crate) fn parse_component_input_default(
     })
 }
 
-pub(super) fn parse_component_input_literal(
+pub(crate) fn parse_component_input_literal(
     input_type: ComponentInputType,
     value: &str,
 ) -> Result<ComponentInputValue, PackageLoadError> {

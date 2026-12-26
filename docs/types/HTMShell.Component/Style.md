@@ -27,6 +27,10 @@ HTMShell reads and parses each unique source once per immutable package snapshot
 
 ## Activation
 
+These rules apply to manifest packages. In standalone HTML, [inline
+widgets](../HTMShell/HtmlWidget.md#styling-and-images) always have selector
+boundaries, even without a widget stylesheet.
+
 A prepared root uses ownership-aware selector matching when its reachable instantiated component graph contains at least one definition with a stylesheet association. Every component instance in that root is then a selector boundary, including components with no `styles` declaration.
 
 A prepared root with no reachable styled component retains legacy document-global author matching. An unused styled export does not activate an unrelated root. Panel and overlay roots may therefore use different modes.
