@@ -251,6 +251,14 @@ fn run_entry(
         if entry == Entry::Html {
             println!("html_result=valid");
             println!("surface_templates={}", manifest.manifest().surfaces.len());
+            for entry in manifest.snapshot().source_inventory() {
+                if entry
+                    .roles()
+                    .contains(&htm_shell_host::PackageSourceRole::StandaloneStylesheet)
+                {
+                    println!("stylesheet={}", entry.logical_path().display());
+                }
+            }
             for surface in &manifest.manifest().surfaces {
                 let output = match surface.outputs() {
                     htm_shell_host::OutputScope::All => String::new(),

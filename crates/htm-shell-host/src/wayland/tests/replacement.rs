@@ -1,5 +1,7 @@
 use super::*;
 
+mod linked_css;
+
 fn output(state: &mut State, name: u32) -> OutputKey {
     let key = add_test_output(state, name);
     state.reconcile_output_with_role_creation(key, model_role_creation);

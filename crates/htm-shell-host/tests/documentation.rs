@@ -401,6 +401,81 @@ fn single_file_details_walkthrough_and_example_have_working_controls() {
 }
 
 #[test]
+fn linked_theme_walkthrough_matches_the_example_and_recovers_without_an_html_edit() {
+    let root = workspace_root();
+    let page = fs::read_to_string(root.join("docs/guide/single-file.md")).unwrap();
+    let link = snippet(&page, "Link a local stylesheet", "html");
+    let original = fs::read_to_string(root.join("examples/single-file/details.html")).unwrap();
+    let (head, rest) = original.split_once("<style>").unwrap();
+    let (css, body) = rest.split_once("</style>").unwrap();
+    let html = fs::read_to_string(root.join("examples/modular/details.html")).unwrap();
+    let theme = fs::read_to_string(root.join("examples/modular/theme.css")).unwrap();
+    assert_eq!(html, format!("{head}{link}{body}"));
+    assert!(
+        theme
+            .lines()
+            .map(str::trim_start)
+            .eq(css.trim().lines().map(str::trim_start))
+    );
+
+    let scratch = Scratch::new("linked-theme-walkthrough");
+    let entry = scratch.0.join("details.html");
+    let sheet = scratch.0.join("theme.css");
+    let renamed = scratch.0.join("theme-old.css");
+    fs::write(&entry, html).unwrap();
+    fs::write(&sheet, &theme).unwrap();
+    let original = ValidatedManifest::load_html(&entry).unwrap();
+    assert_eq!(
+        original.watch_inputs(),
+        [PathBuf::from("details.html"), PathBuf::from("theme.css")].into()
+    );
+
+    let check_buttons = |manifest: &ValidatedManifest, color: [u8; 4]| {
+        for (id, button, kind, height) in [
+            ("bar", "open-details", LiveDocumentKind::Panel, 60),
+            (
+                "details",
+                "close-details",
+                LiveDocumentKind::TransientOverlay,
+                480,
+            ),
+        ] {
+            let mut live = LiveDocument::load_surface_snapshot(
+                manifest.snapshot().clone(),
+                manifest.surface(id).unwrap(),
+                kind,
+                640,
+                height,
+            )
+            .unwrap();
+            let frame = live.render().unwrap();
+            // Sample the solid fill, away from the rounded corners and label.
+            let rect = live.element_bounds(button).unwrap();
+            let x = rect.x as u32 + 12;
+            let y = (rect.y + rect.height / 2.0) as u32;
+            let offset = ((y * frame.buffer_width + x) * 4) as usize;
+            assert_eq!(
+                &frame.premultiplied_rgba[offset..offset + 4],
+                &color,
+                "{id}"
+            );
+        }
+    };
+    let cyan = [0x97, 0xe6, 0xef, 255];
+    let pink = [0xff, 0x80, 0xde, 255];
+    check_buttons(&original, cyan);
+    fs::write(&sheet, theme.replace("#97e6ef", "#ff80de")).unwrap();
+    let recolored = original.prepare_replacement().unwrap();
+    check_buttons(&recolored, pink);
+    fs::rename(&sheet, &renamed).unwrap();
+    assert!(recolored.prepare_replacement().is_err());
+    check_buttons(&recolored, pink);
+    fs::write(&renamed, theme).unwrap();
+    fs::rename(&renamed, &sheet).unwrap();
+    check_buttons(&recolored.prepare_replacement().unwrap(), cyan);
+}
+
+#[test]
 fn two_panel_examples_keep_their_documented_settings_when_copied_alone() {
     use htm_runtime::PanelEdge;
 

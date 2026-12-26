@@ -1,5 +1,7 @@
-//! Standalone HTML admission. This front end has no adjacent-file authority.
+//! Standalone HTML admission. Read only the entry and explicit local CSS links.
 //! It produces the same surface templates and prepared documents as a package.
+
+mod stylesheets;
 
 use super::*;
 use crate::component::{parse_checked_html, prepare_parsed_root_document};
@@ -103,7 +105,8 @@ fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoad
     let validation = Instant::now();
     let declarations = declarations.into_inner();
     let positions = Arc::new(declarations.builtin_positions(&source));
-    let roots = declarations.validate(&document, &source)?;
+    let (roots, links) = declarations.validate(&document, &source)?;
+    let sheets = stylesheets::capture(&links, &source, &fs, &root, &mut budget)?;
     let package_id = PackageId::compatibility("local.standalone".into())?;
     let package = Arc::new(ResolvedPackage {
         id: package_id.clone(),
@@ -143,7 +146,7 @@ fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoad
             &package,
             &components,
             &component_resources,
-            None,
+            |_| Ok(Arc::clone(&sheets)),
             RootSurfaceAssignmentContext::standalone(&owner, project.then_some(child)),
         )?;
         // The shared head, including styles, is instantiated in each DOM.
@@ -233,6 +236,7 @@ struct Declarations {
     ids: BTreeMap<String, Range<usize>>,
     surfaces: Vec<SurfaceDeclaration>,
     styles: Vec<Range<usize>>,
+    links: Vec<stylesheets::Link>,
     clocks: BTreeSet<String>,
     buttons: BTreeSet<String>,
 }
@@ -294,12 +298,12 @@ fn surface_outputs(value: Option<&str>) -> Result<OutputScope, PackageLoadError>
     Ok(OutputScope::Named(name.to_owned()))
 }
 
-fn check_css(css: &str) -> Result<(), PackageLoadError> {
+fn check_css(css: &str, origin: &str) -> Result<(), PackageLoadError> {
     if let Some(error) = crate::stylesheet::forbidden_component_css_token(css) {
         return Err(PackageLoadError::new(
             PackageErrorKind::RootResourceInvalid,
             format!(
-                "embedded CSS {}:{}: {}. Use self-contained CSS or a manifest package for external files",
+                "{origin}:{}:{}: {}. Use self-contained CSS rules or a manifest package for external assets",
                 error.line + 1,
                 error.column,
                 error
@@ -352,6 +356,15 @@ impl Declarations {
             return Err(invalid(format!(
                 "remove the duplicate attribute on <{name}>"
             )));
+        }
+        if name == "link" {
+            if self.links.len() == MAX_COMPONENT_STYLESHEETS {
+                return Err(invalid(format!(
+                    "at most {MAX_COMPONENT_STYLESHEETS} stylesheet links are allowed per HTML entry"
+                )));
+            }
+            self.links.push(stylesheets::Link::parse(tag, span.start)?);
+            return Ok(());
         }
         let attr = |key: &str| tag_attr(tag, key);
         let surface = match attr(SURFACE) {
@@ -406,7 +419,6 @@ impl Declarations {
         if matches!(
             name,
             "base"
-                | "link"
                 | "script"
                 | "template"
                 | "iframe"
@@ -427,7 +439,7 @@ impl Declarations {
                 | "portal"
         ) {
             return Err(invalid(format!(
-                "<{name}> is not supported in a self-contained HTML file; use static HTML and embedded CSS"
+                "<{name}> is not supported in standalone HTML; use static HTML and local CSS"
             )));
         }
         if name == "style" {
@@ -467,11 +479,11 @@ impl Declarations {
                     | "http-equiv"
             ) {
                 return Err(invalid(format!(
-                    "remove `{key}`: standalone HTML does not load external resources or navigate"
+                    "remove `{key}`: standalone HTML only supports local stylesheet links in head"
                 )));
             }
             if key == "style" {
-                check_css(&attribute.value)?;
+                check_css(&attribute.value, "embedded CSS")?;
             }
             if !key.starts_with("data-htm-") {
                 continue;
@@ -715,7 +727,7 @@ impl Declarations {
         mut self,
         document: &HtmlDocument,
         source: &str,
-    ) -> Result<Vec<SurfaceRoot>, PackageLoadError> {
+    ) -> Result<(Vec<SurfaceRoot>, Vec<stylesheets::Link>), PackageLoadError> {
         let mut roots = self.surface_roots(document, source)?;
         let overlay = roots
             .iter()
@@ -723,6 +735,7 @@ impl Declarations {
         let mut enabled_toggle = false;
         let mut enabled_close = false;
         let mut styles = self.styles.iter();
+        let mut links = self.links.iter();
         let mut recovered_ids = BTreeSet::new();
         let mut stack = vec![(0, false, None, false)];
         while let Some((id, in_head, owner, mut unavailable)) = stack.pop() {
@@ -747,6 +760,12 @@ impl Declarations {
                 }
                 match element.name.local.as_ref() {
                     "head" => head = true,
+                    "link" => {
+                        let link = links
+                            .next()
+                            .ok_or_else(|| invalid("unexpected stylesheet link"))?;
+                        link.check_head(element, in_head, source)?;
+                    }
                     "style" => {
                         let span = styles
                             .next()
@@ -758,7 +777,7 @@ impl Declarations {
                                 invalid("place style elements inside head"),
                             ));
                         }
-                        check_css(&node.text_content())
+                        check_css(&node.text_content(), "embedded CSS")
                             .map_err(|err| located(source, span.start, err))?;
                     }
                     "time"
@@ -851,7 +870,14 @@ impl Declarations {
                 invalid("place style elements inside head"),
             ));
         }
-        Ok(roots)
+        if let Some(link) = links.next() {
+            return Err(located(
+                source,
+                link.start,
+                invalid("place stylesheet links inside head"),
+            ));
+        }
+        Ok((roots, self.links))
     }
 }
 

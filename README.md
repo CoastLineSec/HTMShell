@@ -27,8 +27,16 @@ adds the date, UTC and a gradient. To use both edges of the screen, try
 on just one display, try the [targeted footer](docs/guide/single-file.md#choose-one-display).
 [Meridian Details](examples/single-file/details.html) puts a **Details**
 button on the right. Click it to open a UTC clock on that display.
-Each file contains its own CSS. No manifest or accompanying files are needed.
-Stop with Ctrl+C.
+Each of these examples contains its own CSS. Stop with Ctrl+C.
+
+Prefer a separate theme? [Link a local stylesheet](docs/guide/single-file.md#link-a-local-stylesheet)
+without adding a manifest. Try the same card with [details.html](examples/modular/details.html)
+and [theme.css](examples/modular/theme.css):
+
+```sh
+htmshell-live examples/modular/details.html --watch
+```
+
 See [running from source](docs/guide/running-from-source.md#run-a-single-html-file)
 if you haven't installed the executable.
 
@@ -99,7 +107,7 @@ Each surface can explicitly pass an image, a read-only scalar state source, or
 one of [14 parameterless actions](docs/types/HTMShell.Component/ActionReferenceInput.md)
 with its exact target. Components receive no filesystem paths or service registries.
 
-Component stylesheets cannot load URL assets or fonts. Ordinary root documents
+Component stylesheets cannot load URL assets or fonts. Manifest root documents
 use a [separate local resource policy](docs/guide/packages.md#ordinary-root-files).
 Reference inputs are required and statically bound. To reload local files
 during development, use [`--watch`](docs/guide/running-from-source.md#watch-package-edits).

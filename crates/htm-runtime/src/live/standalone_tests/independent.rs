@@ -14,6 +14,61 @@ fn panel(entry: &ValidatedManifest, id: &str, width: u32) -> LiveDocument {
 }
 
 #[test]
+fn repeated_links_keep_cascade_order_and_frozen_bytes_in_each_viewport() {
+    use std::fs;
+
+    let root = std::env::temp_dir().join(format!("htmshell-linked-theme-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let path = root.join("desktop.html");
+    let theme = root.join("theme.css");
+    fs::write(
+        &theme,
+        "html,body {margin:0} :root {--accent:#214365}
+         .band {height:50vh; width:50vw; background:var(--accent)}
+         footer {--accent:red}",
+    )
+    .unwrap();
+    fs::write(
+        &path,
+        r#"<!doctype html><html><head>
+        <link rel="stylesheet" href="theme.css">
+        <style>:root {--accent:red}</style>
+        <link rel="stylesheet" href="./theme.css">
+        <style>footer {--accent:#546576}</style>
+        </head><body>
+          <header class="band" id="bar" data-htm-surface="panel"></header>
+          <footer class="band" id="status" data-htm-surface="panel"
+                  data-htm-edge="bottom" data-htm-thickness="32"></footer>
+        </body></html>"#,
+    )
+    .unwrap();
+    let entry = ValidatedManifest::load_html(&path);
+    // Neither rendering nor instantiating on another output may consult disk.
+    fs::remove_file(theme).unwrap();
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(root).unwrap();
+    let entry = entry.unwrap();
+    // Keeping only the first occurrence turns the header red. Appending
+    // linked styles after inline blocks turns the footer red instead.
+    for (id, width, height, scale, expected) in [
+        ("bar", 480, 40, 120, [33, 67, 101, 255]),
+        ("status", 640, 32, 150, [84, 101, 118, 255]),
+    ] {
+        let mut live = panel(&entry, id, width);
+        let bounds = live.snapshot().unwrap().card_bounds;
+        assert_eq!(bounds.width, width as f32 / 2.0);
+        assert_eq!(bounds.height, height as f32 / 2.0);
+        let frame = live
+            .render_for(LiveRenderRequest::new(width, height, scale).unwrap())
+            .unwrap();
+        let pixels = frame.premultiplied_rgba.as_chunks::<4>().0;
+        assert_eq!(pixels[0], expected, "{id}");
+        assert_eq!(pixels[frame.buffer_width as usize / 2][3], 0);
+        assert!(frame.input_regions.is_empty());
+    }
+}
+
+#[test]
 fn shared_styles_inherit_but_selectors_and_viewports_are_per_panel() {
     let entry = prepare_html(
         "shared-theme",

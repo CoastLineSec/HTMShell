@@ -174,6 +174,16 @@ pub(crate) fn resolve(
 }
 
 impl RootFile {
+    /// A required standalone link has already been checked as local CSS.
+    /// Unlike an ordinary image URL it cannot select the SVG decoder.
+    pub(crate) fn stylesheet(path: &str, bytes: Vec<u8>) -> Self {
+        Self {
+            bytes: bytes.into(),
+            relative_path: Path::new(path).into(),
+            svg: false,
+        }
+    }
+
     pub(crate) fn checked(root: &Path, path: &Path, bytes: Vec<u8>) -> Response {
         // Blitz sniffs SVG after raster decoding fails, regardless of extension.
         if bytes.starts_with(&[0x1f, 0x8b]) {

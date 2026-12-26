@@ -20,8 +20,8 @@ An incompatible edit leaves the running documents and their controls in place.
 
 | Entry point | What it checks | What happens when you edit a file |
 | --- | --- | --- |
-| [Single HTML file](../guide/single-file.md) with `--validate-live` | Checks all surface declarations, output names, edge conflicts, clocks and button routes without testing connected displays | Run it again. No file watching or rendering. |
-| Single HTML file, live | Creates panels on [matching outputs](../guide/surfaces.md#outputs-and-scaling). An optional [card](../guide/single-file.md#open-a-details-card) starts closed. | Restart to change output selection or button routes. With `--watch`, a rejected edit keeps the previous configuration on every output. |
+| [Standalone HTML](../guide/single-file.md) with `--validate-live` | Checks surface declarations, output names, edge conflicts, clocks, button routes and [linked stylesheets](../types/HTMShell/HtmlPanel.md#linked-stylesheets) without testing connected displays | Run it again. No file watching or rendering. |
+| Standalone HTML, live | Creates panels on [matching outputs](../guide/surfaces.md#outputs-and-scaling). An optional [card](../guide/single-file.md#open-a-details-card) starts closed. | With `--watch`, edit HTML or linked CSS. A rejected edit keeps the previous configuration on every output. Restart to change output selection or button routes. |
 | Headless package | Renders the root `index.html` where present | Run it again. It does not host a panel or overlay. |
 | Manifest with `--validate-only` | Validates the local package graph and prepared roots | Run it again. It does not check all required live controls. |
 | Manifest with [`--validate-live`](../guide/running-from-source.md#validate-a-manifest) | Also checks both expanded live templates without a desktop or services | Run it again. It does not watch files or test a specific output. |

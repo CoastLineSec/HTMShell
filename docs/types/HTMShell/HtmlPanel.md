@@ -2,7 +2,7 @@
 
 **Module:** `HTMShell` | **Kind:** Standalone document | **Declaration:** `data-htm-surface="panel"`
 
-Pass a self-contained `.html` file directly to `htmshell-live`. It declares
+Pass an `.html` file directly to `htmshell-live`. It declares
 one or two full-width panels and an optional [overlay card](HtmlOverlay.md). Each panel
 can appear on all eligible outputs or just one named output.
 For a panel declared by JSON, see [`PanelSurface`](PanelSurface.md).
@@ -73,19 +73,48 @@ be nonempty and unique across the whole file, including clocks in different
 surfaces. Duplicate attributes are invalid. The combined limit is 50,000
 prepared nodes. Shared document and head nodes count once per surface.
 
-Use `style` blocks in the head or inline styles. No linked stylesheets,
-`@import`, `url()`, `image-set()` or `@font-face`. System font families
-and CSS gradients work without external assets. Use a manifest for images,
-including SVG.
+Use inline styles, `style` blocks in the head or [linked stylesheets](#linked-stylesheets).
+All three exclude `@import`, `url()`, `image-set()` and `@font-face`.
+System font families and CSS gradients work without external assets.
+Use a manifest for images, including SVG.
 
 Static content needs no built-ins. For live text, use
 [`clock-text`](../HTMShell.Elements/clock-text.md) on a child `time`
 with its own `id` and `data-htm-format`. Zone and enabled settings apply
 as usual. To open an overlay use an [explicit toggle button](HtmlOverlay.md#routing).
 The file can contain up to 64 clocks and 64 action buttons in total.
-Do not use other built-ins, components, scripts, event handlers, links,
+Do not use other built-ins, components, scripts, event handlers, hyperlinks,
 ordinary buttons or form controls. Use a [manifest](ShellManifest.md)
 for other actions.
+
+## Linked stylesheets
+
+Put each `link` directly inside `head`, in the order you want the rules
+to apply. For example:
+
+```html
+<link rel="stylesheet" href="styles/theme.css">
+<style>button { border-radius: 12px; }</style>
+```
+
+- Use only `rel` and `href`. The single relation must be `stylesheet`
+  (ASCII case-insensitive). No other attributes, including `media`,
+  `type` or `disabled`, are supported on these links.
+- Resolve `href` from the HTML file's directory. Use ASCII letters, digits,
+  `.`, `_`, `-` and `~` in names, with `/` between directories. A single
+  leading `./` is optional. End the path in `.css` (ASCII case-insensitive).
+  No absolute paths, empty segments, internal `.` or `..` segments, spaces,
+  percent escapes, URLs, queries, fragments or symlinks.
+- Use at most **16 links** per HTML file. Each path can be up to **512 bytes**
+  including any leading `./`. Each sheet must be a regular UTF-8 file of
+  at most **1 MiB**. Every linked file is required.
+- Rules from links and `style` blocks follow document order. When other
+  cascade priorities tie, the later rule wins. Repeating a link counts
+  twice and applies the rules in both places, but the file is read once
+  per candidate. The [shared CSS rules](#shared-css) apply to both forms.
+
+See [link a local stylesheet](../../guide/single-file.md#link-a-local-stylesheet)
+for a working example and recovery exercise.
 
 ## Shared CSS
 
@@ -108,9 +137,14 @@ doesn't repaint a different panel whose contents didn't change.
 ## Validation and editing
 
 Use `--validate-live` alone after the filename to check it without Wayland.
-Use `--watch` instead for changes to CSS, content and clock declarations.
+Missing or invalid links and prohibited CSS resources fail validation.
+Ordinary CSS errors can still be ignored by the CSS parser.
+
+Use `--watch` instead for changes to linked or embedded CSS, content and clock declarations.
 The host prepares all replacements before switching. An invalid edit in
 any surface leaves the last working configuration active on every output.
+If you add a valid path to a missing stylesheet during a watch run,
+creating the file triggers a retry. Fix an invalid path in the HTML itself.
 Each surface presents on its own schedule. Restart to add, remove or rename
 a panel or change its output selection, edge, thickness or reservation.
 See [the walkthrough](../../guide/single-file.md#add-a-bottom-panel)

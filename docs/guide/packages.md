@@ -1,6 +1,8 @@
 # Local packages
 
-For panels and an optional card with no dependencies, see [single-file authoring](single-file.md).
+For panels and an optional card without a manifest, see [single-file authoring](single-file.md)
+or [link a local stylesheet](single-file.md#link-a-local-stylesheet).
+
 For a manifest shell, HTMShell loads a local, read-only package graph. A graph contains one root `shell` package and zero or more `library` packages. The complete graph is validated before any live surface is instantiated.
 
 Package loading is offline. Manifests cannot select network locations, global package search roots, registries, environment expansions, or renderer backends.
@@ -156,6 +158,9 @@ See [action-reference inputs](../types/HTMShell.Component/ActionReferenceInput.m
 
 ## Ordinary root files
 
+These rules cover package documents. An HTML entry passed directly to
+`htmshell-live` uses the narrower [standalone stylesheet rules](../types/HTMShell/HtmlPanel.md#linked-stylesheets).
+
 For panel and overlay HTML, write local asset links relative to the shell
 package root, even if the HTML file is in a subdirectory. Root documents use
 a virtual `index.html` at that root. For example, in `views/panel.html`, use
@@ -193,7 +198,7 @@ checks each opened file; this is not a single filesystem-wide point in time.
   leaves the previous snapshot available.
 
 This applies to package snapshots, including manifestless headless entries.
-Standalone document loads without a package snapshot still read local files
+Direct document loads without a package snapshot still read local files
 on request. The strict component and surface catalogs remain separate.
 
 ## Root SVG resources

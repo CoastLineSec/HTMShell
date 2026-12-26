@@ -29,7 +29,7 @@ pub use htm_runtime::{
     MAX_PACKAGE_ID_BYTES, MAX_PACKAGE_MANIFEST_BYTES, MAX_PACKAGE_PATH_BYTES,
     MAX_PACKAGES_PER_GRAPH, PackageAlias, PackageErrorKind, PackageId, PackageKind,
     PackageLoadError, PackageSchemaSource, PackageSnapshot, PackageSnapshotGeneration,
-    PackageSnapshotLoader, PackageVersion,
+    PackageSnapshotLoader, PackageSourceRole, PackageVersion,
 };
 pub use manifest::{
     ManifestMeasurements, OutputScope, OverlayKeyboard, OverlayTemplate, PanelEdge, PanelTemplate,

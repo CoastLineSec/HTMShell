@@ -1,7 +1,8 @@
 # Edit a running shell
 
-For standalone HTML panels and cards, use the [one-file recovery walkthrough](single-file.md#edit-and-recover).
-This page covers manifest packages.
+For standalone HTML panels and cards, try the [one-file recovery walkthrough](single-file.md#edit-and-recover)
+or [edit a linked stylesheet](single-file.md#link-a-local-stylesheet).
+The steps below cover manifest packages.
 
 Use a copy of the example files and the [source build prerequisites](running-from-source.md).
 The first command checks the package and both live templates without a

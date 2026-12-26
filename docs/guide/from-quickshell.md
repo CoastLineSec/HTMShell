@@ -1,7 +1,7 @@
 # Building a shell if you know Quickshell
 
 Start with [one HTML file](single-file.md) for a clock bar and optional card
-or the [manifest walkthrough](first-shell.md) for local assets and more actions.
+or the [manifest walkthrough](first-shell.md) for images and more actions.
 The table maps tasks from the
 [Quickshell 0.3.2 guide](https://quickshell.org/docs/v0.3.2/guide/introduction/) and
 [type index](https://quickshell.org/docs/v0.3.2/) to HTMShell. It compares
@@ -11,6 +11,7 @@ For placement, see [grid, flex and window geometry](layout.md).
 | What you want to build | Where to start in HTMShell | What changes |
 | --- | --- | --- |
 | A single entry file | [Clock panel](../../examples/single-file/clock.html) | Run `htmshell-live clock.html` in its folder. The file supplies HTML, CSS and native clock declarations. No manifest or scripts. |
+| A shared theme file | [Link a local stylesheet](single-file.md#link-a-local-stylesheet) | Use a stylesheet link in the HTML head. Run the HTML file with `--watch` to pick up edits to either file. |
 | A [panel](https://quickshell.org/docs/v0.3.2/types/Quickshell/PanelWindow/) on each screen | [Two panels in HTML](single-file.md#add-a-bottom-panel), [top](../../examples/multi-output-shell/shell.json) and [bottom](../../examples/bottom-panel/shell.json) manifest examples | Standalone HTML defaults to all eligible screens, with at most one panel per edge (top and bottom) on each. A manifest creates one interactive panel and an overlay on each eligible screen. |
 | A panel on just one screen | [Choose one display](single-file.md#choose-one-display), [targeted footer](../../examples/single-file/targeted-footer.html) | In standalone HTML, set `data-htm-output` to the exact Wayland output name. There is no screen index or script to run. If the display disconnects, the panel waits for that name to return. |
 | A popup opened from the bar | [One-file Details card](single-file.md#open-a-details-card), [manifest overlay](../types/HTMShell/OverlaySurface.md) | This is not an anchored popup. The overlay covers the output. Position the card in CSS. Its rectangle receives input. Closing it retains its document. |

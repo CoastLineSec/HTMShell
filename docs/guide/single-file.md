@@ -69,14 +69,15 @@ The first command should report `html_result=valid`, one template and
 3. Restore `%H:%M` and save. The seconds should disappear. Change
    `#162233` to `#382252` to try another background.
 
-Watch mode follows saves of this file, including a save that replaces it by
-rename. Keep the file's directory in place. Normal launches don't watch
-for changes. Validation checks the surface declarations, clocks and button
-targets, not whether every CSS property will paint as expected.
+Watch mode follows the HTML file and any [linked stylesheets](#link-a-local-stylesheet),
+including saves that replace a file by rename. Keep the HTML directory in
+place. Normal launches don't watch for changes. Validation checks the
+surface declarations, clocks, button targets and stylesheet references,
+not whether every CSS property will paint as expected.
 
 | Edit | How to apply it |
 | --- | --- |
-| Change CSS, text, clock format or time zone | Save with `--watch` running. |
+| Change CSS, add or remove a stylesheet link, edit text, clock format or time zone | Save with `--watch` running. |
 | Add, remove or rename a surface, change its output, edge, thickness, space reservation or keyboard policy | Stop and restart the shell. A watch run keeps the previous configuration. |
 | Add, remove, rename or retarget an overlay control | Stop and restart the shell. Changing the text on a button is fine with `--watch`. |
 
@@ -231,9 +232,45 @@ Copy any one of these files anywhere, then run its filename as above:
   centered local clock with a **Details** button on the right. Open it
   to see a second clock in UTC.
 
+## Link a local stylesheet
+
+You can move the theme out of the HTML without adding a manifest.
+Start with a copy of [Meridian Details](../../examples/single-file/details.html).
+Save the CSS between `<style>` and `</style>` in `theme.css` beside
+`details.html`. Replace the whole `style` element in `head` with:
+
+```html
+<link rel="stylesheet" href="theme.css">
+```
+
+Or copy the finished pair: [details.html](../../examples/modular/details.html)
+and [theme.css](../../examples/modular/theme.css). Run these commands
+from the folder containing your copies:
+
+```sh
+htmshell-live details.html --validate-live
+htmshell-live details.html --watch
+```
+
+Validation should list `stylesheet=theme.css`. The second command opens
+the same panel as before. Click **Details** and leave the UTC card open.
+
+1. In `theme.css`, change `--ice` from `#97e6ef` to `#ff80de` and save.
+   Both the **Details** and **Close** buttons should turn pink.
+2. Rename `theme.css` to `theme-old.css`. Expect `reload rejected` in the
+   terminal. Both clocks should keep ticking and both buttons stay pink.
+3. Change `--ice` back to `#97e6ef` in the renamed file, then rename it
+   back to `theme.css`. Both buttons should return to cyan without saving
+   the HTML again. Stop with Ctrl+C.
+
+Paths are relative to the HTML file, even if you launch it from another
+directory. For `styles/theme.css`, keep the `styles` folder when you copy
+the shell. Only linked files are loaded. Keep the CSS embedded if you want
+to distribute just one file. See [stylesheet paths and limits](../types/HTMShell/HtmlPanel.md#linked-stylesheets).
+
 ## Move to a manifest
 
-For other services, more actions, external assets or reusable
+For other services, more actions, images or reusable
 components, start with the [manifest walkthrough](first-shell.md). A
 manifest defines one panel and one overlay, not two panels. Copy
 the `time` element into its panel, keeping its ID unique. You can keep

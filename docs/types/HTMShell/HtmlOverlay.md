@@ -4,7 +4,7 @@
 
 One optional `aside` can open above the other windows on a display.
 It starts closed. Use it alongside one or two [HTML panels](HtmlPanel.md)
-in a single file. For a JSON package see [`OverlaySurface`](OverlaySurface.md).
+in the same HTML document. For a JSON package see [`OverlaySurface`](OverlaySurface.md).
 
 ## Usage
 
@@ -24,7 +24,8 @@ There are no special IDs to reserve and no required status or counter.
 
 Use CSS on the card for its size, position and background. Keep it clear
 of the panel. See the [styled walkthrough](../../guide/single-file.md#open-a-details-card)
-and [Meridian Details](../../../examples/single-file/details.html).
+and Meridian Details with [embedded CSS](../../../examples/single-file/details.html)
+or a [linked theme](../../guide/single-file.md#link-a-local-stylesheet).
 
 ## Members
 
@@ -93,6 +94,9 @@ closed. Reopening creates a new native role with current content. Removing
 the display discards its instances; a returning display starts closed.
 
 With [`--watch`](../../guide/single-file.md#edit-and-recover), compatible
-edits preserve which cards are open. Keep the same button IDs and actions
+edits preserve which cards are open. The same [stylesheet links](HtmlPanel.md#linked-stylesheets)
+style the card and the panels. If a theme edit hides the only Close button
+on an open card, the shell rejects the edit on all outputs. Fix the
+stylesheet and save it again. Keep the same button IDs and actions
 on each surface. Restart to change routes, keyboard policy or native surface
 settings. A rejected edit leaves the previous configuration running.

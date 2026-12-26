@@ -373,6 +373,7 @@ pub struct PackageLoadError {
     package_id: Option<String>,
     logical_path: Option<String>,
     retry_input: Option<Box<Path>>,
+    standalone_retry_inputs: Box<[PathBuf]>,
 }
 
 // Keep the full retry route out of bounded diagnostics.
@@ -395,6 +396,7 @@ impl PackageLoadError {
             package_id: None,
             logical_path: None,
             retry_input: None,
+            standalone_retry_inputs: Box::default(),
         }
     }
 
@@ -424,6 +426,12 @@ impl PackageLoadError {
     /// can trigger a retry. This is not a new entry in the accepted graph.
     pub fn retry_input(&self) -> Option<&Path> {
         self.retry_input.as_deref()
+    }
+
+    /// Validated stylesheet names from a rejected HTML edit, for change
+    /// notifications only. These never become part of the active snapshot.
+    pub fn standalone_retry_inputs(&self) -> &[PathBuf] {
+        &self.standalone_retry_inputs
     }
 
     fn dependency_retry(
@@ -933,6 +941,7 @@ impl PackageEntryDocument {
 pub enum PackageSourceRole {
     Manifest,
     SurfaceDocument,
+    StandaloneStylesheet,
     HeadlessEntry,
     ComponentDocument,
     ComponentStylesheet,
@@ -1467,8 +1476,8 @@ pub struct ValidatedManifest {
 }
 
 impl ValidatedManifest {
-    /// Read and validate one self-contained HTML entry, without contacting
-    /// Wayland or starting providers. No neighbouring manifest is consulted.
+    /// Validate an HTML entry and any explicit local stylesheets without
+    /// contacting Wayland, starting providers or consulting a nearby manifest.
     pub fn load_html(path: impl AsRef<Path>) -> Result<Self, PackageLoadError> {
         Self::from_candidate(
             standalone::candidate(path.as_ref())?,
@@ -1481,8 +1490,8 @@ impl ValidatedManifest {
         self.snapshot.root_package().schema_source() == PackageSchemaSource::StandaloneHtml
     }
 
-    /// Standalone templates retain the same complete, immutable source bytes.
-    /// Comparing the entry once also covers shared styles and root reordering.
+    /// All projections share the complete HTML and linked stylesheet bytes.
+    /// Compare both, once, so an edit to CSS alone is not mistaken for a no-op.
     pub fn same_html_entry(&self, other: &Self) -> bool {
         self.is_standalone()
             && other.is_standalone()
@@ -1492,7 +1501,12 @@ impl ValidatedManifest {
                 .surfaces
                 .first()
                 .zip(other.manifest.surfaces.first())
-                .is_some_and(|(a, b)| a.html() == b.html())
+                .is_some_and(|(a, b)| {
+                    a.html() == b.html()
+                        && a.prepared_document()
+                            .zip(b.prepared_document())
+                            .is_some_and(|(a, b)| a.root_resources == b.root_resources)
+                })
     }
 
     /// Repeat the initial admission under newly installed directory watches.
@@ -3401,6 +3415,17 @@ fn collect_package_source_inventory(
                 surface.document(),
                 PackageSourceRole::SurfaceDocument,
             );
+            if surface.is_standalone()
+                && let Some(document) = surface.prepared_document()
+            {
+                for file in document.root_resources.0.values().flatten() {
+                    record(
+                        root.id(),
+                        &file.relative_path,
+                        PackageSourceRole::StandaloneStylesheet,
+                    );
+                }
+            }
         }
     }
     if let Some(entry) = headless_entry {

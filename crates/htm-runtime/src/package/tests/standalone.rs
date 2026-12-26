@@ -1,5 +1,7 @@
 use super::*;
 
+mod stylesheets;
+
 const CLOCK: &str =
     r#"<time id="time" data-htm-element="clock-text" data-htm-format="%H:%M"></time>"#;
 const TOGGLE: &str = r#"<button id="show" type="button" data-htm-element="action-button" data-htm-action="overlay.toggle" data-htm-target="details"><span>Show</span></button>"#;
@@ -682,7 +684,7 @@ fn standalone_rejects_input_and_external_sources_without_scanning_plain_text() {
         assert!(read(&panel("", content)).is_err(), "{content}");
     }
     for head in [
-        "<link rel=stylesheet href='local.css'>",
+        "<link rel=preload href='local.css'>",
         "<base href='/'>",
         r#"<style>@import "colors.css";</style>"#,
         r#"<style>header { --bg: u\72l(x.png); }</style>"#,

@@ -130,6 +130,60 @@ fn standalone_errors_precede_desktop_startup_and_never_fall_back_to_a_package() 
 }
 
 #[test]
+fn standalone_stylesheets_follow_the_entry_not_the_working_directory() {
+    let fixture = fixture();
+    let entry = fixture.0.join("nested");
+    fs::create_dir(&entry).unwrap();
+    fs::write(fixture.0.join("theme.css"), "body { color: red }").unwrap();
+    fs::write(
+        entry.join("desktop.html"),
+        concat!(
+            "<!doctype html>\n<head>\n  <link rel=stylesheet href=theme.css>",
+            "<link rel=stylesheet href=./theme.css></head>",
+            "<header id=bar data-htm-surface=panel>Clock</header>"
+        ),
+    )
+    .unwrap();
+    let validate = || {
+        offline_command()
+            .current_dir(&fixture.0)
+            .args(["nested/desktop.html", "--validate-live"])
+            .output()
+            .unwrap()
+    };
+    let missing = validate();
+    assert!(!missing.status.success());
+    let error = String::from_utf8(missing.stderr).unwrap();
+    assert!(
+        error.contains("desktop.html: 3:3: theme.css: stylesheet not found"),
+        "{error}"
+    );
+    fs::write(
+        entry.join("theme.css"),
+        "body {\n color: red;\n background: url(icon.png) }",
+    )
+    .unwrap();
+    let invalid = validate();
+    assert!(!invalid.status.success());
+    let diagnostic = String::from_utf8(invalid.stderr).unwrap();
+    assert!(
+        diagnostic.contains("theme.css:3:") && diagnostic.contains("URL"),
+        "{diagnostic}"
+    );
+    fs::write(entry.join("theme.css"), "body { color: green }").unwrap();
+    let ok = validate();
+    assert!(ok.status.success(), "{ok:?}");
+    let report = String::from_utf8(ok.stdout).unwrap();
+    assert_eq!(
+        report
+            .lines()
+            .filter(|l| l.starts_with("stylesheet="))
+            .collect::<Vec<_>>(),
+        ["stylesheet=theme.css"]
+    );
+}
+
+#[test]
 fn standalone_overlay_reports_named_route_and_keyboard_without_a_seat() {
     let fixture = fixture();
     let example =

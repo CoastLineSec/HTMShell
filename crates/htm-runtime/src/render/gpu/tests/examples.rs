@@ -167,31 +167,34 @@ fn hardware_standalone_duo_interleaves_panel_updates() {
     assert_eq!(gpu.statistics().fallback_requests, 0);
 }
 
-#[test]
-#[ignore = "requires a physical Vulkan or GLES adapter; run serially"]
-fn hardware_standalone_details_buttons_hit_the_painted_logical_bounds() {
+fn render_details(
+    gpu: &mut VelloOffscreenRenderer,
+    directory: &str,
+    first_owner: u64,
+) -> [Vec<u8>; 2] {
     use crate::{LiveAction, LiveDocumentKind as Kind};
-    let mut gpu = VelloOffscreenRenderer::new(false).unwrap();
-    assert_ne!(gpu.info().device_type, "Cpu");
-    let file =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/single-file/details.html");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples")
+        .join(directory)
+        .join("details.html");
     let entry = crate::ValidatedManifest::load_html(file).unwrap();
-    for (owner, id, kind, button, action) in [
+    [
         (
-            55,
+            first_owner,
             "bar",
             Kind::Panel,
             "open-details",
             LiveAction::ToggleOverlay,
         ),
         (
-            56,
+            first_owner + 1,
             "details",
             Kind::TransientOverlay,
             "close-details",
             LiveAction::CloseOverlay,
         ),
-    ] {
+    ]
+    .map(|(owner, id, kind, button, action)| {
         let template = entry.surface(id).unwrap();
         let height = template.panel().map_or(480, |panel| panel.thickness);
         let mut live = LiveDocument::load_surface_snapshot(
@@ -224,7 +227,7 @@ fn hardware_standalone_details_buttons_hit_the_painted_logical_bounds() {
             .render_prepared_cpu(frame.prepared())
             .unwrap()
             .pixels;
-        let actual = render_gpu_frame(&mut gpu, &frame);
+        let actual = render_gpu_frame(gpu, &frame);
         assert_tolerant_pixels(&reference, &actual, 4, 5.0);
         // Sample inside the light blue button, between the rounded corner and text.
         let x = bounds.x + 10.0;
@@ -246,8 +249,41 @@ fn hardware_standalone_details_buttons_hit_the_painted_logical_bounds() {
         live.pointer_primary(true).unwrap();
         live.pointer_primary(false).unwrap();
         assert_eq!(live.take_action(), Some(action));
-    }
+        actual
+    })
+}
+
+#[test]
+#[ignore = "requires a physical Vulkan or GLES adapter; run serially"]
+fn hardware_standalone_details_buttons_hit_the_painted_logical_bounds() {
+    let mut gpu = VelloOffscreenRenderer::new(false).unwrap();
+    assert_ne!(gpu.info().device_type, "Cpu");
+    render_details(&mut gpu, "single-file", 55);
     assert_eq!(gpu.statistics().frames_rendered, 2);
+    assert_eq!(gpu.statistics().fallback_requests, 0);
+}
+
+#[test]
+#[ignore = "requires a physical Vulkan or GLES adapter; run serially"]
+fn hardware_standalone_linked_details_match_embedded_pixels() {
+    let mut gpu = VelloOffscreenRenderer::new(false).unwrap();
+    assert_ne!(gpu.info().device_type, "Cpu");
+    let embedded = render_details(&mut gpu, "single-file", 55);
+    let linked = render_details(&mut gpu, "modular", 57);
+    for (expected, actual) in embedded.iter().zip(linked) {
+        // Repeated Vello draws can vary by one RGB step on gradients.
+        // Geometry and alpha must agree without any tolerance.
+        assert_tolerant_pixels(expected, &actual, 1, 0.0);
+        assert!(
+            expected
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(actual.as_chunks::<4>().0)
+                .all(|(a, b)| a[3] == b[3])
+        );
+    }
+    assert_eq!(gpu.statistics().frames_rendered, 4);
     assert_eq!(gpu.statistics().fallback_requests, 0);
 }
 

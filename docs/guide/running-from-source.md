@@ -122,6 +122,20 @@ Validation should report `input=buttons target=details` on the panel and
 **Details** on one panel and **Close** in the UTC card. The shell exits
 after those two actions and any required frames.
 
+For the same card with a [separate local theme](single-file.md#link-a-local-stylesheet),
+keep `theme.css` beside `details.html`. The filename on the command line
+is still the HTML entry:
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  examples/modular/details.html --validate-live
+cargo run -p htmshell-live --release --locked -- \
+  examples/modular/details.html --watch
+```
+
+Look for `stylesheet=theme.css` during validation. Watch mode follows
+edits to both files. Stop with Ctrl+C.
+
 For a short check, standalone HTML also supports
 [automatic exit](#automatic-exit-checks) after initial frames, output
 events, scale changes or Clock updates. The action option requires

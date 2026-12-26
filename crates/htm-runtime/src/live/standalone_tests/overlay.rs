@@ -248,6 +248,73 @@ fn focus_skips_inert_disabled_and_static_content_without_reusing_old_press() {
 }
 
 #[test]
+fn linked_details_matches_embedded_pixels_hit_targets_and_idle_updates() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let entries = ["single-file", "modular"].map(|directory| {
+        ValidatedManifest::load_html(examples.join(directory).join("details.html")).unwrap()
+    });
+    for (id, kind, button, action) in [
+        (
+            "bar",
+            LiveDocumentKind::Panel,
+            "open-details",
+            LiveAction::ToggleOverlay,
+        ),
+        (
+            "details",
+            LiveDocumentKind::TransientOverlay,
+            "close-details",
+            LiveAction::CloseOverlay,
+        ),
+    ] {
+        let height = entries[0]
+            .surface(id)
+            .unwrap()
+            .panel()
+            .map_or(480, |p| p.thickness);
+        let request = LiveRenderRequest::new(960, height, 150).unwrap();
+        let mut docs = entries.each_ref().map(|entry| {
+            let live = LiveDocument::load_surface_snapshot(
+                Arc::clone(entry.snapshot()),
+                entry.surface(id).unwrap(),
+                kind,
+                960,
+                height,
+            )
+            .unwrap();
+            let clock = live.clock_declarations().remove(0);
+            (live, clock)
+        });
+        for time in ["10:22:30", "10:22:31"] {
+            let [inline, linked] = docs.each_mut().map(|(live, clock)| {
+                live.apply_clock_output(&clock.id, time, &format!("2026-12-25T{time}Z"), true)
+                    .unwrap();
+                let frame = live.render_pending_for(request, 1, 1).unwrap().unwrap();
+                assert!(live.render_pending_for(request, 1, 1).unwrap().is_none());
+                frame
+            });
+            assert_eq!(linked.input_regions, inline.input_regions);
+            assert_eq!(linked.damage_estimate, inline.damage_estimate);
+            assert!(
+                linked.premultiplied_rgba == inline.premultiplied_rgba,
+                "{id}: {time}"
+            );
+        }
+        let bounds = docs[0].0.element_bounds(button).unwrap();
+        let linked = &mut docs[1].0;
+        assert_eq!(linked.element_bounds(button).unwrap(), bounds);
+        assert_eq!(
+            click(
+                linked,
+                f64::from(bounds.x + bounds.width / 2.0),
+                f64::from(bounds.y + bounds.height / 2.0)
+            ),
+            Some(action)
+        );
+    }
+}
+
+#[test]
 fn aligned_clock_damage_covers_every_changed_seconds_pixel() {
     use crate::render::logical_damage_to_physical;
 

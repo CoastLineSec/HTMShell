@@ -3180,20 +3180,21 @@ pub(crate) fn prepare_root_document(
         owner,
         catalog,
         resources,
-        Some(capture),
+        |document| capture.document(document),
         surface,
     )
 }
 
 /// Both package roots and standalone panels lower the checked tree into the
-/// same immutable nodes. A standalone document has no filesystem authority.
+/// same immutable nodes. The caller selects ordinary package capture or
+/// the already validated, shared set of standalone head stylesheets.
 pub(crate) fn prepare_parsed_root_document(
     document: &HtmlDocument,
     logical_path: &str,
     owner: &ResolvedPackage,
     catalog: &ComponentCatalog,
     resources: &ComponentResourceCatalog,
-    capture: Option<&mut crate::package::root_resources::Capture<'_>>,
+    capture: impl FnOnce(&HtmlDocument) -> Result<Arc<crate::resource::RootResources>, PackageLoadError>,
     surface: RootSurfaceAssignmentContext<'_>,
 ) -> Result<PreparedDocument, PackageLoadError> {
     validate_document_depth(document, owner.id(), logical_path)?;
@@ -3238,12 +3239,8 @@ pub(crate) fn prepare_parsed_root_document(
     let (stats, logical_instance_paths, referenced_definition_keys, resource_reference_origins) =
         validate_prepared_expansion(&nodes, catalog, resources, logical_path)?;
     Ok(PreparedDocument {
-        root_resources: match capture {
-            Some(capture) => capture
-                .document(document)
-                .map_err(|error| error.in_package(owner.id().to_string()).at(logical_path))?,
-            None => Arc::default(),
-        },
+        root_resources: capture(document)
+            .map_err(|error| error.in_package(owner.id().to_string()).at(logical_path))?,
         logical_path: logical_path.to_owned(),
         nodes: nodes.into(),
         resource_reference_origins: Arc::new(resource_reference_origins),
@@ -3912,6 +3909,14 @@ fn normalize_root_node(
                 name: element.name.clone(),
                 attributes: if mode == RootContentMode::InvocationDirect {
                     attributes_without_slot(element)
+                } else if tag == "link"
+                    && owner.schema_source() == PackageSchemaSource::StandaloneHtml
+                {
+                    // The checked HTML relation is ASCII case-insensitive.
+                    // Blitz's link loader recognizes only the lowercase token.
+                    let mut attrs = element.attrs().to_vec();
+                    set_template_attribute(&mut attrs, "rel", "stylesheet");
+                    attrs
                 } else {
                     element.attrs().to_vec()
                 },

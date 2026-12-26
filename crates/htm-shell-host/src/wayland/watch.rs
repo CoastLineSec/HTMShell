@@ -41,7 +41,9 @@ impl Batch {
 pub(super) struct DevelopmentWatch {
     source: Source,
     inputs: BTreeSet<PathBuf>,
-    retry: Option<PathBuf>,
+    // Only names outside the accepted graph: one missing package manifest,
+    // or the latest standalone entry's bounded, validated stylesheet paths.
+    retry: BTreeSet<PathBuf>,
     batch: Batch,
 }
 
@@ -67,7 +69,7 @@ impl DevelopmentWatch {
         Ok(Self {
             source,
             inputs,
-            retry: None,
+            retry: BTreeSet::new(),
             batch: Batch::default(),
         })
     }
@@ -116,6 +118,20 @@ impl DevelopmentWatch {
         }
     }
 
+    fn cover_retry(
+        &mut self,
+        root: &Path,
+        retry: BTreeSet<PathBuf>,
+    ) -> Result<bool, ShellHostError> {
+        if retry == self.retry {
+            return Ok(false);
+        }
+        let covered = self.inputs.union(&retry).cloned().collect();
+        self.source = arm(root, &covered)?;
+        self.retry = retry;
+        Ok(true)
+    }
+
     fn read_candidate(
         &mut self,
         current: &ValidatedManifest,
@@ -123,17 +139,26 @@ impl DevelopmentWatch {
         match current.prepare_replacement() {
             Ok(next) => Ok(next),
             Err(error) => {
-                // A failed graph never becomes the watch set. Keep only the
-                // exact missing dependency spelling in addition to active files.
-                if let Some(path) = error.retry_input()
-                    && !self.inputs.contains(path)
-                    && self.retry.as_deref() != Some(path)
+                let retry = if current.is_standalone() {
+                    Some(
+                        error
+                            .standalone_retry_inputs()
+                            .iter()
+                            .filter(|path| !self.inputs.contains(*path))
+                            .cloned()
+                            .collect(),
+                    )
+                } else {
+                    error
+                        .retry_input()
+                        .filter(|path| !self.inputs.contains(*path))
+                        .map(|path| BTreeSet::from([path.to_owned()]))
+                };
+                if let Some(retry) = retry
+                    && self.cover_retry(current.package_root(), retry)?
                 {
-                    let mut inputs = self.inputs.clone();
-                    inputs.insert(path.to_owned());
-                    self.source = arm(current.package_root(), &inputs)?;
-                    self.retry = Some(path.to_owned());
-                    // One bounded retry covers creation just before arm.
+                    // Recheck once after changing coverage, never on a
+                    // repeated rejection of the same files.
                     self.batch.changed(Instant::now());
                 }
                 Err(ShellHostError::entry(current, error))
@@ -145,24 +170,25 @@ impl DevelopmentWatch {
         let current = state.active_manifest()?;
         // Directory replacement invalidates the old watch descriptors. Re-arm
         // first, then read. All writes during preparation remain queued.
-        let mut covered = self.inputs.clone();
-        covered.extend(self.retry.iter().cloned());
+        let mut covered = self.inputs.union(&self.retry).cloned().collect();
         self.source = arm(current.package_root(), &covered)?;
         let mut manifest = self.read_candidate(current)?;
         let inputs = manifest.watch_inputs();
-        // The standalone entry is the entire configuration. A no-op save
-        // should not retire all documents and reset their Clock subscriptions.
-        // Never make this inference for packages with other inputs.
-        if self.retry.is_none()
-            && inputs.len() == 1
-            && inputs == self.inputs
-            && current.same_html_entry(&manifest)
-        {
-            return Ok(None);
-        }
         let mut provisional = None;
         if inputs != covered {
-            provisional = Some(arm(current.package_root(), &inputs)?);
+            if current.is_standalone() {
+                // A valid sheet may still fail real-viewport checks in
+                // stage_replacement. Keep its watch through rejection so a
+                // CSS-only fix can recover without resaving the HTML.
+                let retry = inputs.difference(&self.inputs).cloned().collect();
+                self.cover_retry(current.package_root(), retry)?;
+                covered = self.inputs.union(&self.retry).cloned().collect();
+            }
+            // If accepted files would be dropped, arm the narrower set now
+            // but keep watching the old names until the replacement commits.
+            if inputs != covered {
+                provisional = Some(arm(current.package_root(), &inputs)?);
+            }
             // Edits can land between reading and re-arming, even if a
             // dependency was removed. Confirm under the new coverage.
             drop(manifest);
@@ -174,6 +200,11 @@ impl DevelopmentWatch {
                 ));
             }
         }
+        // Only standalone HTML can prove that the entry and every frozen
+        // stylesheet are unchanged. Do not retire its Clock on a no-op save.
+        if inputs == self.inputs && current.same_html_entry(&manifest) {
+            return Ok(None);
+        }
         let generation = manifest.snapshot().generation().get();
         let staged = state.stage_replacement(manifest)?;
         state.commit_replacement(staged)?;
@@ -181,7 +212,7 @@ impl DevelopmentWatch {
             self.source = source;
         }
         self.inputs = inputs;
-        self.retry = None;
+        self.retry.clear();
         Ok(Some(generation))
     }
 }

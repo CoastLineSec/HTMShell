@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Meridian Details</title>
+  <link rel="stylesheet" href="theme.css">
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="60">
+    <div class="label">
+      <span class="sun"></span>
+      <span>LOCAL</span>
+    </div>
+    <time id="local-time" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+    <div class="controls">
+      <button id="open-details" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.toggle" data-htm-target="details">Details</button>
+    </div>
+  </header>
+  <aside id="details" data-htm-surface="overlay" data-htm-keyboard-interactivity="on-demand">
+    <div class="heading">
+      <span class="label">UTC</span>
+      <button id="close-details" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.close">Close</button>
+    </div>
+    <time id="details-time" data-htm-element="clock-text"
+          data-htm-time-zone="UTC" data-htm-format="%H:%M:%S"></time>
+  </aside>
+</body>
+</html>

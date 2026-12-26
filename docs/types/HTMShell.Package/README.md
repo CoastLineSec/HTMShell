@@ -24,7 +24,8 @@ Schema version 2 package metadata has this exact shape:
 | `kind` | `shell` for the graph root or `library` for an imported package. |
 | `version` | Optional SemVer 2.0.0 metadata, maximum 255 bytes. |
 
-The `local.` ID prefix is reserved for schema version 1 and manifestless headless compatibility identities.
+The `local.` ID prefix is reserved for internal identities, including schema
+version 1, manifestless headless entries and standalone HTML.
 
 ## Dependency
 
@@ -80,6 +81,11 @@ entry when present, component documents and stylesheets, and declared raster
 and SVG files. Entries are ordered by package ID and logical path. For example,
 an `index.html` used for both a surface and a headless entry has one entry
 with both roles. Each entry also includes its path relative to the shell root.
+
+For [standalone HTML](../HTMShell/HtmlPanel.md#linked-stylesheets), the
+inventory records the entry document and each distinct linked stylesheet.
+The HTML file's directory acts as the root. These stylesheets are required,
+unlike ordinary root files that can retain a missing-file response.
 
 The inventory is ownership metadata. It neither scans directories nor
 grants path access. [Ordinary root files](../../guide/packages.md#ordinary-root-files)
