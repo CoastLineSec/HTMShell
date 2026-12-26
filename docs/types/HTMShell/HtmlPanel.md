@@ -3,7 +3,7 @@
 **Module:** `HTMShell` | **Kind:** Standalone document | **Declaration:** `data-htm-surface="panel"`
 
 Pass a self-contained `.html` file directly to `htmshell-live`. It declares
-one or two full-width, read-only panels without an overlay. Each panel
+one or two full-width panels and an optional [overlay card](HtmlOverlay.md). Each panel
 can appear on all eligible outputs or just one named output.
 For a panel declared by JSON, see [`PanelSurface`](PanelSurface.md).
 
@@ -36,9 +36,9 @@ Native placement follows the attributes, not the declaration order. Reordering
 the roots does not exchange their settings. See [Two panels](../../../examples/single-file/two-panels.html).
 
 Reservation asks the compositor to leave the panel's height free. With
-`false` windows may extend behind the bar. Both settings are click-through,
-even on opaque backgrounds. The panel has no
-pointer targets or keyboard focus. CSS dimensions do not resize the native
+`false` windows may extend behind the bar. With either setting, clicks
+pass through even opaque backgrounds except over [overlay buttons](HtmlOverlay.md#input).
+A panel never takes keyboard focus. CSS dimensions do not resize the native
 surface. The same [scaling rules](../../guide/surfaces.md#outputs-and-scaling)
 apply as for a manifest panel.
 
@@ -67,11 +67,11 @@ and [choose one display](../../guide/single-file.md#choose-one-display).
 ## Content
 
 Use a regular UTF-8 file of at most 2 MiB. Avoid symlinks in the path.
-Keep all visible content inside the declared panels. Outside them, `body`
+Keep all visible content inside the declared surfaces. Outside them, `body`
 can contain only whitespace and comments. Don't nest surfaces. IDs must
 be nonempty and unique across the whole file, including clocks in different
-panels. Duplicate attributes are invalid. The combined limit is 50,000
-prepared nodes. Shared document and head nodes count once per panel.
+surfaces. Duplicate attributes are invalid. The combined limit is 50,000
+prepared nodes. Shared document and head nodes count once per surface.
 
 Use `style` blocks in the head or inline styles. No linked stylesheets,
 `@import`, `url()`, `image-set()` or `@font-face`. System font families
@@ -81,27 +81,28 @@ including SVG.
 Static content needs no built-ins. For live text, use
 [`clock-text`](../HTMShell.Elements/clock-text.md) on a child `time`
 with its own `id` and `data-htm-format`. Zone and enabled settings apply
-as usual. The 64-clock limit applies to the file, not separately to each
-panel. Do not use other built-ins, components, scripts, event handlers,
-links, buttons, form controls or focusable content. For interactive shells
-use [a manifest](ShellManifest.md).
+as usual. To open an overlay use an [explicit toggle button](HtmlOverlay.md#routing).
+The file can contain up to 64 clocks and 64 action buttons in total.
+Do not use other built-ins, components, scripts, event handlers, links,
+ordinary buttons or form controls. Use a [manifest](ShellManifest.md)
+for other actions.
 
 ## Shared CSS
 
-Each native panel gets the same `html` and `body` attributes and head styles
+Each native surface gets the same `html` and `body` attributes and head styles
 in source order, but only its own subtree inside `body`. CSS is computed
 independently in each instance:
 
 - Custom properties on `:root` and inherited properties on `body` reach
-  both panels. An override inside one panel stays there.
-- A shared class matches in both panels. Within each panel, `body > :only-child`
-  matches its root element. Sibling selectors between panels cannot match.
-  Neither panel contributes to the other's grid, flex or normal flow.
-- `100vw` and `100vh` refer to the configured panel's logical width and
+  every surface. An override inside one surface stays there.
+- A shared class can match in every surface. Within each, `body > :only-child`
+  matches its root element. Sibling selectors between surfaces cannot match.
+  No surface contributes to another's grid, flex or normal flow.
+- `100vw` and `100vh` refer to the configured surface's logical width and
   height. For instance, on a 36-pixel panel `50vh` is 18 logical pixels.
   Use CSS dimensions directly; do not multiply by display scale.
 
-The panels share a Clock timer, not a frame schedule. A clock change
+The surfaces share a Clock timer, not a frame schedule. A clock change
 doesn't repaint a different panel whose contents didn't change.
 
 ## Validation and editing
@@ -109,7 +110,8 @@ doesn't repaint a different panel whose contents didn't change.
 Use `--validate-live` alone after the filename to check it without Wayland.
 Use `--watch` instead for changes to CSS, content and clock declarations.
 The host prepares all replacements before switching. An invalid edit in
-either panel leaves the last working configuration active on every output.
+any surface leaves the last working configuration active on every output.
 Each surface presents on its own schedule. Restart to add, remove or rename
 a panel or change its output selection, edge, thickness or reservation.
-See [the walkthrough](../../guide/single-file.md#add-a-bottom-panel).
+See [the walkthrough](../../guide/single-file.md#add-a-bottom-panel)
+and [overlay reload rules](HtmlOverlay.md#lifecycle).

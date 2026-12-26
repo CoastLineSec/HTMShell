@@ -6,6 +6,11 @@
 
 ## Usage
 
+The example below uses a manifest panel. In [standalone HTML](../HTMShell/HtmlOverlay.md#routing),
+only `overlay.toggle` (with the overlay ID as `data-htm-target`) and
+`overlay.close` (without a target) are available. Use `type="button"`
+and a unique button ID in the file.
+
 ```html
 <button id="overlay-toggle"
         type="button"
@@ -24,7 +29,7 @@
 | `id` | Required, nonempty and unique on root declarations. Inside a repeat use `data-htm-local-id` instead. Neither is used on component buttons. |
 | `data-htm-element` | Must be `action-button` |
 | `data-htm-action` | Required approved action |
-| `data-htm-target` | Required for clock and external PipeWire audio actions, forbidden where the action defines no target |
+| `data-htm-target` | Required for standalone overlay toggles, clock and external PipeWire audio actions, forbidden where the action defines no target |
 | `data-htm-enabled-bind` | Boolean availability binding. Required for direct mute and preferred-default actions; forbidden for peak actions. |
 | `disabled` | Optional HTML boolean attribute |
 

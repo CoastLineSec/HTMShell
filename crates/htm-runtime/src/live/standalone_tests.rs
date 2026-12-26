@@ -2,6 +2,7 @@ use super::*;
 use crate::ValidatedManifest;
 
 mod independent;
+mod overlay;
 
 // Drop the source before instantiation. The prepared template, not another
 // read from disk or a sibling package, must supply the document and its style.

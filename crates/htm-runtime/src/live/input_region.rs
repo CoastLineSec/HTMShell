@@ -2,11 +2,165 @@
 //! Keep that gate rectangular, in logical coordinates, and independent of
 //! expanded paint/damage bounds (outlines, filter effects and antialiasing).
 
+use super::{LiveDocument, LiveDocumentKind, MarkupProfile, RuntimeError, required_selector};
 use crate::model::LogicalRect;
-use blitz_dom::Node;
+use blitz_dom::{LocalName, Node, local_name};
 use blitz_html::HtmlDocument;
 use kurbo::{Affine, Rect, Vec2};
+use stylo::computed_values::visibility::T as Visibility;
 use stylo::values::computed::Overflow;
+use stylo::values::computed::basic_shape::ClipPath;
+use stylo::values::specified::box_::DisplayOutside;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Clip {
+    Viewport,
+    ScrollBounds,
+    ScrollPadding,
+}
+
+impl LiveDocument {
+    /// Validate a staged standalone document at its actual logical viewport,
+    /// not at the temporary size used while waiting for Wayland configure.
+    /// This is read-only; a closed card needs no frame or renderer to check it.
+    pub fn validate_standalone_input(&self) -> Result<(), RuntimeError> {
+        if self.markup == MarkupProfile::Standalone {
+            self.standalone_input_regions()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn standalone_card(&self) -> Result<Option<LogicalRect>, RuntimeError> {
+        if self.markup != MarkupProfile::Standalone
+            || self.kind != LiveDocumentKind::TransientOverlay
+        {
+            return Ok(None);
+        }
+        let slot = required_selector(&self.document, self.markup.region_selector(self.kind))?;
+        viewport_box(
+            &self.document,
+            slot,
+            self.viewport.logical_width,
+            self.viewport.logical_height,
+            Clip::Viewport,
+        )
+        .map(Some)
+        .ok_or_else(unreachable_close)
+    }
+
+    pub(super) fn standalone_input_regions(&self) -> Result<Vec<LogicalRect>, RuntimeError> {
+        let card = self.standalone_card()?;
+        let mut regions = Vec::new();
+        for id in self.builtins.action_candidates() {
+            let Some(target) = self
+                .builtins
+                .action_target(id, &self.document, &self.identities)?
+            else {
+                continue;
+            };
+            let slot = target.node.slot;
+            let Some(bounds) = self.standalone_button_box(slot) else {
+                continue;
+            };
+            if let Some(card) = &card {
+                // The only admitted card action is self-close. Use the real
+                // hit path, not a positive layout size: a covering sibling
+                // or a clip can make a button impossible to reach.
+                let visible = rect(card).intersect(rect(&bounds));
+                if visible.width() > 0.0 && visible.height() > 0.0 {
+                    let center = visible.center();
+                    let path = crate::hit::control_hit_path(
+                        &self.document,
+                        center.x as f32,
+                        center.y as f32,
+                    );
+                    if self.control_is_hit(slot, &path) {
+                        return Ok(vec![card.clone()]);
+                    }
+                }
+            } else {
+                self.validate_opener_shape(slot, id)?;
+                // Separate regions, never a bounding union across button gaps.
+                regions.push(bounds);
+            }
+        }
+        if card.is_some() {
+            return Err(unreachable_close());
+        }
+        Ok(regions)
+    }
+
+    pub(super) fn standalone_button_box(&self, slot: usize) -> Option<LogicalRect> {
+        let button = self.document.get_node(slot)?;
+        if !self.button_visible(button) || !crate::hit::control_accepts_pointer(button) {
+            return None;
+        }
+        viewport_box(
+            &self.document,
+            slot,
+            self.viewport.logical_width,
+            self.viewport.logical_height,
+            Clip::ScrollPadding,
+        )
+    }
+
+    fn validate_opener_shape(&self, slot: usize, id: &str) -> Result<(), RuntimeError> {
+        let mut current = self.document.get_node(slot);
+        while let Some(node) = current {
+            if node.transform.is_some_and(|transform| {
+                let [_, yx, xy, _, _, _] = transform.as_coeffs();
+                yx != 0.0 || xy != 0.0
+            }) || node
+                .primary_styles()
+                .is_some_and(|style| !matches!(style.clone_clip_path(), ClipPath::None))
+            {
+                return Err(RuntimeError::InvalidMutationTarget(format!(
+                    "panel button #{id} needs a rectangular input region; remove rotation, skew or clip-path from the button and its ancestors"
+                )));
+            }
+            current = node
+                .layout_parent
+                .get()
+                .and_then(|id| self.document.get_node(id));
+        }
+        Ok(())
+    }
+
+    // The painter skips hidden ancestors as well as hidden buttons. Pointer
+    // and keyboard admission differ, but neither should activate inert content.
+    pub(super) fn button_visible(&self, button: &Node) -> bool {
+        let mut current = Some(button);
+        while let Some(ancestor) = current {
+            if ancestor.element_data().is_some_and(|element| {
+                element.has_attr(local_name!("hidden"))
+                    || element.has_attr(LocalName::from("inert"))
+            }) || ancestor.primary_styles().is_some_and(|style| {
+                style.clone_display().outside() == DisplayOutside::None
+                    || style.clone_visibility() != Visibility::Visible
+                    || style.get_effects().opacity == 0.0
+            }) {
+                return false;
+            }
+            current = ancestor.parent.and_then(|id| self.document.get_node(id));
+        }
+        true
+    }
+}
+
+fn unreachable_close() -> RuntimeError {
+    RuntimeError::InvalidMutationTarget(
+        "standalone overlay requires a reachable overlay.close button; keep its center visible, enabled and uncovered inside the card".into(),
+    )
+}
+
+fn rect(bounds: &LogicalRect) -> Rect {
+    Rect::new(
+        bounds.x.into(),
+        bounds.y.into(),
+        (bounds.x + bounds.width).into(),
+        (bounds.y + bounds.height).into(),
+    )
+}
 
 /// The role uses the card's full transformed rectangle. Keyboard traversal
 /// additionally excludes buttons wholly outside a scrolling ancestor.
@@ -15,7 +169,7 @@ pub(super) fn viewport_box(
     slot: usize,
     width: u32,
     height: u32,
-    clip_overflow: bool,
+    clipping: Clip,
 ) -> Option<LogicalRect> {
     let root = document.try_root_element()?;
     let mut node = document.get_node(slot)?;
@@ -65,18 +219,25 @@ pub(super) fn viewport_box(
             * node.transform.unwrap_or(Affine::IDENTITY);
         // A scroll moves the contents, never the target's own border box.
         if node.id != slot {
-            if clip_overflow
+            if clipping != Clip::Viewport
                 && node.primary_styles().is_some_and(|style| {
                     style.clone_overflow_x() != Overflow::Visible
                         || style.clone_overflow_y() != Overflow::Visible
                 })
             {
-                let size = node.final_layout.size;
+                let layout = node.final_layout;
+                // For precise button masks the painter and hit test clip to
+                // the padding edge. Keep keyboard traversal's bounds policy.
+                let border = if clipping == Clip::ScrollPadding {
+                    layout.border
+                } else {
+                    Default::default()
+                };
                 let bounds = transform.transform_rect_bbox(Rect::new(
-                    0.0,
-                    0.0,
-                    size.width.into(),
-                    size.height.into(),
+                    border.left.into(),
+                    border.top.into(),
+                    (layout.size.width - border.right).into(),
+                    (layout.size.height - border.bottom).into(),
                 ));
                 clip = clip.intersect(bounds);
             }

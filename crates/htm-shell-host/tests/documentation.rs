@@ -309,6 +309,98 @@ fn documented_targeted_footer_keeps_a_universal_header_and_requires_restart_to_r
 }
 
 #[test]
+fn single_file_details_walkthrough_and_example_have_working_controls() {
+    use htm_runtime::{ClockTimeZone, LiveAction, OutputScope, OverlayKeyboard};
+
+    let root = workspace_root();
+    let page = fs::read_to_string(root.join("docs/guide/single-file.md")).unwrap();
+    let clock = snippet(&page, "Save as desktop.html", "html");
+    let surfaces = snippet(&page, "Open a Details card", "html");
+    let css = snippet(&page, "Open a Details card", "css");
+    let (head, body) = clock.split_once("<body>").unwrap();
+    let (_, tail) = body.split_once("</body>").unwrap();
+    let walkthrough = format!("{head}<body>{surfaces}</body>{tail}")
+        .replace("</style>", &format!("{css}\n</style>"));
+    let example = fs::read_to_string(root.join("examples/single-file/details.html")).unwrap();
+
+    for (name, html) in [("details-guide", walkthrough), ("details-example", example)] {
+        let scratch = Scratch::new(name);
+        let path = scratch.0.join("desktop.html");
+        fs::write(&path, html).unwrap();
+        let entry = ValidatedManifest::load_html(&path).unwrap();
+        assert_eq!(entry.watch_inputs(), [PathBuf::from("desktop.html")].into());
+        assert_eq!(entry.manifest().surfaces.len(), 2);
+        let panel = entry.surface("bar").unwrap();
+        let card = entry.surface("details").unwrap();
+        assert_eq!(panel.standalone_overlay_target(), Some("details"));
+        let overlay = card.overlay().unwrap();
+        assert!(!overlay.initially_open);
+        assert_eq!(overlay.keyboard_interactivity, OverlayKeyboard::OnDemand);
+
+        for (surface, kind, height, id, action, zone) in [
+            (
+                panel,
+                LiveDocumentKind::Panel,
+                panel.panel().unwrap().thickness,
+                "open-details",
+                LiveAction::ToggleOverlay,
+                ClockTimeZone::Local,
+            ),
+            (
+                card,
+                LiveDocumentKind::TransientOverlay,
+                480,
+                "close-details",
+                LiveAction::CloseOverlay,
+                ClockTimeZone::Utc,
+            ),
+        ] {
+            assert_eq!(surface.outputs(), OutputScope::All);
+            let mut live = LiveDocument::load_surface_snapshot(
+                entry.snapshot().clone(),
+                surface,
+                kind,
+                480,
+                height,
+            )
+            .unwrap();
+            let clocks = live.clock_declarations();
+            assert_eq!(clocks.len(), 1);
+            let clock = &clocks[0];
+            assert_eq!(clock.time_zone, zone);
+            let text = match clock.format.source() {
+                "%H:%M" => "23:59",
+                "%H:%M:%S" => "23:59:59",
+                "UTC %H:%M:%S" => "UTC 23:59:59",
+                other => panic!("unexpected format {other}"),
+            };
+            live.apply_clock_output(&clock.id, text, "2026-09-30T23:59:59+00:00", true)
+                .unwrap();
+            let frame = live.render().unwrap();
+            let [region] = frame.input_regions.as_slice() else {
+                panic!("{name} {id}: expected a single input rectangle");
+            };
+            assert!(region.x > 0.0 && region.x + region.width < 480.0);
+            let button = live.element_bounds(id).unwrap();
+            let x = button.x + button.width / 2.0;
+            let y = button.y + button.height / 2.0;
+            assert!((region.x..region.x + region.width).contains(&x));
+            assert!((region.y..region.y + region.height).contains(&y));
+            live.pointer_move(f64::from(x), f64::from(y)).unwrap();
+            live.pointer_primary(true).unwrap();
+            live.pointer_primary(false).unwrap();
+            assert_eq!(live.take_action(), Some(action), "{name} {id}");
+            if kind == LiveDocumentKind::TransientOverlay {
+                assert_eq!(frame.premultiplied_rgba[3], 0, "opaque card exterior");
+                live.keyboard_traverse(false).unwrap();
+                live.keyboard_activate().unwrap();
+                assert_eq!(live.take_action(), Some(LiveAction::CloseOverlay));
+            }
+        }
+    }
+}
+
+#[test]
 fn two_panel_examples_keep_their_documented_settings_when_copied_alone() {
     use htm_runtime::PanelEdge;
 

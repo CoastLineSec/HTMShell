@@ -10,22 +10,37 @@ use crate::component::InstantiatedDocument;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MarkupProfile {
     RequiredControls,
-    StandalonePanel,
+    Standalone,
 }
 
 impl MarkupProfile {
+    pub(super) fn for_surface(
+        surface: Option<&crate::SurfaceTemplate>,
+        kind: LiveDocumentKind,
+    ) -> Result<Self, RuntimeError> {
+        let Some(surface) = surface.filter(|surface| surface.is_standalone()) else {
+            return Ok(Self::RequiredControls);
+        };
+        match (surface.kind(), kind) {
+            (crate::SurfaceKind::Panel, LiveDocumentKind::Panel)
+            | (crate::SurfaceKind::Overlay, LiveDocumentKind::TransientOverlay) => {
+                Ok(Self::Standalone)
+            }
+            _ => Err(RuntimeError::InvalidPackage(format!(
+                "standalone surface #{} cannot be instantiated as {kind:?}",
+                surface.id()
+            ))),
+        }
+    }
+
     pub(super) fn primary_action_slot(
         self,
         kind: LiveDocumentKind,
         document: &HtmlDocument,
         component_actions: &[crate::ComponentActionConsumerRecord],
     ) -> Result<Option<usize>, RuntimeError> {
-        if self == Self::StandalonePanel {
-            if kind != LiveDocumentKind::Panel {
-                return Err(RuntimeError::InvalidPackage(
-                    "a standalone panel cannot be instantiated as an overlay".into(),
-                ));
-            }
+        if self == Self::Standalone {
+            // Standalone actions are registered buttons, never legacy ID shortcuts.
             return Ok(None);
         }
         let mut primary = None;
@@ -42,7 +57,9 @@ impl MarkupProfile {
     pub(super) fn region_selector(self, kind: LiveDocumentKind) -> &'static str {
         match self {
             Self::RequiredControls => kind.region_selector(),
-            Self::StandalonePanel => "[data-htm-surface]",
+            // Projection leaves exactly one declared root. On an overlay
+            // this element is the card, not a wrapper around another ID.
+            Self::Standalone => "[data-htm-surface]",
         }
     }
 }

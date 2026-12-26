@@ -1,12 +1,13 @@
 # `HTMShell`
 
-The `HTMShell` module describes standalone HTML panels and the layer-shell
+The `HTMShell` module describes standalone HTML surfaces and the layer-shell
 surfaces and resources of local manifests. Package identity and local
 dependencies are documented by [`HTMShell.Package`](../HTMShell.Package/README.md).
 
 ## Types
 
-- [`HtmlPanel`](HtmlPanel.md): One or two click-through panels in a self-contained HTML file.
+- [`HtmlPanel`](HtmlPanel.md): One or two panels in a self-contained HTML file.
+- [`HtmlOverlay`](HtmlOverlay.md): An optional card opened by a button in the same file.
 - [`ShellManifest`](ShellManifest.md): Version 1 compatibility and version 2 package manifest.
 - [`PanelSurface`](PanelSurface.md): Persistent full-width panel at the top or bottom.
 - [`OverlaySurface`](OverlaySurface.md): Output-local transient overlay.

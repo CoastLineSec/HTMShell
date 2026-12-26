@@ -14,8 +14,12 @@ const EDGE: &str = "data-htm-edge";
 const OUTPUT: &str = "data-htm-output";
 const THICKNESS: &str = "data-htm-thickness";
 const RESERVE: &str = "data-htm-reserve-space";
-const CLOCK: &str = "data-htm-element";
+const KEYBOARD: &str = "data-htm-keyboard-interactivity";
+const ELEMENT: &str = "data-htm-element";
+const ACTION: &str = "data-htm-action";
+const TARGET: &str = "data-htm-target";
 const MAX_PANELS: usize = 2;
+const MAX_BUTTONS: usize = 64;
 const MAX_OUTPUT_NAME_BYTES: usize = 255;
 
 impl PackageLoadError {
@@ -98,8 +102,8 @@ fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoad
     let parse_us = elapsed_us(started);
     let validation = Instant::now();
     let declarations = declarations.into_inner();
-    let positions = Arc::new(declarations.clock_positions(&source));
-    let panels = declarations.validate(&document, &source)?;
+    let positions = Arc::new(declarations.builtin_positions(&source));
+    let roots = declarations.validate(&document, &source)?;
     let package_id = PackageId::compatibility("local.standalone".into())?;
     let package = Arc::new(ResolvedPackage {
         id: package_id.clone(),
@@ -116,13 +120,22 @@ fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoad
     let components = ComponentCatalog::empty();
     let component_resources = ComponentResourceCatalog::default();
     let component_styles = ComponentStyleCatalog::empty();
-    let mut surfaces = Vec::with_capacity(panels.len());
+    let mut surfaces = Vec::with_capacity(roots.len());
     // A single panel already owns the entire document, including body
     // whitespace that can be significant under white-space: pre.
-    let project = panels.len() > 1;
+    let project = roots.len() > 1;
     let mut remaining_nodes = crate::MAX_COMPONENT_EXPANDED_NODES;
-    for PanelRoot { declaration, child } in panels {
-        let PanelDeclaration { id, panel, outputs } = declaration;
+    for SurfaceRoot {
+        declaration,
+        child,
+        controls,
+    } in roots
+    {
+        let SurfaceDeclaration {
+            id,
+            preset,
+            outputs,
+        } = declaration;
         let owner = SurfaceResourceOwner::new(package_id.clone(), id.clone());
         let prepared = prepare_parsed_root_document(
             &document,
@@ -141,13 +154,16 @@ fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoad
                 PackageLoadError::new(
                     PackageErrorKind::ComponentExpandedNodeLimit,
                     format!(
-                        "panels exceed {} nodes in total; shared head and document nodes count once per panel",
+                        "surfaces exceed {} nodes in total; shared head and document nodes count once per surface",
                         crate::MAX_COMPONENT_EXPANDED_NODES
                     ),
                 )
             })?;
         surfaces.push(SurfaceTemplate {
-            profile: SurfaceProfile::Standalone(Arc::clone(&positions)),
+            profile: SurfaceProfile::Standalone {
+                positions: Arc::clone(&positions),
+                controls: Arc::new(controls),
+            },
             resource_owner: owner,
             state_reference_owner: SurfaceStateReferenceOwner::new(package_id.clone(), id.clone()),
             action_reference_owner: SurfaceActionReferenceOwner::new(
@@ -162,7 +178,7 @@ fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoad
             html: Arc::clone(&source),
             prepared_document: Some(Arc::new(prepared)),
             outputs,
-            preset: SurfacePreset::Panel(panel),
+            preset,
             namespace: format!("htmshell-standalone-{id}"),
             id,
         });
@@ -215,23 +231,55 @@ fn located(source: &str, byte: usize, mut error: PackageLoadError) -> PackageLoa
 #[derive(Default)]
 struct Declarations {
     ids: BTreeMap<String, Range<usize>>,
-    panels: Vec<PanelDeclaration>,
+    surfaces: Vec<SurfaceDeclaration>,
     styles: Vec<Range<usize>>,
     clocks: BTreeSet<String>,
+    buttons: BTreeSet<String>,
 }
 
-struct PanelDeclaration {
+struct SurfaceDeclaration {
     id: String,
-    panel: PanelTemplate,
+    preset: SurfacePreset,
     outputs: OutputScope,
 }
 
-struct PanelRoot {
-    declaration: PanelDeclaration,
+struct SurfaceRoot {
+    declaration: SurfaceDeclaration,
     child: usize,
+    controls: Controls,
 }
 
-fn panel_outputs(value: Option<&str>) -> Result<OutputScope, PackageLoadError> {
+#[derive(Debug, PartialEq, Eq)]
+enum OverlayRoute {
+    Toggle(String),
+    Close,
+}
+
+/// All buttons in a surface have the same typed destination. Compare their
+/// IDs as a set on reload; neither display order nor labels are routes.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Controls {
+    buttons: BTreeSet<String>,
+    route: Option<OverlayRoute>,
+}
+
+impl Controls {
+    pub(super) fn overlay_target(&self) -> Option<&str> {
+        match &self.route {
+            Some(OverlayRoute::Toggle(id)) => Some(id),
+            Some(OverlayRoute::Close) | None => None,
+        }
+    }
+}
+
+fn tag_attr<'a>(tag: &'a Tag, key: &str) -> Option<&'a str> {
+    tag.attrs
+        .iter()
+        .find(|a| a.name.local.as_ref() == key)
+        .map(|a| a.value.as_ref())
+}
+
+fn surface_outputs(value: Option<&str>) -> Result<OutputScope, PackageLoadError> {
     let Some(name) = value else {
         return Ok(OutputScope::All);
     };
@@ -265,11 +313,12 @@ fn check_css(css: &str) -> Result<(), PackageLoadError> {
 
 impl Declarations {
     // Only registered elements need a position during built-in preflight.
-    // Walk in source order so a large file is never rescanned per clock.
-    fn clock_positions(&self, source: &str) -> BTreeMap<String, (usize, usize)> {
+    // Walk in source order so a large file is never rescanned per control.
+    fn builtin_positions(&self, source: &str) -> BTreeMap<String, (usize, usize)> {
         let mut entries: Vec<_> = self
             .clocks
             .iter()
+            .chain(&self.buttons)
             .map(|id| (self.ids[id].start, id))
             .collect();
         entries.sort_unstable();
@@ -304,14 +353,19 @@ impl Declarations {
                 "remove the duplicate attribute on <{name}>"
             )));
         }
-        let attr = |key: &str| {
-            tag.attrs
-                .iter()
-                .find(|a| a.name.local.as_ref() == key)
-                .map(|a| a.value.as_ref())
+        let attr = |key: &str| tag_attr(tag, key);
+        let surface = match attr(SURFACE) {
+            Some("panel") => Some(SurfaceKind::Panel),
+            Some("overlay") => Some(SurfaceKind::Overlay),
+            None => None,
+            Some(_) => return Err(invalid("data-htm-surface must be panel or overlay")),
         };
-        let surface = attr(SURFACE);
-        let clock = attr(CLOCK);
+        let builtin = attr(ELEMENT);
+        if !matches!(builtin, None | Some("clock-text" | "action-button")) {
+            return Err(invalid(
+                "use data-htm-element=\"clock-text\" or \"action-button\"; other built-ins require a manifest",
+            ));
+        }
         let id = attr("id");
         if let Some(id) = id {
             if id.is_empty() {
@@ -329,11 +383,12 @@ impl Declarations {
                 "custom HTMShell elements are not supported here; use <time data-htm-element=\"clock-text\"> with id and data-htm-format",
             ));
         }
+        if name == "button" && builtin != Some("action-button") {
+            return Err(interactive(name));
+        }
         if matches!(
             name,
-            "button"
-                | "a"
-                | "area"
+            "a" | "area"
                 | "input"
                 | "select"
                 | "textarea"
@@ -372,7 +427,7 @@ impl Declarations {
                 | "portal"
         ) {
             return Err(invalid(format!(
-                "<{name}> is not supported in a self-contained panel; use static HTML and embedded CSS"
+                "<{name}> is not supported in a self-contained HTML file; use static HTML and embedded CSS"
             )));
         }
         if name == "style" {
@@ -412,92 +467,54 @@ impl Declarations {
                     | "http-equiv"
             ) {
                 return Err(invalid(format!(
-                    "remove `{key}`: standalone panels do not load external resources or navigate"
+                    "remove `{key}`: standalone HTML does not load external resources or navigate"
                 )));
             }
             if key == "style" {
                 check_css(&attribute.value)?;
             }
-            if key.starts_with("data-htm-")
-                && !(surface.is_some()
-                    && matches!(key, SURFACE | EDGE | OUTPUT | THICKNESS | RESERVE))
-                && !(clock.is_some()
-                    && matches!(
-                        key,
-                        CLOCK | "data-htm-format" | "data-htm-time-zone" | "data-htm-enabled"
-                    ))
-            {
+            if !key.starts_with("data-htm-") {
+                continue;
+            }
+            let supported = match (surface, builtin) {
+                (Some(SurfaceKind::Panel), None) => {
+                    matches!(key, SURFACE | EDGE | OUTPUT | THICKNESS | RESERVE)
+                }
+                (Some(SurfaceKind::Overlay), None) => matches!(key, SURFACE | OUTPUT | KEYBOARD),
+                (None, Some("clock-text")) => matches!(
+                    key,
+                    ELEMENT | "data-htm-format" | "data-htm-time-zone" | "data-htm-enabled"
+                ),
+                (None, Some("action-button")) => matches!(key, ELEMENT | ACTION | TARGET),
+                _ => false,
+            };
+            if !supported {
                 return Err(invalid(format!(
-                    "unsupported `{key}` on <{name}>; put panel options on the surface and clock options on a clock-text time element"
+                    "unsupported `{key}` on <{name}>; keep panel geometry on panels, keyboard settings on overlays and built-ins inside their surface"
                 )));
             }
         }
 
         if let Some(role) = surface {
-            if role != "panel"
-                || !matches!(
-                    name,
-                    "header" | "footer" | "div" | "section" | "main" | "aside" | "nav" | "article"
-                )
-            {
+            return self.declare_surface(tag, role, source);
+        }
+        if builtin == Some("action-button") {
+            if name != "button" || attr("type") != Some("button") {
                 return Err(invalid(
-                    "use a direct body child such as <header id=\"bar\" data-htm-surface=\"panel\">",
+                    "use <button type=\"button\" data-htm-element=\"action-button\"> for an overlay control",
                 ));
             }
-            let id = id.ok_or_else(|| invalid("panel needs an id, for example id=\"bar\""))?;
-            validate_v1_id("surface id", id)?;
-            let edge = match attr(EDGE).unwrap_or("top") {
-                "top" => PanelEdge::Top,
-                "bottom" => PanelEdge::Bottom,
-                _ => return Err(invalid("data-htm-edge must be top or bottom")),
-            };
-            let thickness = match attr(THICKNESS) {
-                None => 40,
-                Some(value) => value.parse::<u32>().ok()
-                    .filter(|n| (1..=MAX_PANEL_THICKNESS).contains(n) && value.bytes().all(|b| b.is_ascii_digit()))
-                    .ok_or_else(|| invalid("data-htm-thickness must be an integer from 1 to 512 (logical pixels, no units)"))?,
-            };
-            let reserve_space = attr(RESERVE)
-                .unwrap_or("true")
-                .parse::<bool>()
-                .map_err(|_| invalid("data-htm-reserve-space must be true or false"))?;
-            let outputs = panel_outputs(attr(OUTPUT))?;
-            // File-wide admission is independent of the connected displays:
-            // even currently inactive panels must fit when hotplugged.
-            if self.panels.len() >= MAX_PANELS {
+            let id = id.ok_or_else(|| invalid("action-button needs a unique id"))?;
+            self.buttons.insert(id.to_owned());
+            if self.buttons.len() > MAX_BUTTONS {
                 return Err(invalid(format!(
-                    "at most {MAX_PANELS} panels are supported per file, even on different displays; remove panel #{id} or another panel"
+                    "at most {MAX_BUTTONS} action buttons are allowed per file"
                 )));
             }
-            if let Some(other) = self
-                .panels
-                .iter()
-                .find(|p| p.panel.edge == edge && p.outputs.intersects(&outputs))
-            {
-                let (line, column) = location(source, self.ids[&other.id].start);
-                let (edge_name, opposite) = match edge {
-                    PanelEdge::Top => ("top", "bottom"),
-                    PanelEdge::Bottom => ("bottom", "top"),
-                };
-                return Err(invalid(format!(
-                    "panel #{id} conflicts with #{} at {line}:{column} on the {edge_name} edge; set data-htm-edge=\"{opposite}\" on one panel or give both different data-htm-output names",
-                    other.id
-                )));
-            }
-            self.panels.push(PanelDeclaration {
-                id: id.to_owned(),
-                outputs,
-                panel: PanelTemplate {
-                    edge,
-                    thickness,
-                    reserve_space,
-                },
-            });
-        }
-        if let Some(kind) = clock {
-            if kind != "clock-text" || name != "time" {
+        } else if builtin == Some("clock-text") {
+            if name != "time" {
                 return Err(invalid(
-                    "standalone panels support only <time data-htm-element=\"clock-text\">; use a manifest for other built-ins",
+                    "clock-text requires <time data-htm-element=\"clock-text\">",
                 ));
             }
             let id = id.ok_or_else(|| {
@@ -514,15 +531,128 @@ impl Declarations {
         Ok(())
     }
 
+    fn declare_surface(
+        &mut self,
+        tag: &Tag,
+        role: SurfaceKind,
+        source: &str,
+    ) -> Result<(), PackageLoadError> {
+        let name = tag.name.as_ref();
+        let attr = |key: &str| tag_attr(tag, key);
+        let id = attr("id").ok_or_else(|| invalid("each surface needs a unique id"))?;
+        validate_v1_id("surface id", id)?;
+        let outputs = surface_outputs(attr(OUTPUT))?;
+        if role == SurfaceKind::Overlay {
+            if name != "aside" {
+                return Err(invalid(
+                    "use <aside id=\"details\" data-htm-surface=\"overlay\"> for the overlay card",
+                ));
+            }
+            if let Some(other) = self
+                .surfaces
+                .iter()
+                .find(|s| matches!(s.preset, SurfacePreset::Overlay(_)))
+            {
+                let (line, column) = location(source, self.ids[&other.id].start);
+                return Err(invalid(format!(
+                    "only one overlay is supported; #{id} conflicts with #{} at {line}:{column}",
+                    other.id
+                )));
+            }
+            let keyboard_interactivity = match attr(KEYBOARD).unwrap_or("none") {
+                "none" => OverlayKeyboard::None,
+                "on-demand" => OverlayKeyboard::OnDemand,
+                _ => {
+                    return Err(invalid(
+                        "data-htm-keyboard-interactivity must be none or on-demand",
+                    ));
+                }
+            };
+            self.surfaces.push(SurfaceDeclaration {
+                id: id.to_owned(),
+                outputs,
+                preset: SurfacePreset::Overlay(OverlayTemplate {
+                    initially_open: false,
+                    keyboard_interactivity,
+                }),
+            });
+            return Ok(());
+        }
+        if !matches!(
+            name,
+            "header" | "footer" | "div" | "section" | "main" | "aside" | "nav" | "article"
+        ) {
+            return Err(invalid(
+                "use a direct body child such as <header id=\"bar\" data-htm-surface=\"panel\">",
+            ));
+        }
+        let edge = match attr(EDGE).unwrap_or("top") {
+            "top" => PanelEdge::Top,
+            "bottom" => PanelEdge::Bottom,
+            _ => return Err(invalid("data-htm-edge must be top or bottom")),
+        };
+        let thickness = match attr(THICKNESS) {
+            None => 40,
+            Some(value) => value.parse::<u32>().ok()
+                .filter(|n| (1..=MAX_PANEL_THICKNESS).contains(n) && value.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or_else(|| invalid("data-htm-thickness must be an integer from 1 to 512 (logical pixels, no units)"))?,
+        };
+        let reserve_space = attr(RESERVE)
+            .unwrap_or("true")
+            .parse::<bool>()
+            .map_err(|_| invalid("data-htm-reserve-space must be true or false"))?;
+        // File-wide admission is independent of the connected displays:
+        // even currently inactive panels must fit when hotplugged.
+        if self
+            .surfaces
+            .iter()
+            .filter(|s| matches!(s.preset, SurfacePreset::Panel(_)))
+            .count()
+            >= MAX_PANELS
+        {
+            return Err(invalid(format!(
+                "at most {MAX_PANELS} panels are supported per file, even on different displays; remove panel #{id} or another panel"
+            )));
+        }
+        if let Some(other) = self.surfaces.iter().find(|p| {
+            matches!(&p.preset, SurfacePreset::Panel(panel) if panel.edge == edge)
+                && p.outputs.intersects(&outputs)
+        }) {
+            let (line, column) = location(source, self.ids[&other.id].start);
+            let (edge_name, opposite) = match edge {
+                PanelEdge::Top => ("top", "bottom"),
+                PanelEdge::Bottom => ("bottom", "top"),
+            };
+            return Err(invalid(format!(
+                "panel #{id} conflicts with #{} at {line}:{column} on the {edge_name} edge; set data-htm-edge=\"{opposite}\" on one panel or give both different data-htm-output names",
+                other.id
+            )));
+        }
+        self.surfaces.push(SurfaceDeclaration {
+            id: id.to_owned(),
+            outputs,
+            preset: SurfacePreset::Panel(PanelTemplate {
+                edge,
+                thickness,
+                reserve_space,
+            }),
+        });
+        Ok(())
+    }
+
     // Check the actual recovered document as well as the original tokens. The
     // tree builder can move or drop misplaced markup; never admit a missing
-    // or differently nested surface or discard a declared Clock silently.
-    fn validate(
-        mut self,
+    // or differently nested surface or discard a declared built-in silently.
+    fn surface_roots(
+        &mut self,
         document: &HtmlDocument,
         source: &str,
-    ) -> Result<Vec<PanelRoot>, PackageLoadError> {
-        if self.panels.is_empty() {
+    ) -> Result<Vec<SurfaceRoot>, PackageLoadError> {
+        if !self
+            .surfaces
+            .iter()
+            .any(|s| matches!(s.preset, SurfacePreset::Panel(_)))
+        {
             return Err(invalid(
                 "missing panel; add <header id=\"bar\" data-htm-surface=\"panel\"> inside body",
             ));
@@ -535,15 +665,15 @@ impl Declarations {
             .ok()
             .flatten()
             .and_then(|slot| document.get_node(slot))
-            .ok_or_else(|| invalid("place panels inside body"))?;
-        let mut roots = Vec::with_capacity(self.panels.len());
-        let mut declarations = self.panels.into_iter();
+            .ok_or_else(|| invalid("place surfaces inside body"))?;
+        let mut roots = Vec::with_capacity(self.surfaces.len());
+        let mut declarations = self.surfaces.drain(..);
         let misplaced = |id: &str| {
             located(
                 source,
                 self.ids[id].start,
                 invalid(format!(
-                    "make panel #{id} a direct child of body; do not nest panels"
+                    "make surface #{id} a direct child of body; do not nest surfaces"
                 )),
             )
         };
@@ -557,15 +687,19 @@ impl Declarations {
                 {
                     let declaration = declarations
                         .next()
-                        .ok_or_else(|| invalid("unexpected panel after HTML recovery"))?;
+                        .ok_or_else(|| invalid("unexpected surface after HTML recovery"))?;
                     if e.attr(blitz_dom::local_name!("id")) != Some(declaration.id.as_str()) {
                         return Err(misplaced(&declaration.id));
                     }
-                    roots.push(PanelRoot { declaration, child });
+                    roots.push(SurfaceRoot {
+                        declaration,
+                        child,
+                        controls: Controls::default(),
+                    });
                 }
                 _ => {
                     return Err(invalid(
-                        "only panels can be direct children of body; put visible content inside a panel and styles in head",
+                        "only surfaces can be direct children of body; put visible content inside a surface and styles in head",
                     ));
                 }
             }
@@ -574,13 +708,30 @@ impl Declarations {
             return Err(misplaced(&declaration.id));
         }
 
+        Ok(roots)
+    }
+
+    fn validate(
+        mut self,
+        document: &HtmlDocument,
+        source: &str,
+    ) -> Result<Vec<SurfaceRoot>, PackageLoadError> {
+        let mut roots = self.surface_roots(document, source)?;
+        let overlay = roots
+            .iter()
+            .position(|root| matches!(root.declaration.preset, SurfacePreset::Overlay(_)));
+        let mut enabled_toggle = false;
+        let mut enabled_close = false;
         let mut styles = self.styles.iter();
         let mut recovered_ids = BTreeSet::new();
-        let mut stack = vec![(0, false)];
-        while let Some((id, in_head)) = stack.pop() {
+        let mut stack = vec![(0, false, None, false)];
+        while let Some((id, in_head, owner, mut unavailable)) = stack.pop() {
             let node = document.get_node(id).expect("parsed node");
+            let owner = owner.or_else(|| roots.iter().position(|root| root.child == id));
             let mut head = false;
             if let Some(element) = node.element_data() {
+                unavailable |= element.has_attr(blitz_dom::LocalName::from("hidden"))
+                    || element.has_attr(blitz_dom::LocalName::from("inert"));
                 // The tree builder can clone a formatting element while
                 // repairing crossed tags, even with unique authored IDs.
                 if let Some(id) = element.attr(blitz_dom::local_name!("id"))
@@ -611,26 +762,87 @@ impl Declarations {
                             .map_err(|err| located(source, span.start, err))?;
                     }
                     "time"
-                        if element
-                            .attrs()
-                            .iter()
-                            .any(|a| a.name.local.as_ref() == CLOCK) =>
+                        if owner.is_some()
+                            && element.has_attr(blitz_dom::LocalName::from(ELEMENT)) =>
                     {
                         if let Some(id) = element.attr(blitz_dom::local_name!("id")) {
                             self.clocks.remove(id);
                         }
                     }
+                    "button" => {
+                        let Some(button) = element.attr(blitz_dom::local_name!("id")) else {
+                            return Err(invalid("action-button needs a unique id"));
+                        };
+                        let Some(index) = owner else {
+                            return Err(located(
+                                source,
+                                self.ids[button].start,
+                                invalid("place action-button inside a surface"),
+                            ));
+                        };
+                        self.buttons.remove(button);
+                        let route = validate_button(
+                            element,
+                            &roots[index].declaration,
+                            overlay.map(|i| &roots[i].declaration),
+                            &self.ids,
+                            source,
+                        )
+                        .map_err(|err| located(source, self.ids[button].start, err))?;
+                        let enabled =
+                            !unavailable && !element.has_attr(blitz_dom::local_name!("disabled"));
+                        match route {
+                            OverlayRoute::Toggle(_) => enabled_toggle |= enabled,
+                            OverlayRoute::Close => enabled_close |= enabled,
+                        }
+                        let controls = &mut roots[index].controls;
+                        controls.buttons.insert(button.to_owned());
+                        controls.route = Some(route);
+                    }
                     _ => (),
                 }
             }
-            stack.extend(node.children.iter().rev().map(|s| (*s, head)));
+            stack.extend(
+                node.children
+                    .iter()
+                    .rev()
+                    .map(|s| (*s, head, owner, unavailable)),
+            );
         }
         if let Some(id) = self.clocks.first() {
             return Err(located(
                 source,
                 self.ids[id].start,
-                invalid("place clock-text inside the panel"),
+                invalid("place clock-text inside a surface"),
             ));
+        }
+        if let Some(id) = self.buttons.first() {
+            return Err(located(
+                source,
+                self.ids[id].start,
+                invalid("place action-button inside a surface"),
+            ));
+        }
+        if let Some(index) = overlay {
+            let id = &roots[index].declaration.id;
+            if !enabled_toggle {
+                return Err(located(
+                    source,
+                    self.ids[id].start,
+                    invalid(format!(
+                        "overlay #{id} needs an enabled panel action-button with data-htm-action=\"overlay.toggle\" data-htm-target=\"{id}\""
+                    )),
+                ));
+            }
+            if !enabled_close {
+                return Err(located(
+                    source,
+                    self.ids[id].start,
+                    invalid(format!(
+                        "overlay #{id} needs an enabled action-button inside it with data-htm-action=\"overlay.close\""
+                    )),
+                ));
+            }
         }
         if let Some(span) = styles.next() {
             return Err(located(
@@ -643,8 +855,56 @@ impl Declarations {
     }
 }
 
+fn validate_button(
+    element: &blitz_dom::ElementData,
+    owner: &SurfaceDeclaration,
+    overlay: Option<&SurfaceDeclaration>,
+    ids: &BTreeMap<String, Range<usize>>,
+    source: &str,
+) -> Result<OverlayRoute, PackageLoadError> {
+    let action = element.attr(blitz_dom::LocalName::from(ACTION));
+    let target = element.attr(blitz_dom::LocalName::from(TARGET));
+    match owner.preset {
+        SurfacePreset::Overlay(_) => {
+            if action != Some(crate::ShellAction::OverlayClose.as_str()) || target.is_some() {
+                return Err(invalid(
+                    "an overlay button requires data-htm-action=\"overlay.close\" without data-htm-target",
+                ));
+            }
+            Ok(OverlayRoute::Close)
+        }
+        SurfacePreset::Panel(_) => {
+            if action != Some(crate::ShellAction::OverlayToggle.as_str()) {
+                return Err(invalid(
+                    "a panel button requires data-htm-action=\"overlay.toggle\" and data-htm-target naming an overlay",
+                ));
+            }
+            let Some(card) = overlay else {
+                return Err(invalid(
+                    "overlay.toggle needs a matching <aside data-htm-surface=\"overlay\"> inside body",
+                ));
+            };
+            if target != Some(&card.id) {
+                return Err(invalid(format!(
+                    "use data-htm-target=\"{}\" to name the overlay by exact ID",
+                    card.id
+                )));
+            }
+            if owner.outputs != card.outputs {
+                let (panel_line, panel_column) = location(source, ids[&owner.id].start);
+                let (card_line, card_column) = location(source, ids[&card.id].start);
+                return Err(invalid(format!(
+                    "panel #{} at {panel_line}:{panel_column} and overlay #{} at {card_line}:{card_column} must use the same data-htm-output name or both omit it",
+                    owner.id, card.id,
+                )));
+            }
+            Ok(OverlayRoute::Toggle(card.id.clone()))
+        }
+    }
+}
+
 fn interactive(feature: &str) -> PackageLoadError {
     invalid(format!(
-        "`{feature}` is interactive; standalone panels are click-through. Remove the control or use a manifest with an action-button"
+        "unsupported interaction `{feature}`; standalone panels are click-through except for explicit overlay.toggle action-buttons. Remove it or use a manifest for other controls"
     ))
 }

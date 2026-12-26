@@ -1,8 +1,9 @@
 //! Standalone HTML takes the normal admission, rendering and teardown paths,
-//! with one independent role per template and no dependency on an input device.
+//! with one independent role per template. Only authored controls need input.
 use super::*;
 
 mod output_selection;
+pub(super) mod overlay;
 
 pub(super) const HTML: &str = r#"<!doctype html><html><head>
 <style>body { margin: 0; color: white; background: #162233 }</style>
@@ -39,9 +40,15 @@ fn session() -> (TestPackage, LayerEventFixture, State) {
 }
 
 fn session_for(html: &str) -> (TestPackage, LayerEventFixture, State) {
+    let (fixture, events, state) = session_with_controls(html, false);
+    state.validate_globals().unwrap();
+    (fixture, events, state)
+}
+
+fn session_with_controls(html: &str, interactive: bool) -> (TestPackage, LayerEventFixture, State) {
     let (fixture, options) = options_for(html);
     let session = SessionOptions::for_manifest(options).unwrap();
-    assert!(!session.needs_input());
+    assert_eq!(session.needs_input(), interactive);
     let mut state = State::new(session, Instant::now(), 0);
     #[cfg(feature = "gpu-renderer")]
     {
@@ -50,7 +57,6 @@ fn session_for(html: &str) -> (TestPackage, LayerEventFixture, State) {
     let events = LayerEventFixture::new(&mut state);
     state.shm = Some(events.registry.bind(5, 1, &events.queue.handle(), ()));
     state.shm_argb8888 = true;
-    state.validate_globals().unwrap();
     (fixture, events, state)
 }
 

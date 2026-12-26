@@ -1,0 +1,98 @@
+# `HtmlOverlay`
+
+**Module:** `HTMShell` | **Kind:** Standalone document | **Declaration:** `data-htm-surface="overlay"`
+
+One optional `aside` can open above the other windows on a display.
+It starts closed. Use it alongside one or two [HTML panels](HtmlPanel.md)
+in a single file. For a JSON package see [`OverlaySurface`](OverlaySurface.md).
+
+## Usage
+
+Place both roots directly inside `body`. The `aside` **is** the card.
+There are no special IDs to reserve and no required status or counter.
+
+```html
+<header id="bar" data-htm-surface="panel">
+  <button id="open-details" type="button" data-htm-element="action-button"
+          data-htm-action="overlay.toggle" data-htm-target="details">Details</button>
+</header>
+<aside id="details" data-htm-surface="overlay">
+  <button id="close-details" type="button" data-htm-element="action-button"
+          data-htm-action="overlay.close">Close</button>
+</aside>
+```
+
+Use CSS on the card for its size, position and background. Keep it clear
+of the panel. See the [styled walkthrough](../../guide/single-file.md#open-a-details-card)
+and [Meridian Details](../../../examples/single-file/details.html).
+
+## Members
+
+| Attribute | Values | Default |
+| --- | --- | --- |
+| `id` | A file-wide unique [surface ID](HtmlPanel.md#members) | Required |
+| `data-htm-surface` | `overlay` on `aside` | Required |
+| `data-htm-output` | One [exact output name](HtmlPanel.md#output-selection) | All eligible outputs |
+| `data-htm-keyboard-interactivity` | `none` or `on-demand` | `none` |
+
+Don't set panel edge, thickness or reservation on an overlay. Its native
+window spans the configured output and reserves no desktop space. It is
+not a popup attached to the button. [Shared CSS](HtmlPanel.md#shared-css)
+applies, but viewport units here refer to the overlay window, not the
+panel or card.
+
+## Routing
+
+Use [`action-button`](../HTMShell.Elements/action-button.md) on each
+`button` with a unique `id` and `type="button"`. Only these routes work:
+
+| Location | `data-htm-action` | `data-htm-target` |
+| --- | --- | --- |
+| Panel | `overlay.toggle` | Exact overlay ID, no `#` |
+| Card | `overlay.close` | Omit |
+
+Every panel with a toggle must match the overlay's output selection:
+omit it on both, or give both the same name. This is checked even if
+that display isn't connected. A panel without a toggle is independent.
+With an overlay the file needs at least one enabled opener and one enabled
+Close. The limit is 64 buttons across the file, including disabled buttons.
+Don't rely on controls under `hidden` or `inert`. Leave `disabled`
+off an enabled button; even `disabled="false"` disables it.
+
+## Input
+
+- On the panel, only the individual enabled opener rectangles take
+  pointer input. Leave gaps between buttons for clicks to pass through.
+  Keep the buttons and their ancestors free of rotation, skew and `clip-path`.
+  Hidden, fully clipped or `pointer-events: none` buttons don't provide a
+  working opener. Keep at least one in view at every display width.
+- The card takes input across the rectangle enclosing its transformed
+  border box, including gaps between controls. The rest of the output
+  stays click-through. Outside clicks don't close the overlay.
+- Input rectangles are clipped to the viewport and rounded outward to
+  whole logical pixels. Transparent corners inside a rectangle aren't
+  click-through holes. Activation still requires pressing and releasing on
+  the same button. Keep Close inside the card, visible and unobstructed.
+  Layout must leave a reachable Close button, including after resize or reload.
+  The host checks that a click at the center of the visible part of a
+  Close button reaches that button. Check the actual layout on each display;
+  `--validate-live` doesn't know the size the compositor will grant.
+  If the initial size or a resize leaves no reachable Close button, the
+  card stays closed or is dismissed. Open it again after correcting the
+  layout or restoring enough space.
+- `on-demand` allows [keyboard navigation](../../guide/surfaces.md#keyboard-navigation)
+  when the compositor grants focus. The default is pointer-only. Neither
+  mode grabs exclusive focus.
+
+## Lifecycle
+
+Opening or closing affects only the source display. Closing removes the
+native role but keeps the document. Its [clocks](../HTMShell.Services.Clock/Clock.md)
+can keep updating without requesting frames, rendering or presenting while
+closed. Reopening creates a new native role with current content. Removing
+the display discards its instances; a returning display starts closed.
+
+With [`--watch`](../../guide/single-file.md#edit-and-recover), compatible
+edits preserve which cards are open. Keep the same button IDs and actions
+on each surface. Restart to change routes, keyboard policy or native surface
+settings. A rejected edit leaves the previous configuration running.

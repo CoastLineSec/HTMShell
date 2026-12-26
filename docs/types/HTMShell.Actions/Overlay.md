@@ -4,6 +4,12 @@
 
 Overlay actions control only the overlay associated with the source output.
 
+In [standalone HTML](../HTMShell/HtmlOverlay.md#routing), a panel must
+explicitly target its overlay with `data-htm-target`. The card uses
+`overlay.close` without a target. There is no activation counter or
+status binding. The examples and state updates below describe manifest
+shells, where `overlay.toggle` must **not** have a target.
+
 ## Actions
 
 ### `overlay.toggle`

@@ -36,6 +36,38 @@ fn publish(
 }
 
 #[test]
+fn standalone_toggle_targets_do_not_change_manifest_button_rules() {
+    let fixture = fixture();
+    for manifest in [v1("original"), v2_shell("org.example.live", None, "[]")] {
+        fixture.write_root(&manifest);
+        let panel = fixture.root.join("panel.html");
+        fs::write(&panel, PANEL).unwrap();
+        fs::write(fixture.root.join("overlay.html"), OVERLAY).unwrap();
+        let legacy = ValidatedManifest::load_live(fixture.manifest()).unwrap();
+        assert!(
+            legacy
+                .manifest()
+                .surfaces
+                .iter()
+                .all(|surface| surface.standalone_overlay_target().is_none())
+        );
+        fs::write(
+            &panel,
+            PANEL.replace(
+                "data-htm-action=",
+                "data-htm-target=overlay data-htm-action=",
+            ),
+        )
+        .unwrap();
+        let error = ValidatedManifest::load_live(fixture.manifest()).unwrap_err();
+        assert!(
+            error.to_string().contains("`data-htm-target` is forbidden"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn second_document_failure_keeps_the_pair_and_does_not_consume_a_generation() {
     let fixture = fixture();
     let mut loader = PackageSnapshotLoader::new();

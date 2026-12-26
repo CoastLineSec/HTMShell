@@ -1,7 +1,9 @@
 # `HTMShell.Elements`
 
 The `HTMShell.Elements` module contains 8 immutable built-in behavior declarations.
-Only `clock-text` is available in a [standalone HTML panel](../HTMShell/HtmlPanel.md).
+[Standalone HTML](../HTMShell/HtmlPanel.md) supports `clock-text` and
+`action-button` for [toggling and closing one overlay](../HTMShell/HtmlOverlay.md#routing).
+The other declarations require a manifest.
 
 ## Elements
 

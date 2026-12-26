@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Meridian Details</title>
+  <style>
+    :root {
+      --gold: #ffcf84;
+      --ice: #97e6ef;
+      --ink: #12192e;
+      --line: #40516e;
+      --sky: linear-gradient(105deg, #302341, var(--ink) 50%, #102d39);
+    }
+
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; }
+    body { color: #f5f7ff; font-family: "DejaVu Sans", sans-serif; }
+
+    #bar {
+      height: 100%;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+      align-items: center;
+      padding: 0 20px;
+      background: var(--sky);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .label {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--gold);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 2px;
+    }
+
+    .sun {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: linear-gradient(var(--gold), #ff9566);
+      box-shadow: 0 0 10px rgba(255, 159, 86, 0.6);
+    }
+
+    time { font-size: 23px; font-weight: 700; letter-spacing: 1px; }
+    .controls { display: flex; justify-content: flex-end; }
+    button {
+      width: 104px;
+      height: 36px;
+      color: var(--ink);
+      background: var(--ice);
+      border: 0;
+      border-radius: 8px;
+      font: bold 15px "DejaVu Sans", sans-serif;
+    }
+    button:focus { outline: 3px solid var(--gold); }
+
+    #details {
+      width: 320px;
+      max-width: 94%;
+      margin: 140px auto 0;
+      padding: 20px;
+      background: var(--sky);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+    }
+
+    .heading {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    #details-time {
+      display: block;
+      margin-top: 16px;
+      text-align: center;
+      font-size: 40px;
+    }
+  </style>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="60">
+    <div class="label">
+      <span class="sun"></span>
+      <span>LOCAL</span>
+    </div>
+    <time id="local-time" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+    <div class="controls">
+      <button id="open-details" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.toggle" data-htm-target="details">Details</button>
+    </div>
+  </header>
+  <aside id="details" data-htm-surface="overlay" data-htm-keyboard-interactivity="on-demand">
+    <div class="heading">
+      <span class="label">UTC</span>
+      <button id="close-details" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.close">Close</button>
+    </div>
+    <time id="details-time" data-htm-element="clock-text"
+          data-htm-time-zone="UTC" data-htm-format="%H:%M:%S"></time>
+  </aside>
+</body>
+</html>

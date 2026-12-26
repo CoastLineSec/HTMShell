@@ -71,13 +71,14 @@ The first command should report `html_result=valid`, one template and
 
 Watch mode follows saves of this file, including a save that replaces it by
 rename. Keep the file's directory in place. Normal launches don't watch
-for changes. Validation checks panel declarations and clocks, not whether
-every CSS property will paint as expected.
+for changes. Validation checks the surface declarations, clocks and button
+targets, not whether every CSS property will paint as expected.
 
 | Edit | How to apply it |
 | --- | --- |
 | Change CSS, text, clock format or time zone | Save with `--watch` running. |
-| Add or remove a panel, rename its surface ID, change its output, edge, thickness or space reservation | Stop and restart the shell. A watch run keeps the previous configuration. |
+| Add, remove or rename a surface, change its output, edge, thickness, space reservation or keyboard policy | Stop and restart the shell. A watch run keeps the previous configuration. |
+| Add, remove, rename or retarget an overlay control | Stop and restart the shell. Changing the text on a button is fine with `--watch`. |
 
 ## Add a bottom panel
 
@@ -152,6 +153,60 @@ Reconnect it under the same name and both of its panels return. If the
 footer is missing, check the terminal and the [output matching rules](../types/HTMShell/HtmlPanel.md#output-selection).
 Remove the attribute and restart to show the footer everywhere again.
 
+## Open a Details card
+
+Start from the [original clock](../../examples/single-file/clock.html).
+Replace just the `header` with these **two siblings** inside `body`.
+The button's target is the card's ID, without a `#`:
+
+```html
+  <header id="bar" data-htm-surface="panel">
+    <time id="local-time" data-htm-element="clock-text" data-htm-format="%H:%M"></time>
+    <button id="open-details" type="button" data-htm-element="action-button"
+            data-htm-action="overlay.toggle" data-htm-target="details">Details</button>
+  </header>
+  <aside id="details" data-htm-surface="overlay" data-htm-keyboard-interactivity="on-demand">
+    <time id="utc-time" data-htm-element="clock-text"
+          data-htm-time-zone="UTC" data-htm-format="UTC %H:%M:%S"></time>
+    <button id="close-details" type="button" data-htm-element="action-button"
+            data-htm-action="overlay.close">Close</button>
+  </aside>
+```
+
+Add these rules at the end of the existing `style` block. Keep the page
+background transparent: the overlay window covers the display, but only
+the card should be painted.
+
+```css
+header, #details { gap: 16px; }
+#details {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 240px;
+  margin: 96px auto 0;
+  padding: 16px;
+  background: #162233;
+  color: white;
+}
+button { padding: 4px 10px; background: #97e6ef; color: #162233; border: 0; }
+button:focus { outline: 3px solid #ffcf84; }
+```
+
+Restart with `htmshell-live desktop.html --watch`. Click **Details**.
+Only this display should show the UTC card. Click **Close**, or click
+**Details** again to hide it. Reopening shows the current time. The rest
+of the panel and the space outside the card let clicks through. An
+outside click doesn't dismiss the card.
+
+If your compositor grants keyboard focus, press Tab to highlight **Close**,
+then Enter to activate it. Escape also closes the focused card. You may
+need to click inside the card first. The pointer works without keyboard focus.
+
+To show this pair on only one monitor, set the **same** `data-htm-output`
+on `header` and `aside` and restart. An additional panel without a Details
+button can still use its own output setting. See [overlay rules](../types/HTMShell/HtmlOverlay.md).
+
 ## Try another design
 
 Copy any one of these files anywhere, then run its filename as above:
@@ -172,10 +227,13 @@ Copy any one of these files anywhere, then run its filename as above:
 - [Targeted footer](../../examples/single-file/targeted-footer.html) shows
   a blue **LOCAL** bar on every eligible display and a green **STUDIO UTC**
   bar only on `DP-4`. Edit the output name to match your setup.
+- [Meridian Details](../../examples/single-file/details.html) pairs a
+  centered local clock with a **Details** button on the right. Open it
+  to see a second clock in UTC.
 
-## Add controls or an overlay
+## Move to a manifest
 
-For buttons, other services, an overlay, external assets or reusable
+For other services, more actions, external assets or reusable
 components, start with the [manifest walkthrough](first-shell.md). A
 manifest defines one panel and one overlay, not two panels. Copy
 the `time` element into its panel, keeping its ID unique. You can keep
@@ -185,5 +243,5 @@ Move the native settings to the manifest's [panel entry](surfaces.md#panels):
 (a number) and `data-htm-reserve-space` becomes `reserveSpace` (a boolean).
 Manifests require `"outputs": "all"`; there is no named-output equivalent.
 Remove the surface attributes from the HTML. Keep the manifest's required
-controls. Adding a button to the single HTML file is an error, not a way to
-make it receive clicks.
+controls. In a manifest panel, `overlay.toggle` uses the paired overlay
+implicitly: omit `data-htm-target`.

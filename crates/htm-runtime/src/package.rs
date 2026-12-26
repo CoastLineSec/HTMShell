@@ -628,7 +628,7 @@ pub struct ManifestMeasurements {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutputScope {
     All,
-    /// Exact compositor name, available only on standalone HTML panels.
+    /// Exact compositor name, available only on standalone HTML surfaces.
     Named(String),
 }
 
@@ -703,12 +703,28 @@ pub struct SurfaceTemplate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SurfaceProfile {
     Package,
-    Standalone(Arc<BTreeMap<String, (usize, usize)>>),
+    Standalone {
+        positions: Arc<BTreeMap<String, (usize, usize)>>,
+        controls: Arc<standalone::Controls>,
+    },
 }
 
 impl SurfaceTemplate {
     pub fn is_standalone(&self) -> bool {
-        matches!(self.profile, SurfaceProfile::Standalone(_))
+        matches!(self.profile, SurfaceProfile::Standalone { .. })
+    }
+
+    fn standalone_controls(&self) -> Option<&standalone::Controls> {
+        match &self.profile {
+            SurfaceProfile::Standalone { controls, .. } => Some(controls),
+            SurfaceProfile::Package => None,
+        }
+    }
+
+    /// Exact overlay template ID for a standalone panel with toggle buttons.
+    /// Bind this validated route to an instance on the same output only.
+    pub fn standalone_overlay_target(&self) -> Option<&str> {
+        self.standalone_controls()?.overlay_target()
     }
 
     pub fn id(&self) -> &str {
@@ -1401,8 +1417,9 @@ fn validate_snapshot_runtime_bindings(
                 path: prepared.logical_path(),
                 positions: match &surface.profile {
                     SurfaceProfile::Package => None,
-                    SurfaceProfile::Standalone(positions) => Some(positions),
+                    SurfaceProfile::Standalone { positions, .. } => Some(positions),
                 },
+                standalone_overlay_target: surface.standalone_overlay_target(),
             },
             &instantiated.input_consumers,
             &instantiated.action_consumers,
@@ -1552,7 +1569,7 @@ impl ValidatedManifest {
             };
             if new.outputs != surface.outputs {
                 return Err(incompatible(format!(
-                    "restart to change data-htm-output on panel #{}",
+                    "restart to change data-htm-output on surface #{}",
                     surface.id()
                 )));
             }
@@ -1564,6 +1581,12 @@ impl ValidatedManifest {
             {
                 return Err(incompatible(format!(
                     "replacement must preserve surface `{}` and its native settings; restart to change them",
+                    surface.id()
+                )));
+            }
+            if new.standalone_controls() != surface.standalone_controls() {
+                return Err(incompatible(format!(
+                    "restart to change action-button IDs or overlay routes on surface #{}",
                     surface.id()
                 )));
             }

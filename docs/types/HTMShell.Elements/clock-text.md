@@ -3,8 +3,9 @@
 **Module:** `HTMShell.Elements` | **Kind:** Built-in element | **Declaration:** `data-htm-element="clock-text"`
 
 `clock-text` formats wall-clock time in an ordinary semantic `time` element.
-The same declaration works in a [standalone panel](../HTMShell/HtmlPanel.md)
-or a manifest document. Only the latter supports action buttons.
+The same declaration works in a [standalone panel](../HTMShell/HtmlPanel.md),
+an [overlay](../HTMShell/HtmlOverlay.md) or a manifest document.
+Clock control actions require a manifest.
 
 ## Usage
 
@@ -38,7 +39,7 @@ HTMShell owns the element's text, `datetime`, and `data-htm-state`. Authors must
 The format is compiled once. Text and attributes update incrementally from one sampled process instant. Configure, scale, clock updates, and overlay role recreation preserve element and document identity.
 
 Formats may produce at most 256 UTF-8 bytes. Each document may contain 64 clocks.
-In standalone HTML this is a single limit across all panels in the file.
+In standalone HTML this is a single limit across all surfaces in the file.
 Invalid formats, zones, booleans, tags, attributes, and target relationships reject document initialization.
 
 ## See also

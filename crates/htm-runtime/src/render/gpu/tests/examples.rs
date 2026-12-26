@@ -167,6 +167,90 @@ fn hardware_standalone_duo_interleaves_panel_updates() {
     assert_eq!(gpu.statistics().fallback_requests, 0);
 }
 
+#[test]
+#[ignore = "requires a physical Vulkan or GLES adapter; run serially"]
+fn hardware_standalone_details_buttons_hit_the_painted_logical_bounds() {
+    use crate::{LiveAction, LiveDocumentKind as Kind};
+    let mut gpu = VelloOffscreenRenderer::new(false).unwrap();
+    assert_ne!(gpu.info().device_type, "Cpu");
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/single-file/details.html");
+    let entry = crate::ValidatedManifest::load_html(file).unwrap();
+    for (owner, id, kind, button, action) in [
+        (
+            55,
+            "bar",
+            Kind::Panel,
+            "open-details",
+            LiveAction::ToggleOverlay,
+        ),
+        (
+            56,
+            "details",
+            Kind::TransientOverlay,
+            "close-details",
+            LiveAction::CloseOverlay,
+        ),
+    ] {
+        let template = entry.surface(id).unwrap();
+        let height = template.panel().map_or(480, |panel| panel.thickness);
+        let mut live = LiveDocument::load_surface_snapshot(
+            entry.snapshot().clone(),
+            template,
+            kind,
+            960,
+            height,
+        )
+        .unwrap();
+        let [clock] = &live.clock_declarations()[..] else {
+            panic!("expected one clock on {id}");
+        };
+        live.apply_clock_output(&clock.id, "10:22:30", "2026-12-25T10:22:30+00:00", true)
+            .unwrap();
+        live.validate_standalone_input().unwrap();
+        let request = crate::LiveRenderRequest::new(960, height, 150).unwrap();
+        let frame = live
+            .prepare_gpu_pending_for(request, owner, 1)
+            .unwrap()
+            .unwrap();
+        let bounds = live.element_bounds(button).unwrap();
+        let expected = if kind == Kind::Panel {
+            bounds.clone()
+        } else {
+            live.snapshot().unwrap().card_bounds
+        };
+        assert_eq!(frame.input_regions, [expected]);
+        let reference = CpuRenderSession::default()
+            .render_prepared_cpu(frame.prepared())
+            .unwrap()
+            .pixels;
+        let actual = render_gpu_frame(&mut gpu, &frame);
+        assert_tolerant_pixels(&reference, &actual, 4, 5.0);
+        // Sample inside the light blue button, between the rounded corner and text.
+        let x = bounds.x + 10.0;
+        let y = bounds.y + bounds.height / 2.0;
+        let physical = |v: f32| (f64::from(v) * request.scale_factor()) as usize;
+        let offset = (physical(y) * frame.buffer_width as usize + physical(x)) * 4;
+        let pixel = &actual[offset..offset + 4];
+        assert!(
+            pixel[1] > 200 && pixel[2] > 200 && pixel[3] == 255,
+            "{button}: {pixel:?}"
+        );
+        live.accept_gpu_frame(frame);
+        assert!(
+            live.prepare_gpu_pending_for(request, owner, 1)
+                .unwrap()
+                .is_none()
+        );
+        live.pointer_move(x.into(), y.into()).unwrap();
+        live.pointer_primary(true).unwrap();
+        live.pointer_primary(false).unwrap();
+        assert_eq!(live.take_action(), Some(action));
+    }
+    assert_eq!(gpu.statistics().frames_rendered, 2);
+    assert_eq!(gpu.statistics().fallback_requests, 0);
+}
+
 fn check_range_thumb_updates(mut paint: impl FnMut(&crate::LiveGpuPreparedFrame) -> Vec<u8>) {
     use super::super::partial::{DamageRenderDecision, select_damage_work};
 

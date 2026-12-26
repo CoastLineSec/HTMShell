@@ -33,7 +33,9 @@ impl LiveDocument {
         }
         // The native input mask is empty for this profile. Do not retain a
         // pointer or apply hover when a host replays a position on reload.
-        if self.markup == MarkupProfile::StandalonePanel {
+        if self.markup == MarkupProfile::Standalone
+            && self.builtins.action_candidates().next().is_none()
+        {
             return Ok(false);
         }
         if x < 0.0 || y < 0.0 {
@@ -133,8 +135,28 @@ impl LiveDocument {
     }
 
     fn action_at(&self, x: f32, y: f32) -> Result<Option<PendingActivation>, RuntimeError> {
+        let inside = |bounds: &super::LogicalRect| {
+            x >= bounds.x
+                && x < bounds.x + bounds.width
+                && y >= bounds.y
+                && y < bounds.y + bounds.height
+        };
+        // An implicit pointer grab may deliver the release outside the
+        // native region, even over a button overflowing the card.
+        if let Some(card) = self.standalone_card()?
+            && !inside(&card)
+        {
+            return Ok(None);
+        }
         let hit_path = crate::hit::control_hit_path(&self.document, x, y);
-        self.find_enabled_action(|node| self.control_is_hit(node.slot, &hit_path))
+        self.find_enabled_action(|node| {
+            self.control_is_hit(node.slot, &hit_path)
+                && (self.markup != MarkupProfile::Standalone
+                    || self
+                        .standalone_button_box(node.slot)
+                        .as_ref()
+                        .is_some_and(inside))
+        })
     }
 
     // Both input paths use the same live guards and typed action targets.
@@ -397,7 +419,7 @@ impl LiveDocument {
         Ok(self.node_attribute(identity, "disabled")?.is_some())
     }
 
-    fn control_is_hit(&self, slot: usize, hit_path: &[usize]) -> bool {
+    pub(super) fn control_is_hit(&self, slot: usize, hit_path: &[usize]) -> bool {
         let nearest_control = hit_path.iter().find(|candidate| {
             self.document.get_node(**candidate).is_some_and(|node| {
                 node.element_data().is_some_and(|element| {

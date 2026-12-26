@@ -114,14 +114,37 @@ fn standalone_errors_precede_desktop_startup_and_never_fall_back_to_a_package() 
         &["desktop.html", "--watch", "--validate-live"],
         "only option",
     );
+    fs::write(
+        fixture.0.join("desktop.html"),
+        "<header id=bar data-htm-surface=panel></header>",
+    )
+    .unwrap();
     check(&["desktop.html", "--exit-after-actions", "1"], "passive");
     check(
         &["desktop.html", "--exit-after-battery-updates", "1"],
-        "passive",
+        "battery",
     );
     check(&["desktop.html", "--validate-only"], "use --validate-live");
     fs::create_dir(fixture.0.join("folder.html")).unwrap();
     check(&["folder.html", "--validate-live"], "unknown argument");
+}
+
+#[test]
+fn standalone_overlay_reports_named_route_and_keyboard_without_a_seat() {
+    let fixture = fixture();
+    let example =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/single-file/details.html");
+    fs::copy(example, fixture.0.join("desk.html")).unwrap();
+    let output = offline_command()
+        .current_dir(&fixture.0)
+        .args(["desk.html", "--validate-live"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(report.contains("surface_templates=2"));
+    assert!(report.contains("input=buttons target=details"));
+    assert!(report.contains("surface=details kind=Overlay input=card keyboard=on-demand"));
 }
 
 #[test]

@@ -1,11 +1,15 @@
 # Surfaces
 
-For click-through panels without an overlay, use
-[standalone HTML](../types/HTMShell/HtmlPanel.md). Put the surface ID and
-placement on each panel element directly inside `body`. You can use
-[both edges in one file](single-file.md#add-a-bottom-panel), with independent
-heights and space reservations. No buttons or status elements are required.
-The paired surfaces and controls below apply to manifests.
+In [standalone HTML](../types/HTMShell/HtmlPanel.md), put the surface ID
+and placement on each panel directly inside `body`. You can use
+[both edges in one file](single-file.md#add-a-bottom-panel) with independent
+heights and space reservations. Clicks pass through a panel unless they
+land on an [overlay button](../types/HTMShell/HtmlOverlay.md#input).
+
+An optional [Details card](single-file.md#open-a-details-card) starts
+closed. Its opener must name the card and match its output selection.
+Give the card its own Close button. There are no required status elements.
+The paired templates and required IDs below apply only to manifests.
 
 Manifest versions 1 and 2 define one panel template and one overlay template. HTMShell expands both templates for every eligible output. In schema version 2, each surface can authorize component inputs independently:
 
@@ -92,8 +96,9 @@ Panel state aliases are visible only to `state-reference` assignments made by th
 ## Overlays
 
 An overlay uses the overlay layer and covers the configured output. The input
-region follows the rectangle enclosing the transformed `#overlay-card` border
-box, clipped to the surface. Space outside that rectangle is click-through.
+region follows the rectangle enclosing the card's transformed border box,
+clipped to the surface. The card is `#overlay-card` in a manifest, or the
+`aside` in standalone HTML. Space outside that rectangle is click-through.
 Transparent pixels inside it are not holes in the input region. See
 [OverlaySurface](../types/HTMShell/OverlaySurface.md#notes) for details.
 
@@ -109,8 +114,9 @@ An overlay state alias table has the same isolation. A live final consumer may r
 
 ## Keyboard navigation
 
-An overlay can accept focus when the compositor offers it. In either manifest
-version, add `"keyboardInteractivity": "on-demand"` to the **overlay** template.
+An overlay can accept focus when the compositor offers it. In standalone HTML,
+set `data-htm-keyboard-interactivity="on-demand"` on the `aside`. In either
+manifest version, add `"keyboardInteractivity": "on-demand"` to the **overlay** template.
 Omit it or use `"none"` for the default pointer-only behavior. Panels never
 take keyboard focus. Restart to change the setting.
 
@@ -150,16 +156,17 @@ tree.
 
 ## Outputs and scaling
 
-Standalone panels appear on all eligible outputs by default.
+Standalone surfaces use all eligible outputs by default.
 Use [`data-htm-output="DP-4"`](single-file.md#choose-one-display) on a
-panel to restrict it to a single output. Manifests support only
+surface to restrict it to a single output. Match this setting on an
+overlay and each panel with a button for it. Manifests support only
 `"outputs": "all"`.
 
-For a named panel, HTMShell uses the Wayland output name supplied by the
+For a named selection, HTMShell uses the Wayland output name supplied by the
 compositor (`wl_output` version 4). If the requested name is missing or
-ambiguous, HTMShell reports the problem and leaves that panel inactive.
+ambiguous, HTMShell reports the problem and leaves that surface inactive.
 It never substitutes a generated label or moves the
-panel to another display. Check the name and capitalization in your
+surface to another display. Check the name and capitalization in your
 compositor. If it does not provide names, omit the attribute and restart.
 
 Removing an output destroys its instances, not those on other displays.

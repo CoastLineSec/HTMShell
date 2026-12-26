@@ -1711,6 +1711,8 @@ pub(crate) struct BuiltInElementIndex {
 pub(crate) struct DeclarationSource<'a> {
     pub path: &'a str,
     pub positions: Option<&'a BTreeMap<String, (usize, usize)>>,
+    /// Already resolved by standalone HTML admission. Not a local element ID.
+    pub standalone_overlay_target: Option<&'a str>,
 }
 
 impl DeclarationSource<'_> {
@@ -2027,6 +2029,21 @@ impl BuiltInElementIndex {
                                 &context,
                                 "PipeWire audio action requires `data-htm-target` outside a repeat",
                             ));
+                        }
+                        // Standalone toggle routes belong to the surface, not
+                        // an element in this document. Keep the attribute for
+                        // selectors and check it against the resolved route.
+                        (false, false, _, target)
+                            if action == ShellAction::OverlayToggle
+                                && origin.standalone_overlay_target.is_some() =>
+                        {
+                            if target != origin.standalone_overlay_target {
+                                return Err(invalid_declaration(
+                                    &context,
+                                    "`data-htm-target` must match the validated overlay ID",
+                                ));
+                            }
+                            None
                         }
                         (false, false, _, Some(_)) => {
                             return Err(invalid_declaration(
@@ -5314,6 +5331,7 @@ mod tests {
             DeclarationSource {
                 path: "fixture.html",
                 positions: None,
+                standalone_overlay_target: None,
             },
             &[],
             &[],

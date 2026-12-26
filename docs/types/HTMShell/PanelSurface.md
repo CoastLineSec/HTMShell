@@ -5,7 +5,7 @@
 A panel is a persistent, full-width horizontal bar at the top or bottom of every eligible output.
 
 This page covers manifest panels. See [`HtmlPanel`](HtmlPanel.md) for the
-standalone, click-through HTML form.
+standalone HTML form.
 
 ## Usage
 
@@ -65,7 +65,7 @@ Compositor-preferred fractional presentation requires both fractional-scale and 
 
 One manifest panel template serves all eligible outputs. Manifests cannot
 declare side panels, floating docks, multiple panels per output or per-output
-placement. A passive [HTML panel](HtmlPanel.md#output-selection) can select
+placement. A standalone [HTML panel](HtmlPanel.md#output-selection) can select
 one named display.
 Restart to change the edge, thickness or reservation. [`--watch`](../../guide/packages.md#development-reload)
 rejects such edits and keeps the previous generation active.

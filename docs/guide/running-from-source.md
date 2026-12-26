@@ -32,7 +32,7 @@ cargo build -p htm-headless --locked
 
 Running native surfaces additionally requires a Wayland compositor with layer
 shell and an ARGB8888 shared-memory buffer format. Interactive shells need
-a seat with a pointer; a standalone HTML panel does not.
+a seat with a pointer; a standalone HTML file without controls does not.
 Install the libxkbcommon runtime for [overlay keyboard navigation](surfaces.md#keyboard-navigation)
 and the full workspace tests. The host loads it dynamically for opted-in
 overlays. A pointer-only session does not need it.
@@ -108,10 +108,25 @@ without looking for a connected display. Run the copy to check placement.
 Pass `--watch` after the filename to [reload edits](single-file.md#edit-and-recover).
 Stop with Ctrl+C. Do not add `manifest` before an HTML entry.
 
+For an [interactive card](single-file.md#open-a-details-card), try:
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  examples/single-file/details.html --validate-live
+cargo run -p htmshell-live --release --locked -- \
+  examples/single-file/details.html --exit-after-actions 2
+```
+
+Validation should report `input=buttons target=details` on the panel and
+`input=card keyboard=on-demand` on the overlay. In the live run, click
+**Details** on one panel and **Close** in the UTC card. The shell exits
+after those two actions and any required frames.
+
 For a short check, standalone HTML also supports
 [automatic exit](#automatic-exit-checks) after initial frames, output
-events, scale changes or Clock updates. The action and battery options
-require a manifest shell. An exit threshold is not a timeout: for example,
+events, scale changes or Clock updates. The action option requires
+controls and the battery option requires a manifest shell. An exit
+threshold is not a timeout: for example,
 a panel with no clock cannot reach an expected Clock update. If no panel
 matches a connected output, an initial-frame check waits for a match.
 

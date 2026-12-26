@@ -1,7 +1,7 @@
 # Building a shell if you know Quickshell
 
-Start with [one HTML file](single-file.md) for a clock bar or the
-[manifest walkthrough](first-shell.md) for a panel and interactive overlay.
+Start with [one HTML file](single-file.md) for a clock bar and optional card
+or the [manifest walkthrough](first-shell.md) for local assets and more actions.
 The table maps tasks from the
 [Quickshell 0.3.2 guide](https://quickshell.org/docs/v0.3.2/guide/introduction/) and
 [type index](https://quickshell.org/docs/v0.3.2/) to HTMShell. It compares
@@ -11,9 +11,9 @@ For placement, see [grid, flex and window geometry](layout.md).
 | What you want to build | Where to start in HTMShell | What changes |
 | --- | --- | --- |
 | A single entry file | [Clock panel](../../examples/single-file/clock.html) | Run `htmshell-live clock.html` in its folder. The file supplies HTML, CSS and native clock declarations. No manifest or scripts. |
-| A [panel](https://quickshell.org/docs/v0.3.2/types/Quickshell/PanelWindow/) on each screen | [Two panels in HTML](single-file.md#add-a-bottom-panel), [top](../../examples/multi-output-shell/shell.json) and [bottom](../../examples/bottom-panel/shell.json) manifest examples | Standalone HTML defaults to all eligible screens, with at most one passive panel per edge (top and bottom) on each. A manifest creates one interactive panel and an overlay on each eligible screen. |
+| A [panel](https://quickshell.org/docs/v0.3.2/types/Quickshell/PanelWindow/) on each screen | [Two panels in HTML](single-file.md#add-a-bottom-panel), [top](../../examples/multi-output-shell/shell.json) and [bottom](../../examples/bottom-panel/shell.json) manifest examples | Standalone HTML defaults to all eligible screens, with at most one panel per edge (top and bottom) on each. A manifest creates one interactive panel and an overlay on each eligible screen. |
 | A panel on just one screen | [Choose one display](single-file.md#choose-one-display), [targeted footer](../../examples/single-file/targeted-footer.html) | In standalone HTML, set `data-htm-output` to the exact Wayland output name. There is no screen index or script to run. If the display disconnects, the panel waits for that name to return. |
-| A popup opened from the bar | [Manifest shell](first-shell.md), [overlay type](../types/HTMShell/OverlaySurface.md) | This is not an anchored popup. The overlay covers the output. Position the card in CSS. Its rectangle receives input. Closing it retains its document. |
+| A popup opened from the bar | [One-file Details card](single-file.md#open-a-details-card), [manifest overlay](../types/HTMShell/OverlaySurface.md) | This is not an anchored popup. The overlay covers the output. Position the card in CSS. Its rectangle receives input. Closing it retains its document. |
 | A keyboard-operated control center | [Overlay keyboard navigation](surfaces.md#keyboard-navigation), [bottom panel example](../../examples/bottom-panel/shell.json) | Opt in to compositor-granted focus. Tab between enabled buttons, activate with Enter or Space, and dismiss with Escape. No exclusive capture or global shortcuts. |
 | Reusable widgets with caller content | [Components](components.md), [package graph](../../examples/package-graph/shell.json) | Export HTML templates in a version 2 package. Pass typed inputs and use slots. A component cannot find surrounding services, IDs or actions. |
 | A shared widget palette | [Theming walkthrough](components.md#give-one-button-two-palettes), [themed buttons](../../examples/themed-buttons/shell.json) | Inherit CSS custom properties from the caller. Component and caller selectors keep separate scopes. |

@@ -2,7 +2,8 @@
 
 **Module:** `HTMShell` | **Kind:** Surface | **Manifest kind:** `overlay`
 
-An overlay is a transient, output-local layer-shell surface.
+An overlay is a transient, output-local layer-shell surface. This page covers
+manifests. For the single-file version, see [`HtmlOverlay`](HtmlOverlay.md).
 
 ## Usage
 

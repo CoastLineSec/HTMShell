@@ -2,6 +2,12 @@ use super::*;
 
 const CLOCK: &str =
     r#"<time id="time" data-htm-element="clock-text" data-htm-format="%H:%M"></time>"#;
+const TOGGLE: &str = r#"<button id="show" type="button" data-htm-element="action-button" data-htm-action="overlay.toggle" data-htm-target="details"><span>Show</span></button>"#;
+const CLOSE: &str = r#"<button id="dismiss" type="button" data-htm-element="action-button" data-htm-action="overlay.close">Close</button>"#;
+
+fn overlay(attrs: &str, content: &str) -> String {
+    format!(r#"<aside id="details" data-htm-surface="overlay" {attrs}>{content}</aside>"#)
+}
 
 fn panel(attrs: &str, content: &str) -> String {
     format!(r#"<header id="bar" data-htm-surface="panel" {attrs}>{content}</header>"#)
@@ -18,6 +24,237 @@ fn read(html: &str) -> Result<ValidatedManifest, PackageLoadError> {
     let path = fixture.root.join("desktop.html");
     fs::write(&path, html).unwrap();
     ValidatedManifest::load_html(path)
+}
+
+#[test]
+fn standalone_overlay_routes_only_declared_openers_regardless_of_order() {
+    let top = panel("", TOGGLE);
+    let bottom = footer(CLOCK);
+    let card = overlay(
+        "data-htm-keyboard-interactivity=on-demand",
+        &format!("{}{CLOSE}", CLOCK.replace("id=\"time\"", "id=utc")),
+    );
+    for html in [
+        format!("{card}{top}{bottom}"),
+        format!("{bottom}{top}{card}"),
+    ] {
+        let shell = read(&html).unwrap();
+        assert_eq!(shell.manifest().surfaces.len(), 3);
+        let overlay = shell.surface("details").unwrap();
+        assert!(overlay.is_standalone());
+        assert_eq!(
+            overlay.overlay(),
+            Some(&OverlayTemplate {
+                initially_open: false,
+                keyboard_interactivity: OverlayKeyboard::OnDemand,
+            })
+        );
+        assert_eq!(overlay.standalone_overlay_target(), None);
+        assert_eq!(
+            shell.surface("status").unwrap().standalone_overlay_target(),
+            None
+        );
+        assert_eq!(
+            shell.surface("bar").unwrap().standalone_overlay_target(),
+            Some("details")
+        );
+        assert_eq!(shell.snapshot().source_inventory().len(), 1);
+    }
+    let both = read(&format!(
+        "{top}{}{}",
+        footer(&TOGGLE.replace("show", "more")),
+        overlay("", CLOSE)
+    ))
+    .unwrap();
+    for id in ["bar", "status"] {
+        assert_eq!(
+            both.surface(id).unwrap().standalone_overlay_target(),
+            Some("details")
+        );
+    }
+    assert_eq!(
+        both.surface("details")
+            .unwrap()
+            .overlay()
+            .unwrap()
+            .keyboard_interactivity,
+        OverlayKeyboard::None
+    );
+}
+
+#[test]
+fn standalone_overlay_requires_one_named_card_and_no_panel_geometry() {
+    let top = panel("", TOGGLE);
+    let card = overlay("", CLOSE);
+    for html in [
+        top.clone(),
+        card.clone(),
+        format!("{top}{}", card.replace("aside", "div")),
+        format!("{top}{}", card.replace("id=\"details\"", "")),
+        format!("{top}{}", card.replace("details", "Bad_ID")),
+        format!("{top}{}", card.replace("dismiss", "show")),
+        format!("{top}{card}{}", overlay("", "").replace("details", "other")),
+        format!(
+            "{}{card}",
+            panel("data-htm-keyboard-interactivity=none", TOGGLE)
+        ),
+        panel("", &format!("{TOGGLE}{card}")),
+    ] {
+        assert!(read(&html).is_err(), "{html}");
+    }
+    for attrs in [
+        "data-htm-edge=top",
+        "data-htm-thickness=40",
+        "data-htm-reserve-space=false",
+        "data-htm-initially-open=false",
+        "data-htm-keyboard-interactivity=exclusive",
+        "data-htm-keyboard-interactivity",
+    ] {
+        let error = read(&format!("{top}\n  {}", overlay(attrs, CLOSE)))
+            .unwrap_err()
+            .html_diagnostic();
+        assert!(
+            error.contains("desktop.html: 2:3:")
+                && error.contains(attrs.split('=').next().unwrap()),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn standalone_overlay_checks_each_exact_output_even_when_disconnected() {
+    let named = "data-htm-output=Studio";
+    let pair = |a, b| {
+        format!(
+            "\n  {}\n    {}",
+            panel(a, &format!("\n      {TOGGLE}")),
+            overlay(b, CLOSE)
+        )
+    };
+    let shell = read(&format!("{}{}", pair(named, named), footer("Everywhere"))).unwrap();
+    assert_eq!(
+        shell.surface("details").unwrap().outputs(),
+        OutputScope::Named("Studio".into())
+    );
+    for (a, b) in [(named, ""), ("", named), (named, "data-htm-output=studio")] {
+        let error = read(&pair(a, b)).unwrap_err().html_diagnostic();
+        for detail in [
+            "desktop.html: 3:7:",
+            "#bar at 2:3",
+            "#details at 4:5",
+            "data-htm-output",
+        ] {
+            assert!(error.contains(detail), "{error}");
+        }
+    }
+    let second = footer(&TOGGLE.replace("show", "another"));
+    assert!(read(&format!("{}{second}", pair(named, named))).is_err());
+    let inactive =
+        pair(named, named).replace(CLOSE, &format!("{CLOSE}{}", CLOCK.replace("%H:%M", "%")));
+    assert!(
+        read(&inactive)
+            .unwrap_err()
+            .html_diagnostic()
+            .contains("data-htm-format")
+    );
+}
+
+#[test]
+fn standalone_overlay_checks_roles_target_and_control_reachability() {
+    let top = panel("", TOGGLE);
+    let card = overlay("", CLOSE);
+    for content in [
+        String::new(),
+        TOGGLE.replace("id=\"show\"", ""),
+        TOGGLE.replace("type=\"button\"", ""),
+        TOGGLE.replace("type=\"button\"", "type=submit"),
+        TOGGLE.replace("type=", "disabled=false type="),
+        TOGGLE.replace("type=", "data-htm-enabled-bind=clock.enabled type="),
+        TOGGLE.replace("overlay.toggle", "overlay.close"),
+        TOGGLE.replace("overlay.toggle", "overlay.activate"),
+        TOGGLE.replace("overlay.toggle", "clock.enable"),
+        TOGGLE.replace("data-htm-target=\"details\"", ""),
+        TOGGLE.replace("details", "bar"),
+        TOGGLE.replace("details", "#details"),
+        TOGGLE.replace("details", "Details"),
+        TOGGLE.replace("details", ""),
+        format!("<div hidden>{TOGGLE}</div>"),
+    ] {
+        assert!(
+            read(&format!("{}{card}", panel("", &content))).is_err(),
+            "{content}"
+        );
+    }
+    for content in [
+        String::new(),
+        CLOSE.replace("overlay.close", "overlay.toggle"),
+        CLOSE.replace("overlay.close", "overlay.activate"),
+        CLOSE.replace("type=", "data-htm-target=details type="),
+        CLOSE.replace("type=", "disabled type="),
+        format!("<div inert>{CLOSE}</div>"),
+    ] {
+        assert!(
+            read(&format!("{top}{}", overlay("", &content))).is_err(),
+            "{content}"
+        );
+    }
+    let extra = CLOSE
+        .replace("dismiss", "secondary")
+        .replace("type=", "disabled type=");
+    read(&format!("{top}{}", overlay("", &format!("{extra}{CLOSE}")))).unwrap();
+}
+
+#[test]
+fn standalone_action_button_budget_includes_all_surfaces_and_disabled_controls() {
+    let card = overlay("", CLOSE);
+    let toggles = (0..63)
+        .map(|n| TOGGLE.replace("show", &format!("show-{n}")))
+        .collect::<String>();
+    let full = format!("{}{card}", panel("", &toggles));
+    read(&full).unwrap();
+    let extra = footer(&TOGGLE.replace("type=", "disabled type="));
+    let error = read(&format!("{full}{extra}")).unwrap_err();
+    assert!(
+        error
+            .html_diagnostic()
+            .contains("at most 64 action buttons")
+    );
+}
+
+#[test]
+fn standalone_overlay_watch_matches_control_sets_by_owner_not_source_order() {
+    let fixture = Fixture::new();
+    let file = fixture.root.join("desktop.html");
+    let card = overlay("", CLOSE);
+    let second = TOGGLE.replace("show", "second");
+    let top = panel("", &format!("{TOGGLE}{second}"));
+    let html = format!("{top}{}{card}", footer("Status"));
+    fs::write(&file, &html).unwrap();
+    let first = ValidatedManifest::load_html(&file).unwrap();
+    for changed in [
+        html.replace("show", "more"),
+        html.replace("dismiss", "close"),
+        html.replace(&second, ""),
+        html.replace(&second, "").replace("Status", &second),
+        html.replace(
+            &card,
+            &overlay("data-htm-keyboard-interactivity=on-demand", CLOSE),
+        ),
+    ] {
+        fs::write(&file, changed).unwrap();
+        let error = first.prepare_replacement().unwrap_err();
+        assert_eq!(error.kind(), PackageErrorKind::RootTopologyFailure);
+        assert!(error.html_diagnostic().contains("restart"), "{error}");
+        assert_eq!(first.snapshot().generation().get(), 1);
+    }
+    let updated = panel("", &format!("{second}{TOGGLE}").replace("Show", "Details"));
+    fs::write(&file, format!("{card}{updated}{}", footer("Ready"))).unwrap();
+    let next = first.prepare_replacement().unwrap();
+    assert_eq!(next.snapshot().generation().get(), 2);
+    assert_eq!(
+        next.surface("bar").unwrap().standalone_overlay_target(),
+        Some("details")
+    );
 }
 
 #[test]

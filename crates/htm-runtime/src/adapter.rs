@@ -744,10 +744,35 @@ pub(crate) fn inline_text_layout_bounds(node: &Node, layout: &TextLayout) -> Log
     // absolute_position already includes the node's layout location.
     let inset = node.final_layout.border + node.final_layout.padding;
     let origin = node.absolute_position(inset.left, inset.top);
+    // full_width() is measured before alignment. Match the horizontal
+    // origin of Parley's positioned glyph runs on *each* line, including
+    // indentation, RTL offsets and shorter lines in a wrapped block.
+    let justify = node.primary_styles().is_some_and(|style| {
+        style.clone_text_align() == stylo::values::specified::TextAlignKeyword::Justify
+    });
+    let (left, right) = layout
+        .layout
+        .lines()
+        .map(|line| {
+            let m = line.metrics();
+            let start = m.inline_min_coord + m.offset;
+            let end = start + m.advance;
+            // Justification expands cluster spacing after measuring the line.
+            (
+                start,
+                if justify {
+                    end.max(m.inline_max_coord)
+                } else {
+                    end
+                },
+            )
+        })
+        .reduce(|(l, r), (x, end)| (l.min(x), r.max(end)))
+        .unwrap_or((0.0, 0.0));
     safe_rect(
-        origin.x,
+        origin.x + left / scale,
         origin.y,
-        layout.layout.full_width() / scale,
+        (right - left) / scale,
         layout.layout.height() / scale,
     )
 }

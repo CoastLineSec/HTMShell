@@ -2838,9 +2838,6 @@ mod tests {
             "Cpu",
             "physical adapter required"
         );
-        let layout = proof_layout(&backend.device);
-        let mut backing = persistent_backing_for_size(&backend, &layout, width, height);
-
         live.apply_bound_text(&[
             (StateBindingKey::ClockTime, "10:01".to_owned()),
             (StateBindingKey::OverlayStatus, "Overlay: open".to_owned()),
@@ -2850,8 +2847,80 @@ mod tests {
             ),
         ])
         .unwrap();
+        check_partial_text_update(&mut backend, &mut live, request, 93, 0, |live| {
+            // Exercise retained damage, not the component Clock binding's
+            // conservative full-repaint path.
+            let mutation = live
+                .apply_bound_text(&[(
+                    StateBindingKey::OverlayActivationCount,
+                    "Activations: 1".to_owned(),
+                )])
+                .unwrap();
+            assert_eq!(mutation.changed_elements, 1);
+            assert_eq!(
+                live.element_text("overlay-update-count").unwrap(),
+                "Activations: 1"
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a physical Vulkan or GLES adapter; run serially"]
+    fn hardware_standalone_details_clock_partial_backing_matches_fresh_full_render() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/single-file/details.html");
+        let entry = crate::ValidatedManifest::load_html(path).unwrap();
+        let overlay = entry.surface("details").unwrap();
+        let mut backend = VelloOffscreenRenderer::new(false).unwrap();
+        assert_ne!(
+            backend.info().device_type,
+            "Cpu",
+            "physical adapter required"
+        );
+        for (owner, scale) in [(94, 120), (95, 150)] {
+            let (width, height) = (960, 480);
+            let mut live = LiveDocument::load_surface_snapshot(
+                Arc::clone(entry.snapshot()),
+                overlay,
+                LiveDocumentKind::TransientOverlay,
+                width,
+                height,
+            )
+            .unwrap();
+            let request = crate::LiveRenderRequest::new(width, height, scale).unwrap();
+            let [clock] = &live.clock_declarations()[..] else {
+                panic!("expected one UTC clock on the Details card");
+            };
+            live.apply_clock_output(&clock.id, "10:22:30", "2026-12-25T10:22:30+00:00", true)
+                .unwrap();
+            // Only the rightmost glyph changes. The text is centered inside
+            // a wider block, so an unaligned damage box misses that glyph.
+            // On the gradient behind the clock, tile-local sampling can
+            // round an unchanged color one RGB step differently. Never
+            // allow this for a pixel that the new digit actually changes.
+            check_partial_text_update(&mut backend, &mut live, request, owner, 1, |live| {
+                let mutation = live
+                    .apply_clock_output(&clock.id, "10:22:31", "2026-12-25T10:22:31+00:00", true)
+                    .unwrap();
+                assert!(mutation.changed_text);
+                assert_eq!(live.element_text("details-time").unwrap(), "10:22:31");
+            });
+        }
+    }
+
+    fn check_partial_text_update(
+        backend: &mut VelloOffscreenRenderer,
+        live: &mut LiveDocument,
+        request: crate::LiveRenderRequest,
+        owner: u64,
+        unchanged_rgb_tolerance: u8,
+        change_text: impl FnOnce(&mut LiveDocument),
+    ) {
+        let (width, height) = (request.buffer_width, request.buffer_height);
+        let layout = proof_layout(&backend.device);
+        let mut backing = persistent_backing_for_size(backend, &layout, width, height);
         let initial = live
-            .prepare_gpu_pending_for(request, 93, 1)
+            .prepare_gpu_pending_for(request, owner, 1)
             .unwrap()
             .unwrap();
         let initial_plan = initial.plan();
@@ -2863,7 +2932,7 @@ mod tests {
         );
         let initial_decision = select_damage_work(initial_plan, false, true);
         update_persistent_backing(
-            &mut backend,
+            backend,
             &mut backing,
             &initial_prepared,
             initial_plan,
@@ -2880,21 +2949,9 @@ mod tests {
         );
         live.accept_gpu_frame(initial);
 
-        // Updating this root-owned inline consumer must exercise retained damage,
-        // not the component Clock binding's conservative full-repaint path.
-        let mutation = live
-            .apply_bound_text(&[(
-                StateBindingKey::OverlayActivationCount,
-                "Activations: 1".to_owned(),
-            )])
-            .unwrap();
-        assert_eq!(mutation.changed_elements, 1);
-        assert_eq!(
-            live.element_text("overlay-update-count").unwrap(),
-            "Activations: 1"
-        );
+        change_text(live);
         let updated = live
-            .prepare_gpu_pending_for(request, 93, 1)
+            .prepare_gpu_pending_for(request, owner, 1)
             .unwrap()
             .unwrap();
         let updated_plan = updated.plan();
@@ -2907,10 +2964,10 @@ mod tests {
         let partial_decision = select_damage_work(updated_plan, true, false);
         assert!(
             matches!(partial_decision, DamageRenderDecision::Partial { .. }),
-            "inline counter mutation must retain partial GPU work: {partial_decision:?}"
+            "text mutation must retain partial GPU work: {partial_decision:?}"
         );
         let update = update_persistent_backing(
-            &mut backend,
+            backend,
             &mut backing,
             &updated_prepared,
             updated_plan,
@@ -2936,14 +2993,14 @@ mod tests {
 
         // The full reference deliberately ignores the computed damage. Using
         // the same partial decision for both images would hide missing glyphs.
-        let mut fresh = persistent_backing_for_size(&backend, &layout, width, height);
+        let mut fresh = persistent_backing_for_size(backend, &layout, width, height);
         let full_decision = select_damage_work(updated_plan, false, true);
         assert!(matches!(
             full_decision,
             DamageRenderDecision::FullGpu { .. }
         ));
         update_persistent_backing(
-            &mut backend,
+            backend,
             &mut fresh,
             &updated_prepared,
             updated_plan,
@@ -2978,7 +3035,7 @@ mod tests {
             .count();
         assert!(
             full_changed_pixels > 0,
-            "full rendering must visibly change the counter"
+            "full rendering must visibly change the text"
         );
         let partial_changed_pixels = initial_pixels
             .iter()
@@ -2987,13 +3044,21 @@ mod tests {
             .count();
         assert!(
             partial_changed_pixels > 0,
-            "partial rendering left the old counter pixels unchanged"
+            "partial rendering left the old text unchanged at scale {}/{}; damage={:?}",
+            request.scale_numerator,
+            request.scale_denominator,
+            updated_plan.damage
         );
         let mismatched_pixels: Vec<_> = actual
             .iter()
             .zip(expected)
             .enumerate()
-            .filter(|(_, (partial, full))| differs_visibly(partial, full))
+            .filter(|&(pixel, (partial, full))| {
+                differs_visibly(partial, full)
+                    && (initial_pixels[pixel] != *full
+                        || partial[3] != full[3]
+                        || (0..3).any(|i| partial[i].abs_diff(full[i]) > unchanged_rgb_tolerance))
+            })
             .take(8)
             .map(|(pixel, (partial, full))| {
                 let (x, y) = (pixel % width as usize, pixel / width as usize);
@@ -3008,7 +3073,7 @@ mod tests {
         );
         live.accept_gpu_frame(updated);
         assert!(
-            live.prepare_gpu_pending_for(request, 93, 1)
+            live.prepare_gpu_pending_for(request, owner, 1)
                 .unwrap()
                 .is_none()
         );

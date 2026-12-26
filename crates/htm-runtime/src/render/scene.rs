@@ -428,6 +428,9 @@ pub(crate) fn build_retained_scene_with_resources(
     let mut depths = BTreeMap::new();
     let mut ancestor_suppression = BTreeMap::new();
     let mut visual_parents = BTreeMap::new();
+    // Sibling spans can share many lines. Measure each inline layout root
+    // once per scene, never once per descendant text node.
+    let mut inline_bounds = BTreeMap::new();
     let mut computed_visibility = BTreeMap::new();
     let mut filter_depths = BTreeMap::new();
     let mut filter_declarations = BTreeSet::new();
@@ -602,7 +605,12 @@ pub(crate) fn build_retained_scene_with_resources(
                 // be above its DOM parent or be an anonymous layout box.
                 let measured = node.inline_root_ancestor().and_then(|root| {
                     let layout = root.element_data()?.inline_layout_data.as_deref()?;
-                    Some(inline_text_layout_bounds(root, layout))
+                    Some(
+                        inline_bounds
+                            .entry(root.id)
+                            .or_insert_with(|| inline_text_layout_bounds(root, layout))
+                            .clone(),
+                    )
                 });
                 Some((value.content.clone(), measured))
             }

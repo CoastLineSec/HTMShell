@@ -1,8 +1,8 @@
 # <img src="../assets/branding/htmshell-icon.png" alt="" width="40"> HTMShell documentation
 
 HTMShell runs native desktop interfaces written in HTML and CSS. Start with
-[a clock in one file](guide/single-file.md) or use a JSON manifest for an
-[interactive panel and overlay](guide/first-shell.md).
+[a clock in one file](guide/single-file.md), open a card from the bar, or
+use a [JSON package](guide/first-shell.md) for more controls and assets.
 
 ## Usage Guide
 
@@ -15,6 +15,7 @@ Follow the [step-by-step guide](guide/README.md) or go directly to a topic:
 - [Build a clock panel in one HTML file](guide/single-file.md)
 - [Add a second panel with a shared theme](guide/single-file.md#add-a-bottom-panel)
 - [Show a panel on one display](guide/single-file.md#choose-one-display)
+- [Open a Details card in the same file](guide/single-file.md#open-a-details-card)
 - [Create a panel and overlay package](guide/first-shell.md)
 - [Lay out a panel and an overlay](guide/layout.md)
 - [Local packages](guide/packages.md)

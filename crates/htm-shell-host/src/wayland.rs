@@ -607,21 +607,25 @@ impl SessionOptions {
             .manifest
             .validate_for_live()
             .map_err(|error| ShellHostError::Manifest(error.to_string()))?;
-        if options.manifest.is_standalone()
-            && (options.exit_after_actions.is_some()
-                || options.exit_after_battery_updates.is_some())
-        {
+        if options.manifest.is_standalone() && options.exit_after_battery_updates.is_some() {
             return Err(ShellHostError::Manifest(
-                "passive HTML panels cannot trigger action or battery exit conditions".into(),
+                "standalone HTML cannot trigger battery exit conditions".into(),
             ));
         }
-        Ok(Self::Manifest(options))
+        let check_actions = options.exit_after_actions.is_some();
+        let session = Self::Manifest(options);
+        if check_actions && !session.needs_input() {
+            return Err(ShellHostError::Manifest(
+                "passive HTML panels cannot trigger --exit-after-actions".into(),
+            ));
+        }
+        Ok(session)
     }
 
-    // Standalone HTML currently admits only passive panels. The compositor
-    // receives an empty input region; do not bind a seat for this profile.
+    // Passive HTML must keep working even on a compositor without a seat.
     fn needs_input(&self) -> bool {
-        !matches!(self, Self::Manifest(options) if options.manifest.is_standalone())
+        !matches!(self, Self::Manifest(options) if options.manifest.is_standalone()
+            && !options.manifest.manifest().surfaces.iter().any(|t| t.standalone_overlay_target().is_some()))
     }
 }
 
@@ -672,6 +676,8 @@ struct OutputSurfaceSlot {
     template_id: String,
     kind: TemplateKind,
     owner: u64,
+    // Only validated HTML openers have an output-local destination.
+    toggle_target: Option<u64>,
 }
 
 /// A detached live document. Wayland roles and service subscriptions are
@@ -2197,11 +2203,6 @@ impl State {
                 LIVE_SCALE_DENOMINATOR,
                 PresentationProfile::Scale1,
             )?;
-            instance.slots.push(OutputSurfaceSlot {
-                template_id: template.id().into(),
-                kind: template.kind(),
-                owner,
-            });
             let mapped = template.overlay().is_none_or(|o| o.initially_open);
             documents.push(PendingSurface {
                 owner,
@@ -2210,6 +2211,34 @@ impl State {
                 generation,
                 mapped,
                 runtime,
+            });
+        }
+        // The parser requires identical output policies on both ends, so an
+        // opener and its target are always admitted or retired together.
+        for doc in &documents {
+            let toggle_target = doc
+                .template
+                .standalone_overlay_target()
+                .map(|target| {
+                    documents
+                        .iter()
+                        .find(|other| {
+                            other.kind == SurfaceKind::Overlay && other.template.id() == target
+                        })
+                        .map(|other| other.owner)
+                        .ok_or_else(|| {
+                            ShellHostError::Manifest(format!(
+                                "missing output-local overlay for {}",
+                                doc.template.id()
+                            ))
+                        })
+                })
+                .transpose()?;
+            instance.slots.push(OutputSurfaceSlot {
+                template_id: doc.template.id().into(),
+                kind: doc.template.kind(),
+                owner: doc.owner,
+                toggle_target,
             });
         }
         for doc in &documents {
@@ -2700,6 +2729,24 @@ impl State {
         });
     }
 
+    fn clock_outputs_by_document(
+        update: &ClockUpdate,
+    ) -> std::collections::BTreeMap<u64, Vec<ClockOutputUpdate<'_>>> {
+        let mut outputs = std::collections::BTreeMap::<u64, Vec<ClockOutputUpdate<'_>>>::new();
+        for declaration in &update.declarations {
+            outputs
+                .entry(declaration.id.document_generation.serial)
+                .or_default()
+                .push(ClockOutputUpdate {
+                    identity: &declaration.id,
+                    text: &declaration.display_text,
+                    datetime: &declaration.datetime,
+                    enabled: declaration.enabled,
+                });
+        }
+        outputs
+    }
+
     fn fanout_clock_update(&mut self, update: &ClockUpdate) {
         let started = Instant::now();
         let clock_provider_generation = self.clock.summary().generation;
@@ -2716,18 +2763,7 @@ impl State {
             .as_ref()
             .map(|snapshot| vec![(StateBindingKey::ClockTime, snapshot.display_text.clone())])
             .unwrap_or_default();
-        let mut outputs = std::collections::BTreeMap::<u64, Vec<ClockOutputUpdate<'_>>>::new();
-        for declaration in &update.declarations {
-            outputs
-                .entry(declaration.id.document_generation.serial)
-                .or_default()
-                .push(ClockOutputUpdate {
-                    identity: &declaration.id,
-                    text: &declaration.display_text,
-                    datetime: &declaration.datetime,
-                    enabled: declaration.enabled,
-                });
-        }
+        let mut outputs = Self::clock_outputs_by_document(update);
         for surface in &mut self.surfaces {
             let Some(runtime) = surface.runtime.as_mut() else {
                 continue;
@@ -2876,6 +2912,24 @@ impl State {
                     return Err(error);
                 };
                 if let Some(index) = self.surface_index_by_owner(owner) {
+                    // A resize may clip the last Close button, even on a
+                    // previously valid card. Never leave an inert fullscreen
+                    // role behind. The next open gets a fresh configure.
+                    let s = &self.surfaces[index];
+                    if options.manifest.is_standalone()
+                        && !options.has_exit_condition()
+                        && s.kind == SurfaceKind::Overlay
+                        && s.runtime
+                            .as_ref()
+                            .is_some_and(|runtime| runtime.validate_standalone_input().is_err())
+                    {
+                        eprintln!(
+                            "htmshell-live: closed overlay #{} on {}: {error}",
+                            s.template_id, s.output_key.global_name
+                        );
+                        self.unmap_manifest_overlay(owner)?;
+                        continue;
+                    }
                     self.surfaces[index].presentation_failed = true;
                     self.surfaces[index].scheduler.stop_scheduling();
                 }
@@ -3483,7 +3537,11 @@ impl State {
         }
         {
             let runtime = surface_state.runtime.as_mut().expect("initialized above");
-            if runtime.set_viewport(logical_width, logical_height)? {
+            let resized = runtime.set_viewport(logical_width, logical_height)?;
+            if resized || !was_mapped {
+                runtime.validate_standalone_input()?;
+            }
+            if resized {
                 #[cfg(feature = "gpu-renderer")]
                 {
                     surface_state.diagnostic_pending_revision_initiator =
@@ -3921,7 +3979,9 @@ impl State {
             return;
         };
         // A release from the retired DOM must not activate its replacement.
-        if self.surfaces[index].awaiting_replacement_commit {
+        if self.surfaces[index].awaiting_replacement_commit
+            || self.surfaces[index].presentation_failed
+        {
             return;
         }
         let result = self.surfaces[index]
@@ -4239,6 +4299,11 @@ impl State {
         let group_index = self
             .output_instance_index_by_owner(owner)
             .ok_or_else(|| ShellHostError::Wayland(format!("surface instance {owner} is stale")))?;
+        if self.output_instances[group_index].legacy.is_none() {
+            self.handle_html_action(group_index, owner, action)?;
+            self.manifest_actions = self.manifest_actions.saturating_add(1);
+            return Ok(());
+        }
         let (panel_owner, overlay_owner, shared) =
             self.output_instances[group_index].paired_controls()?;
         validate_manifest_action_source(
@@ -4297,6 +4362,53 @@ impl State {
         }
         self.manifest_actions = self.manifest_actions.saturating_add(1);
         Ok(())
+    }
+
+    fn handle_html_action(
+        &mut self,
+        group_index: usize,
+        owner: u64,
+        action: LiveAction,
+    ) -> Result<(), ShellHostError> {
+        let group = &self.output_instances[group_index];
+        let source = group
+            .slots
+            .iter()
+            .find(|slot| slot.owner == owner)
+            .ok_or_else(|| ShellHostError::Wayland("HTML action source was retired".into()))?;
+        if !self.surfaces.iter().any(|s| {
+            s.owner == owner
+                && s.output_key == group.key
+                && s.mapped
+                && s.desired_mapped
+                && !s.awaiting_replacement_commit
+                && !s.presentation_failed
+        }) {
+            return Err(ShellHostError::Wayland(
+                "HTML action source is not active".into(),
+            ));
+        }
+        let target = match (source.kind, action) {
+            (TemplateKind::Panel, LiveAction::ToggleOverlay) => source.toggle_target,
+            (TemplateKind::Overlay, LiveAction::CloseOverlay) => Some(owner),
+            _ => None,
+        };
+        let overlay = self
+            .surfaces
+            .iter()
+            .find(|s| {
+                Some(s.owner) == target
+                    && s.kind == SurfaceKind::Overlay
+                    && s.output_key == group.key
+            })
+            .ok_or_else(|| {
+                ShellHostError::Wayland("no authorized HTML overlay for this action".into())
+            })?;
+        if overlay.desired_mapped {
+            self.unmap_manifest_overlay(overlay.owner)
+        } else {
+            self.map_manifest_overlay(overlay.owner)
+        }
     }
 
     fn finish_event_batch(&mut self) {
@@ -4360,6 +4472,18 @@ impl State {
         shared.last_action = action.into();
         let count = shared.overlay_activation_count;
         let last_action = shared.last_action.clone();
+        self.map_manifest_overlay(overlay_owner)?;
+        if let Some(index) = self.surface_index_by_owner(overlay_owner)
+            && let Some(runtime) = &mut self.surfaces[index].runtime
+        {
+            runtime.update_overlay_state(count, &last_action)?;
+        }
+        self.refresh_manifest_surface_bindings(overlay_owner)?;
+        self.update_manifest_panel(panel_owner, true, &last_action)?;
+        self.reconcile_pipewire_demand()
+    }
+
+    fn map_manifest_overlay(&mut self, overlay_owner: u64) -> Result<(), ShellHostError> {
         let created = self.ensure_surface_role(overlay_owner)?;
         if let Some(index) = self.surface_index_by_owner(overlay_owner) {
             let configured = self.surfaces[index].configures.latest().is_some();
@@ -4372,9 +4496,6 @@ impl State {
                     .ok_or_else(|| ShellHostError::Wayland("overlay role is missing".into()))?
                     .commit();
             }
-            if let Some(runtime) = &mut self.surfaces[index].runtime {
-                runtime.update_overlay_state(count, &last_action)?;
-            }
             #[cfg(feature = "gpu-renderer")]
             {
                 self.surfaces[index].diagnostic_pending_revision_initiator =
@@ -4382,9 +4503,7 @@ impl State {
             }
             self.surfaces[index].scheduler.mark_dirty();
         }
-        self.refresh_manifest_surface_bindings(overlay_owner)?;
-        self.update_manifest_panel(panel_owner, true, &last_action)?;
-        self.reconcile_pipewire_demand()
+        Ok(())
     }
 
     fn close_manifest_overlay(
@@ -4400,6 +4519,13 @@ impl State {
         shared.overlay_open = false;
         shared.last_action = action.into();
         let last_action = shared.last_action.clone();
+        self.unmap_manifest_overlay(overlay_owner)?;
+        self.refresh_manifest_surface_bindings(overlay_owner)?;
+        self.update_manifest_panel(panel_owner, false, &last_action)?;
+        self.reconcile_pipewire_demand()
+    }
+
+    fn unmap_manifest_overlay(&mut self, overlay_owner: u64) -> Result<(), ShellHostError> {
         self.keyboard_unmap(overlay_owner);
         if self.pointer_focus == Some(overlay_owner) {
             self.clear_pointer_focus();
@@ -4439,9 +4565,7 @@ impl State {
             surface.refresh_pool_summary();
         }
         self.destroy_transient_surface_role(overlay_owner);
-        self.refresh_manifest_surface_bindings(overlay_owner)?;
-        self.update_manifest_panel(panel_owner, false, &last_action)?;
-        self.reconcile_pipewire_demand()
+        Ok(())
     }
 
     fn update_manifest_panel(
@@ -5165,7 +5289,12 @@ impl State {
                 ManifestOutputHostSummary {
                     output_key: Some(instance.key),
                     diagnostic_label: instance.diagnostic_label.clone(),
-                    overlay_open: instance.legacy.as_ref().is_some_and(|s| s.overlay_open),
+                    overlay_open: instance.slots.iter().any(|slot| {
+                        slot.kind == TemplateKind::Overlay
+                            && self
+                                .surface_index_by_owner(slot.owner)
+                                .is_some_and(|i| self.surfaces[i].desired_mapped)
+                    }),
                     overlay_activation_count: instance
                         .legacy
                         .as_ref()

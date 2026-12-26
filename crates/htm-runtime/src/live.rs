@@ -1288,11 +1288,7 @@ impl LiveDocument {
             Some(Arc::clone(prepared_document)),
             Some(snapshot),
             kind,
-            if surface.is_standalone() {
-                MarkupProfile::StandalonePanel
-            } else {
-                MarkupProfile::RequiredControls
-            },
+            Some(surface),
             logical_width,
             logical_height,
             0.0,
@@ -1351,7 +1347,7 @@ impl LiveDocument {
             None,
             None,
             kind,
-            MarkupProfile::RequiredControls,
+            None,
             logical_width,
             logical_height,
             package_read_ms,
@@ -1366,12 +1362,13 @@ impl LiveDocument {
         prepared_document: Option<Arc<crate::PreparedDocument>>,
         package_snapshot: Option<Arc<crate::PackageSnapshot>>,
         kind: LiveDocumentKind,
-        markup: MarkupProfile,
+        surface: Option<&crate::SurfaceTemplate>,
         logical_width: u32,
         logical_height: u32,
         package_read_ms: f64,
     ) -> Result<Self, RuntimeError> {
         validate_dimensions(logical_width, logical_height)?;
+        let markup = MarkupProfile::for_surface(surface, kind)?;
         let viewport = ViewportSpec {
             logical_width,
             logical_height,
@@ -1483,6 +1480,8 @@ impl LiveDocument {
             crate::builtin::DeclarationSource {
                 path: &source.display().to_string(),
                 positions: None,
+                standalone_overlay_target: surface
+                    .and_then(crate::SurfaceTemplate::standalone_overlay_target),
             },
             &component_input_consumers,
             &component_action_consumers,
@@ -1969,7 +1968,7 @@ impl LiveDocument {
     ) -> Result<(LogicalRect, Vec<LogicalRect>, Option<LogicalRect>), RuntimeError> {
         let selector = self.markup.region_selector(self.kind);
         let input_regions = match (self.markup, self.kind) {
-            (MarkupProfile::StandalonePanel, _) => Vec::new(),
+            (MarkupProfile::Standalone, _) => self.standalone_input_regions()?,
             (_, LiveDocumentKind::Panel) => vec![self.bounds_for(selector)?],
             (_, LiveDocumentKind::SingleOverlay | LiveDocumentKind::TransientOverlay) => {
                 let slot = required_selector(&self.document, selector)?;
@@ -1978,7 +1977,7 @@ impl LiveDocument {
                     slot,
                     plan.logical_width,
                     plan.logical_height,
-                    false,
+                    input_region::Clip::Viewport,
                 )
                 .into_iter()
                 .collect()

@@ -3,10 +3,8 @@
 //! synthetic pointer event to the document.
 
 use super::{ExperimentalNodeIdentity, LiveDocument, LiveDocumentKind, RuntimeError, input_region};
-use blitz_dom::{LocalName, local_name};
+use blitz_dom::local_name;
 use std::collections::BTreeMap;
-use stylo::computed_values::visibility::T as Visibility;
-use stylo::values::specified::box_::DisplayOutside;
 
 #[cfg(test)]
 mod tests;
@@ -126,28 +124,16 @@ impl LiveDocument {
         }) {
             return false;
         }
-        // The painter skips hidden ancestors as well as hidden buttons.
         // Pointer hit testing is deliberately not a keyboard selection rule.
-        let mut current = Some(button);
-        while let Some(ancestor) = current {
-            if ancestor.element_data().is_some_and(|element| {
-                element.has_attr(local_name!("hidden"))
-                    || element.has_attr(LocalName::from("inert"))
-            }) || ancestor.primary_styles().is_some_and(|style| {
-                style.clone_display().outside() == DisplayOutside::None
-                    || style.clone_visibility() != Visibility::Visible
-                    || style.get_effects().opacity == 0.0
-            }) {
-                return false;
-            }
-            current = ancestor.parent.and_then(|id| self.document.get_node(id));
+        if !self.button_visible(button) {
+            return false;
         }
         input_region::viewport_box(
             &self.document,
             node.slot,
             self.viewport.logical_width,
             self.viewport.logical_height,
-            true,
+            input_region::Clip::ScrollBounds,
         )
         .is_some()
     }

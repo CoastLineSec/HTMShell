@@ -25,6 +25,8 @@ adds the date, UTC and a gradient. To use both edges of the screen, try
 [Two panels](examples/single-file/two-panels.html) or
 [Meridian Duo](examples/single-file/meridian-duo.html). To put a UTC clock
 on just one display, try the [targeted footer](docs/guide/single-file.md#choose-one-display).
+[Meridian Details](examples/single-file/details.html) puts a **Details**
+button on the right. Click it to open a UTC clock on that display.
 Each file contains its own CSS. No manifest or accompanying files are needed.
 Stop with Ctrl+C.
 See [running from source](docs/guide/running-from-source.md#run-a-single-html-file)
@@ -61,7 +63,8 @@ Wayland compositor
 Feature and documentation [parity with Quickshell](docs/guide/from-quickshell.md) is a goal. HTMShell does
 not run Quickshell configurations. The authoring API, runtime, and supported
 CSS profile are experimental. A standalone HTML file defines
-[one or two read-only panels](docs/guide/single-file.md#add-a-bottom-panel).
+[one or two panels](docs/guide/single-file.md#add-a-bottom-panel)
+and an optional [overlay card](docs/guide/single-file.md#open-a-details-card).
 Each runs on all eligible outputs or one named output, with at most one
 panel per edge (top or bottom) on any display. A manifest instead defines
 one [interactive panel](docs/guide/surfaces.md#panels) and one overlay per

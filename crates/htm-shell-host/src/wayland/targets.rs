@@ -1,4 +1,4 @@
-//! Resolve exact panel selectors only on output events. Watched replacements
+//! Resolve exact surface selectors only on output events. Watched replacements
 //! cannot change the set of template IDs or their output scopes.
 use super::{OutputCatalog, OutputKey, SessionOptions};
 use crate::manifest::OutputScope;
@@ -77,7 +77,7 @@ impl OutputTargets {
                 }
             };
             eprintln!(
-                "htmshell-live: panel #{} inactive: {reason} for data-htm-output={:?}. Waiting for one eligible match; check the compositor's output names or omit the attribute and restart for all displays.",
+                "htmshell-live: surface #{} inactive: {reason} for data-htm-output={:?}. Waiting for one eligible match; check the compositor's output names or omit the attribute on all linked surfaces and restart for all displays.",
                 target.template_id, target.name
             );
         }

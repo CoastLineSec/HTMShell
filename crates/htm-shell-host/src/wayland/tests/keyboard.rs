@@ -63,6 +63,10 @@ impl Keys {
             surface.map_state.mapped();
             surface.scheduler.mark_clean();
         }
+        Self::bind(fixture, events, state)
+    }
+
+    fn bind(fixture: TestPackage, events: LayerEventFixture, mut state: State) -> Self {
         let seat = events.registry.bind(12, 9, &events.queue.handle(), ());
         state.seat = Some(seat);
         capabilities(&mut state, &events, wl_seat::Capability::Keyboard);
@@ -160,6 +164,52 @@ fn capabilities(state: &mut State, events: &LayerEventFixture, caps: wl_seat::Ca
         &events.connection,
         &events.queue.handle(),
     );
+}
+
+#[test]
+fn standalone_keyboard_only_closes_the_focused_card_and_does_not_follow_a_new_role() {
+    let (fixture, events, mut state) = standalone::overlay::start();
+    let owners: Vec<_> = state
+        .output_instances
+        .iter()
+        .map(|g| {
+            (
+                g.unique_owner(TemplateKind::Panel).unwrap(),
+                g.unique_owner(TemplateKind::Overlay).unwrap(),
+            )
+        })
+        .collect();
+    for (panel, _) in &owners {
+        state
+            .handle_manifest_action(*panel, LiveAction::ToggleOverlay)
+            .unwrap();
+    }
+    standalone::overlay::present(&events, &mut state);
+    let mut k = Keys::bind(fixture, events, state);
+    let first = k.state.surface_index_by_owner(owners[0].1).unwrap();
+    let second = k.state.surface_index_by_owner(owners[1].1).unwrap();
+    k.tap(ESC);
+    assert_eq!(k.state.manifest_actions, 2);
+    k.enter(first, &[]);
+    k.tap(TAB);
+    k.enter(second, &[]);
+    k.tap(ENTER);
+    assert_eq!(k.state.manifest_actions, 2);
+    k.tap(TAB);
+    k.tap(ENTER);
+    assert!(k.state.surfaces[first].mapped);
+    assert!(!k.state.surfaces[second].mapped);
+    k.state
+        .handle_manifest_action(owners[1].0, LiveAction::ToggleOverlay)
+        .unwrap();
+    standalone::overlay::present(&k.events, &mut k.state);
+    k.tap(ESC);
+    assert!(k.state.surfaces[second].mapped);
+    k.enter(first, &[]);
+    k.tap(ESC);
+    assert!(!k.state.surfaces[first].mapped);
+    assert!(k.state.surfaces[second].mapped);
+    assert_eq!(k.state.manifest_actions, 5);
 }
 
 #[test]

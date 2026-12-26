@@ -2,7 +2,11 @@
 
 Manifest shells attach typed behavior to ordinary HTML through 8 built-in declarations. Root declarations outside repeats require a unique, nonempty HTML `id`; component-local consumers instead use internal generation-safe identities.
 
-A [standalone panel](single-file.md) supports only `clock-text` and has no actions.
+In [standalone HTML](single-file.md), use `clock-text` and, for an
+[optional card](single-file.md#open-a-details-card), `action-button`.
+The panel's `overlay.toggle` needs `data-htm-target` with the card ID.
+The card's `overlay.close` takes no target. The rest of this guide
+describes manifest shells, where the overlay is implicit.
 
 ## Text state
 

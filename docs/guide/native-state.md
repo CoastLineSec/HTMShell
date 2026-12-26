@@ -1,6 +1,6 @@
 # Native state
 
-Native sources publish typed values. Manifest shells use [`state-text`](../types/HTMShell.Elements/state-text.md) and [`state-token`](../types/HTMShell.Elements/state-token.md) to present them. A [standalone panel](single-file.md) uses `clock-text` only.
+Native sources publish typed values. Manifest shells use [`state-text`](../types/HTMShell.Elements/state-text.md) and [`state-token`](../types/HTMShell.Elements/state-token.md) to present them. In [standalone HTML](single-file.md), the only live data source is the clock, presented with `clock-text`.
 
 ## Clock
 

@@ -1,6 +1,18 @@
 //! Stage a complete, topology-compatible document set before ownership changes.
 use super::*;
 
+// Unmapping destroys the role, not the retained document. Recheck a previously
+// opened HTML card at its last real viewport; never test hits at a placeholder.
+fn known_viewport(surface: &ShellSurfaceState, standalone: bool) -> Option<(u32, u32)> {
+    surface.configures.latest().or_else(|| {
+        let size = (
+            surface.summary.logical_width,
+            surface.summary.logical_height,
+        );
+        (standalone && size.0 != 0 && size.1 != 0).then_some(size)
+    })
+}
+
 struct StagedDocument {
     owner: u64,
     output: OutputKey,
@@ -64,9 +76,7 @@ impl State {
             generation = generation
                 .checked_add(1)
                 .ok_or_else(|| ShellHostError::Manifest("document generation exhausted".into()))?;
-            let (width, height) = surface
-                .configures
-                .latest()
+            let (width, height) = known_viewport(surface, manifest.is_standalone())
                 .unwrap_or_else(|| (1, surface.panel.as_ref().map_or(1, |panel| panel.thickness)));
             let mut runtime = LiveDocument::load_surface_snapshot(
                 Arc::clone(manifest.snapshot()),
@@ -83,18 +93,6 @@ impl State {
                 surface.scale_state.effective_numerator(),
                 surface.scale_state.profile(),
             )?;
-            // Wayland button events have no coordinates. Re-hit the new layout
-            // without carrying a target or capture over from the old document.
-            if self.pointer_focus == Some(surface.owner)
-                && surface.mapped
-                && surface.desired_mapped
-                && let Some((x, y)) = surface
-                    .runtime
-                    .as_ref()
-                    .and_then(LiveDocument::pointer_position)
-            {
-                runtime.pointer_move(x, y)?;
-            }
             documents.push(StagedDocument {
                 owner: surface.owner,
                 output: group.key,
@@ -121,6 +119,37 @@ impl State {
                 demand.clock_declarations,
             )
             .map_err(|error| ShellHostError::Clock(error.to_string()))?;
+        // Validate the actual layout, including the first formatted Clock
+        // values, while the replacement is still completely disposable.
+        let mut outputs = update
+            .as_ref()
+            .filter(|_| manifest.is_standalone() && self.options.needs_input())
+            .map(Self::clock_outputs_by_document)
+            .unwrap_or_default();
+        for (doc, surface) in documents.iter_mut().zip(&self.surfaces) {
+            let runtime = &mut doc.runtime;
+            if let Some(clocks) = outputs.remove(&runtime.document_identity().serial) {
+                runtime.apply_provider_batch(ProviderUpdateBatch {
+                    clocks: &clocks,
+                    ..Default::default()
+                })?;
+            }
+            // Wayland button events have no coordinates. Re-hit the new layout
+            // without carrying a target or capture over from the old document.
+            if self.pointer_focus == Some(surface.owner)
+                && surface.mapped
+                && surface.desired_mapped
+                && let Some((x, y)) = surface
+                    .runtime
+                    .as_ref()
+                    .and_then(LiveDocument::pointer_position)
+            {
+                runtime.pointer_move(x, y)?;
+            }
+            if manifest.is_standalone() && known_viewport(surface, true).is_some() {
+                runtime.validate_standalone_input()?;
+            }
+        }
         Ok(Replacement {
             base: Arc::clone(current.snapshot()),
             manifest,

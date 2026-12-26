@@ -1,7 +1,12 @@
 //! Dispatch real output metadata and registry events on the private test socket.
 use super::*;
 
-fn announce_name(events: &LayerEventFixture, state: &mut State, key: OutputKey, name: &str) {
+pub(super) fn announce_name(
+    events: &LayerEventFixture,
+    state: &mut State,
+    key: OutputKey,
+    name: &str,
+) {
     let proxy = state.output_proxy(key).unwrap();
     <State as Dispatch<wl_output::WlOutput, OutputData>>::event(
         state,
@@ -13,7 +18,7 @@ fn announce_name(events: &LayerEventFixture, state: &mut State, key: OutputKey, 
     );
 }
 
-fn remove(events: &LayerEventFixture, state: &mut State, key: OutputKey) {
+pub(super) fn remove(events: &LayerEventFixture, state: &mut State, key: OutputKey) {
     events.registry_event(
         state,
         wl_registry::Event::GlobalRemove {

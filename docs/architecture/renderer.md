@@ -132,6 +132,9 @@ copied successfully.
 Inline text damage uses the bounds of the layout root that paints the glyphs.
 Nested inline elements can own text without owning its layout. The bounds use
 the layout root's border and padding inset once, matching the paint origin.
+They include each line's alignment offset. For example, when the last
+digit of a centered clock changes, its repaint area follows the text
+rather than starting at the left edge of the wider block.
 
 Damage for a transform, clip or opacity change includes overflowing
 descendants. Transformed children and outlines use their painted coordinates;

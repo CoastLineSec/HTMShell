@@ -165,11 +165,6 @@ fn run_entry(
                         .into(),
                 );
             }
-            "--exit-after-actions" | "--exit-after-battery-updates" if entry == Entry::Html => {
-                return Err(
-                    format!("{argument} cannot be triggered by a passive HTML panel").into(),
-                );
-            }
             "--validate-live" if entry == Entry::Html && option_count != 1 => {
                 return Err("--validate-live must be the only option after the HTML path".into());
             }
@@ -257,17 +252,30 @@ fn run_entry(
             println!("html_result=valid");
             println!("surface_templates={}", manifest.manifest().surfaces.len());
             for surface in &manifest.manifest().surfaces {
+                let output = match surface.outputs() {
+                    htm_shell_host::OutputScope::All => String::new(),
+                    htm_shell_host::OutputScope::Named(name) => format!(" output={name:?}"),
+                };
                 if let Some(panel) = surface.panel() {
-                    let target = match surface.outputs() {
-                        htm_shell_host::OutputScope::All => String::new(),
-                        htm_shell_host::OutputScope::Named(name) => format!(" output={name:?}"),
-                    };
+                    let input = surface.standalone_overlay_target().map_or_else(
+                        || "passive".to_owned(),
+                        |target| format!("buttons target={target}"),
+                    );
                     println!(
-                        "surface={} kind=Panel edge={:?} thickness={} reserve_space={} input=passive{target}",
+                        "surface={} kind=Panel edge={:?} thickness={} reserve_space={} input={input}{output}",
                         surface.id(),
                         panel.edge,
                         panel.thickness,
                         panel.reserve_space
+                    );
+                } else if let Some(overlay) = surface.overlay() {
+                    let keyboard = match overlay.keyboard_interactivity {
+                        htm_shell_host::OverlayKeyboard::None => "none",
+                        htm_shell_host::OverlayKeyboard::OnDemand => "on-demand",
+                    };
+                    println!(
+                        "surface={} kind=Overlay input=card keyboard={keyboard}{output}",
+                        surface.id()
                     );
                 }
             }
