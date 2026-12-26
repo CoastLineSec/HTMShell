@@ -1,5 +1,6 @@
 use super::*;
 
+mod images;
 mod stylesheets;
 
 const CLOCK: &str =
@@ -678,7 +679,7 @@ fn standalone_rejects_input_and_external_sources_without_scanning_plain_text() {
         "<div contenteditable></div>",
         "<script></script>",
         "<span data-htm-action='overlay.open'></span>",
-        "<img src=x.png>",
+        "<img src='https://example.invalid/x.png'>",
         "<div style='background:url(test.png)'></div>",
     ] {
         assert!(read(&panel("", content)).is_err(), "{content}");

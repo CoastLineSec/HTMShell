@@ -48,7 +48,7 @@ mod legacy_tests;
 mod markup;
 mod pointer;
 #[cfg(test)]
-mod standalone_tests;
+pub(crate) mod standalone_tests;
 
 use markup::{MarkupProfile, required_live_selector, text_target};
 

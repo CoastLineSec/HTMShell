@@ -1936,6 +1936,7 @@ pub(crate) enum UnresolvedTemplateNode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedDocument {
     pub(crate) root_resources: Arc<crate::resource::RootResources>,
+    pub(crate) standalone_images: crate::package::StandaloneImages,
     logical_path: String,
     nodes: Arc<[ComponentTemplateNode]>,
     resource_reference_origins:
@@ -1984,7 +1985,10 @@ impl PreparedDocument {
         document_serial: u64,
         config: DocumentConfig,
     ) -> Result<InstantiatedDocument, PackageLoadError> {
+        let base = config.base_url.clone();
         let mut document = HtmlDocument::from_html("", config);
+        self.standalone_images
+            .install(&mut document, base.as_deref())?;
         document.mutate().remove_and_drop_all_children(0);
         let mut state = InstantiationState {
             catalog,
@@ -3239,6 +3243,7 @@ pub(crate) fn prepare_parsed_root_document(
     let (stats, logical_instance_paths, referenced_definition_keys, resource_reference_origins) =
         validate_prepared_expansion(&nodes, catalog, resources, logical_path)?;
     Ok(PreparedDocument {
+        standalone_images: Default::default(),
         root_resources: capture(document)
             .map_err(|error| error.in_package(owner.id().to_string()).at(logical_path))?,
         logical_path: logical_path.to_owned(),

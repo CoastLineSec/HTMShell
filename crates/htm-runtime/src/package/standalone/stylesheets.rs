@@ -7,7 +7,7 @@ use url::Url;
 
 pub(super) struct Link {
     pub(super) start: usize,
-    path: String,
+    pub(super) path: String,
 }
 
 fn relation(value: &str) -> bool {
@@ -26,22 +26,11 @@ impl Link {
             ));
         }
         let href = tag_attr(tag, "href").unwrap_or_default();
-        // Inspect the decoded spelling before URL resolution can discard
-        // parent segments. Use the same key for file reads, watches and URLs.
-        let path = href.strip_prefix("./").unwrap_or(href);
-        if href.len() > MAX_COMPONENT_STYLESHEET_PATH_BYTES
-            || path.split('/').any(|part| matches!(part, "" | "." | ".."))
-            || !path
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._~-/".contains(&b))
-            || !Path::new(path)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("css"))
-        {
-            return Err(invalid(format!(
+        let path = local_path(href, MAX_COMPONENT_STYLESHEET_PATH_BYTES)
+            .filter(|path| Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("css")))
+            .ok_or_else(|| invalid(format!(
                 "use a relative .css href of at most {MAX_COMPONENT_STYLESHEET_PATH_BYTES} bytes, e.g. styles/theme.css; no parent segments, spaces or URL escapes"
-            )));
-        }
+            )))?;
         Ok(Self {
             start,
             path: path.to_owned(),
@@ -118,16 +107,9 @@ pub(super) fn capture(
             .join(&link.path)
             .expect("validated relative stylesheet path");
         if let std::collections::btree_map::Entry::Vacant(entry) = sheets.0.entry(url) {
-            let file = link.read(fs, root, budget).map_err(|error| {
-                let mut error = located(source, link.start, error);
-                error.standalone_retry_inputs = links
-                    .iter()
-                    .map(|item| PathBuf::from(&item.path))
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect();
-                error
-            })?;
+            let file = link
+                .read(fs, root, budget)
+                .map_err(|error| located(source, link.start, error))?;
             entry.insert(Ok(file));
         }
     }

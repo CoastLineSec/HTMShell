@@ -1,6 +1,7 @@
 use super::*;
 use crate::ValidatedManifest;
 
+pub(crate) mod images;
 mod independent;
 mod overlay;
 

@@ -258,6 +258,12 @@ fn run_entry(
                 {
                     println!("stylesheet={}", entry.logical_path().display());
                 }
+                if entry
+                    .roles()
+                    .contains(&htm_shell_host::PackageSourceRole::StandaloneImage)
+                {
+                    println!("image={}", entry.logical_path().display());
+                }
             }
             for surface in &manifest.manifest().surfaces {
                 let output = match surface.outputs() {

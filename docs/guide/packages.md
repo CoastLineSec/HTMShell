@@ -159,7 +159,9 @@ See [action-reference inputs](../types/HTMShell.Component/ActionReferenceInput.m
 ## Ordinary root files
 
 These rules cover package documents. An HTML entry passed directly to
-`htmshell-live` uses the narrower [standalone stylesheet rules](../types/HTMShell/HtmlPanel.md#linked-stylesheets).
+`htmshell-live` resolves [stylesheet links](../types/HTMShell/HtmlPanel.md#linked-stylesheets)
+and [image paths](../types/HTMShell/HtmlPanel.md#local-images) from the HTML
+file's own directory. Both are required and use narrower loading rules.
 
 For panel and overlay HTML, write local asset links relative to the shell
 package root, even if the HTML file is in a subdirectory. Root documents use

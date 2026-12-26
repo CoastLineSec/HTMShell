@@ -2946,6 +2946,7 @@ mod tests {
     }
 
     mod examples;
+    mod standalone_images;
 
     #[test]
     #[ignore = "requires a compatible Vulkan or GLES adapter"]

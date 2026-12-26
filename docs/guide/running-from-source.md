@@ -136,6 +136,20 @@ cargo run -p htmshell-live --release --locked -- \
 Look for `stylesheet=theme.css` during validation. Watch mode follows
 edits to both files. Stop with Ctrl+C.
 
+For [local images](single-file.md#show-a-local-image), run the minimal
+panel or try Meridian Atlas with two panels and a UTC card:
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  examples/images/image.html --validate-live
+cargo run -p htmshell-live --release --locked -- \
+  examples/images/meridian.html --watch
+```
+
+The first command should list `image=assets/mark.png`. The second also
+uses a compass SVG and a linked theme. Keep the `assets` directory next
+to the HTML when copying these examples.
+
 For a short check, standalone HTML also supports
 [automatic exit](#automatic-exit-checks) after initial frames, output
 events, scale changes or Clock updates. The action option requires

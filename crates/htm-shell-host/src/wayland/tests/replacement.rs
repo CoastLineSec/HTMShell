@@ -1,5 +1,6 @@
 use super::*;
 
+mod images;
 mod linked_css;
 
 fn output(state: &mut State, name: u32) -> OutputKey {

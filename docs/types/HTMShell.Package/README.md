@@ -83,9 +83,10 @@ an `index.html` used for both a surface and a headless entry has one entry
 with both roles. Each entry also includes its path relative to the shell root.
 
 For [standalone HTML](../HTMShell/HtmlPanel.md#linked-stylesheets), the
-inventory records the entry document and each distinct linked stylesheet.
-The HTML file's directory acts as the root. These stylesheets are required,
-unlike ordinary root files that can retain a missing-file response.
+inventory records the entry document, each distinct linked stylesheet and
+each [local image](../HTMShell/HtmlPanel.md#local-images). The HTML file's
+directory acts as the root. Both stylesheets and images are required,
+unlike ordinary manifest root files that can retain a missing-file response.
 
 The inventory is ownership metadata. It neither scans directories nor
 grants path access. [Ordinary root files](../../guide/packages.md#ordinary-root-files)

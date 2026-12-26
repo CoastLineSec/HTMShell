@@ -46,6 +46,7 @@ use crate::stylesheet::{ComponentCssErrorKind, prepare_component_author_styleshe
 mod diagnostics;
 pub(crate) mod root_resources;
 mod standalone;
+pub(crate) use standalone::StandaloneImages;
 
 pub const PACKAGE_MANIFEST_FILE: &str = "shell.json";
 pub const MAX_PACKAGE_ID_BYTES: usize = 255;
@@ -942,6 +943,7 @@ pub enum PackageSourceRole {
     Manifest,
     SurfaceDocument,
     StandaloneStylesheet,
+    StandaloneImage,
     HeadlessEntry,
     ComponentDocument,
     ComponentStylesheet,
@@ -1476,11 +1478,11 @@ pub struct ValidatedManifest {
 }
 
 impl ValidatedManifest {
-    /// Validate an HTML entry and any explicit local stylesheets without
+    /// Validate an HTML entry and its explicit local stylesheets and images without
     /// contacting Wayland, starting providers or consulting a nearby manifest.
     pub fn load_html(path: impl AsRef<Path>) -> Result<Self, PackageLoadError> {
         Self::from_candidate(
-            standalone::candidate(path.as_ref())?,
+            standalone::candidate(path.as_ref(), None)?,
             Validation::Live,
             PackageSnapshotGeneration::FIRST,
         )
@@ -1490,8 +1492,8 @@ impl ValidatedManifest {
         self.snapshot.root_package().schema_source() == PackageSchemaSource::StandaloneHtml
     }
 
-    /// All projections share the complete HTML and linked stylesheet bytes.
-    /// Compare both, once, so an edit to CSS alone is not mistaken for a no-op.
+    /// HTML and the head are shared. Images belong to individual surface
+    /// projections, including cards that have never been opened.
     pub fn same_html_entry(&self, other: &Self) -> bool {
         self.is_standalone()
             && other.is_standalone()
@@ -1507,6 +1509,16 @@ impl ValidatedManifest {
                             .zip(b.prepared_document())
                             .is_some_and(|(a, b)| a.root_resources == b.root_resources)
                 })
+            && self
+                .manifest
+                .surfaces
+                .iter()
+                .zip(&other.manifest.surfaces)
+                .all(|(a, b)| {
+                    a.prepared_document()
+                        .zip(b.prepared_document())
+                        .is_some_and(|(a, b)| a.standalone_images == b.standalone_images)
+                })
     }
 
     /// Repeat the initial admission under newly installed directory watches.
@@ -1520,7 +1532,7 @@ impl ValidatedManifest {
     ) -> Result<Self, PackageLoadError> {
         if self.is_standalone() {
             Self::from_candidate(
-                standalone::candidate(&self.source)?,
+                standalone::candidate(&self.source, Some(self))?,
                 Validation::Live,
                 generation,
             )
@@ -3423,6 +3435,13 @@ fn collect_package_source_inventory(
                         root.id(),
                         &file.relative_path,
                         PackageSourceRole::StandaloneStylesheet,
+                    );
+                }
+                for path in document.standalone_images.paths() {
+                    record(
+                        root.id(),
+                        Path::new(path),
+                        PackageSourceRole::StandaloneImage,
                     );
                 }
             }

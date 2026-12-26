@@ -1,7 +1,7 @@
 # Building a shell if you know Quickshell
 
 Start with [one HTML file](single-file.md) for a clock bar and optional card
-or the [manifest walkthrough](first-shell.md) for images and more actions.
+or the [manifest walkthrough](first-shell.md) for reusable widgets and more actions.
 The table maps tasks from the
 [Quickshell 0.3.2 guide](https://quickshell.org/docs/v0.3.2/guide/introduction/) and
 [type index](https://quickshell.org/docs/v0.3.2/) to HTMShell. It compares
@@ -23,7 +23,7 @@ For placement, see [grid, flex and window geometry](layout.md).
 | Battery and [power profiles](https://quickshell.org/docs/v0.3.2/types/Quickshell.Services.UPower/) | [Power state](power.md), [power example](../../examples/power/shell.json) | Use the aggregate battery for one indicator, device rows for a list, and typed profile buttons for changes. Expect unavailable state on some systems. |
 | A [PipeWire](https://quickshell.org/docs/v0.3.2/types/Quickshell.Services.Pipewire/) mixer | [Audio guide](audio.md), [basic controls](../../examples/audio-basic/shell.json), [inspector](../../examples/audio-inspector/shell.json) | Bind defaults, nodes, streams, channels, links and peaks through defined projections. Volume and mute have typed controls. Viewing links does not grant routing writes. |
 | [Repeated instances](https://quickshell.org/docs/v0.3.2/types/Quickshell/Variants/) | [Repeat reference](../types/HTMShell.Elements/repeat.md), [device rows](../../examples/upower-device-rows/shell.json), [channel rows](../../examples/pipewire-channel-rows/shell.json) | Root templates use specific keyed collections. Reusable component rows support only UPower devices and PipeWire channels, not arbitrary lists. |
-| Images and shadows | [Local files](packages.md#ordinary-root-files), [component images](../types/HTMShell.Component/ResourceReferenceInput.md), [filters](visual-effects.md) | Use a declared image in a component, not a CSS URL. Foreground filters do not blur desktop content behind a window. |
+| Images and shadows | [Standalone images](single-file.md#show-a-local-image), [package files](packages.md#ordinary-root-files), [component images](../types/HTMShell.Component/ResourceReferenceInput.md), [filters](visual-effects.md) | Standalone HTML uses a relative `img` path. Use a declared image in a component, not a CSS URL. Foreground filters do not blur desktop content behind a window. |
 | Edit a loaded shell | [Edit and recover](reload-a-shell.md) | Append `--watch` to the standalone or manifest command. Keep the native surface configuration fixed. Replacements discard document-local input state. |
 
 ## What you still need to plan around

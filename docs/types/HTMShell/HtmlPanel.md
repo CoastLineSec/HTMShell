@@ -76,7 +76,7 @@ prepared nodes. Shared document and head nodes count once per surface.
 Use inline styles, `style` blocks in the head or [linked stylesheets](#linked-stylesheets).
 All three exclude `@import`, `url()`, `image-set()` and `@font-face`.
 System font families and CSS gradients work without external assets.
-Use a manifest for images, including SVG.
+Use [local images](#local-images) in HTML, not CSS URLs.
 
 Static content needs no built-ins. For live text, use
 [`clock-text`](../HTMShell.Elements/clock-text.md) on a child `time`
@@ -116,6 +116,67 @@ to apply. For example:
 See [link a local stylesheet](../../guide/single-file.md#link-a-local-stylesheet)
 for a working example and recovery exercise.
 
+## Local images
+
+Use `img` inside a panel or [overlay](HtmlOverlay.md):
+
+```html
+<img src="logo.png" alt="Logo">
+<img src="assets/icon.svg" width="24" height="24" alt="">
+<img class="avatar" src="images/profile.webp" alt="Profile">
+```
+
+Use one required `src`. Include `alt` for meaningful content and `alt=""`
+for decoration. Missing images reject the configuration rather than showing
+alternative text. Do not use `srcset`, `sizes`, `usemap`, `ismap`, `loading`,
+`decoding`, `fetchpriority`, `referrerpolicy`, `crossorigin` or `longdesc`.
+Inline SVG, embedded data, remote images and icon theme names are not image
+sources.
+
+- Use a regular file relative to the HTML file's directory, following the
+  [same path rules](#linked-stylesheets) as a stylesheet except for the
+  extension. Image paths allow up to 512 bytes and 32 path components.
+- Use `.png`, `.jpg`, `.jpeg`, `.webp` or `.svg`, ignoring case. Only
+  static PNG, JPEG, static WebP and [simple SVG geometry](../HTMShell.Component/Resource.md#simple-svg-profile)
+  are supported. Use SVG presentation attributes and a positive `viewBox`,
+  not CSS, text, gradients or external references.
+- Each HTML entry allows up to 256 distinct image paths and 16,384 `img`
+  elements. A raster file can be at most 8 MiB and an SVG at most 2 MiB.
+  Both have a maximum natural width and height of 4,096 pixels. Allow
+  up to 256 MiB in total for decoded rasters and, separately, up to
+  256 MiB for all files read together, including HTML and CSS.
+  The [raster decoding and SVG complexity limits](../HTMShell.Component/Resource.md#limits)
+  apply without requiring a resource catalog.
+
+Each distinct path is read once per configuration. Displays share the
+decoded image, and a reload can reuse it when its bytes haven't changed.
+Each use has its own layout, and each surface receives only the images
+it references. Use
+[ordinary root paths](../../guide/packages.md#ordinary-root-files) in a manifest
+document and [declared resources](../HTMShell.Component/Resource.md) inside
+a reusable component instead.
+
+### Image layout
+
+Raster pixels and an SVG's `viewBox` supply natural dimensions. For a
+predictable icon size in a flex row or grid, give `width` and `height` as
+nonnegative whole numbers in logical pixels, without `px`. CSS takes
+precedence: try `width: 56px; height: auto` to keep a raster's aspect
+ratio. In ordinary block flow a block-level image can stretch to the
+container width even with HTML size attributes. Set both dimensions in
+CSS for a fixed box there.
+
+Transparent pixels show the surface behind them. Use `border-radius: 50%`
+on a square image for a circle or `clip-path: inset(4px)` to trim the
+painted edges. For a raster in a differently shaped box, use
+`object-fit: contain; object-position: bottom` to fit without stretching
+and align to the bottom. SVG painting currently uses contain sizing;
+don't rely on other SVG fit modes. Each panel or card sizes its own
+copy in logical pixels, including on fractionally scaled displays.
+
+See the
+[working examples and replacement exercise](../../guide/single-file.md#show-a-local-image).
+
 ## Shared CSS
 
 Each native surface gets the same `html` and `body` attributes and head styles
@@ -137,14 +198,16 @@ doesn't repaint a different panel whose contents didn't change.
 ## Validation and editing
 
 Use `--validate-live` alone after the filename to check it without Wayland.
-Missing or invalid links and prohibited CSS resources fail validation.
+Missing or invalid images, invalid stylesheet links and prohibited CSS
+resources fail validation. Each distinct image appears as `image=path`.
 Ordinary CSS errors can still be ignored by the CSS parser.
 
-Use `--watch` instead for changes to linked or embedded CSS, content and clock declarations.
+Use `--watch` instead for changes to linked or embedded CSS, images, content and clock declarations.
 The host prepares all replacements before switching. An invalid edit in
 any surface leaves the last working configuration active on every output.
-If you add a valid path to a missing stylesheet during a watch run,
-creating the file triggers a retry. Fix an invalid path in the HTML itself.
+If you add a valid path to a missing stylesheet or image during a watch
+run, creating the file triggers a retry. Replacing a damaged image at its
+original path also triggers a retry. Fix an invalid path in the HTML itself.
 Each surface presents on its own schedule. Restart to add, remove or rename
 a panel or change its output selection, edge, thickness or reservation.
 See [the walkthrough](../../guide/single-file.md#add-a-bottom-panel)

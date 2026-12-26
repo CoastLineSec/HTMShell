@@ -37,6 +37,11 @@ and [theme.css](examples/modular/theme.css):
 htmshell-live examples/modular/details.html --watch
 ```
 
+To [show a local image](docs/guide/single-file.md#show-a-local-image),
+use `<img src="assets/mark.png" alt="Meridian">` inside a panel or card.
+[Meridian Atlas](examples/images/meridian.html) shares a PNG and an SVG
+across two panels and a UTC card. Try `htmshell-live examples/images/meridian.html --watch`.
+
 See [running from source](docs/guide/running-from-source.md#run-a-single-html-file)
 if you haven't installed the executable.
 

@@ -69,15 +69,17 @@ The first command should report `html_result=valid`, one template and
 3. Restore `%H:%M` and save. The seconds should disappear. Change
    `#162233` to `#382252` to try another background.
 
-Watch mode follows the HTML file and any [linked stylesheets](#link-a-local-stylesheet),
+Watch mode follows the HTML file, [linked stylesheets](#link-a-local-stylesheet)
+and [local images](#show-a-local-image),
 including saves that replace a file by rename. Keep the HTML directory in
 place. Normal launches don't watch for changes. Validation checks the
-surface declarations, clocks, button targets and stylesheet references,
+surface declarations, clocks, button targets, stylesheet links and images,
 not whether every CSS property will paint as expected.
 
 | Edit | How to apply it |
 | --- | --- |
 | Change CSS, add or remove a stylesheet link, edit text, clock format or time zone | Save with `--watch` running. |
+| Add or remove an `img`, change its path or replace the image file | Save with `--watch` running. No HTML edit is needed to replace the file. |
 | Add, remove or rename a surface, change its output, edge, thickness, space reservation or keyboard policy | Stop and restart the shell. A watch run keeps the previous configuration. |
 | Add, remove, rename or retarget an overlay control | Stop and restart the shell. Changing the text on a button is fine with `--watch`. |
 
@@ -268,9 +270,52 @@ directory. For `styles/theme.css`, keep the `styles` folder when you copy
 the shell. Only linked files are loaded. Keep the CSS embedded if you want
 to distribute just one file. See [stylesheet paths and limits](../types/HTMShell/HtmlPanel.md#linked-stylesheets).
 
+## Show a local image
+
+Put [mark.png](../../examples/images/assets/mark.png) in an `assets`
+folder beside your HTML file. Place this element inside a panel or card:
+
+```html
+<img src="assets/mark.png" width="28" height="28" alt="Meridian">
+```
+
+Try it in [image.html](../../examples/images/image.html), which only needs
+that PNG. Run `htmshell-live image.html` from the folder with your copy.
+Look for a coral, mint and blue mark centered in a dark bar. Stop with
+Ctrl+C. Paths start at the HTML file's directory, even if you launch
+the file from elsewhere. Use `alt=""` for a decorative image.
+
+To try **Meridian Atlas**, copy the [images folder](../../examples/images)
+including [meridian.html](../../examples/images/meridian.html),
+[theme.css](../../examples/images/theme.css) and both files in `assets`.
+Run these commands from your copy:
+
+```sh
+htmshell-live meridian.html --validate-live
+htmshell-live meridian.html --watch
+```
+
+Validation lists `image=assets/mark.png` and `image=assets/compass.svg`
+once each, even though both images appear on all three surfaces.
+Click **Details**. The top panel shows local time, the card shows UTC,
+and the bottom strip is static. Look for the colored mark and the gold
+compass on each.
+
+1. In your copy of [compass.svg](../../examples/images/assets/compass.svg),
+   replace both occurrences of `#ffcf84` with `#ff42dc`. Save just the SVG.
+   The three compasses should turn pink. Both clocks should keep ticking.
+2. Rename `assets/mark.png` to `assets/backup.png`. The terminal should
+   report `reload rejected`, but all three marks should stay visible.
+3. Rename it back. You can now replace `mark.png` with another PNG, or
+   restore the original gold compass without touching HTML or CSS.
+
+Every referenced image must be present and valid **before launch**.
+If validation fails, check the path, file type and
+[image limits](../types/HTMShell/HtmlPanel.md#local-images), then try again.
+
 ## Move to a manifest
 
-For other services, more actions, images or reusable
+For other services, more actions or reusable
 components, start with the [manifest walkthrough](first-shell.md). A
 manifest defines one panel and one overlay, not two panels. Copy
 the `time` element into its panel, keeping its ID unique. You can keep

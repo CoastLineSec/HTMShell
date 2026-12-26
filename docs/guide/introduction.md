@@ -6,7 +6,8 @@ Start with [one HTML file](single-file.md) for a panel with embedded CSS
 and a native clock. You can [use both edges of the screen](single-file.md#add-a-bottom-panel)
 and [open a Details card](single-file.md#open-a-details-card) in that
 file. If you prefer a separate theme, [link a local stylesheet](single-file.md#link-a-local-stylesheet).
-Choose a manifest for other services, more controls or images.
+You can also [use local images](single-file.md#show-a-local-image).
+Choose a manifest for other services, more controls or reusable components.
 
 An HTMShell package is a local directory with a manifest, HTML documents,
 CSS and optional assets:

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Meridian Atlas</title>
+  <link rel="stylesheet" href="theme.css">
+  <style>
+    #bar {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .controls { justify-content: flex-end; }
+    #local-time { font-size: 23px; }
+
+    #status { border-top: 1px solid var(--line); }
+    #status img { width: 22px; height: 22px; }
+    .route {
+      flex: 1;
+      height: 2px;
+      background: linear-gradient(to right, var(--ice), var(--line) 30%,
+                                  var(--line) 70%, var(--gold));
+    }
+  </style>
+</head>
+<body>
+  <header id="bar" class="panel" data-htm-surface="panel" data-htm-thickness="60">
+    <div class="row label">
+      <img src="assets/mark.png" width="32" height="32" alt="">
+      <span>MERIDIAN</span>
+    </div>
+    <time id="local-time" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+    <div class="row controls">
+      <img src="assets/compass.svg" width="24" height="24" alt="">
+      <button id="open-details" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.toggle" data-htm-target="details">Details</button>
+    </div>
+  </header>
+  <footer id="status" class="panel row label" data-htm-surface="panel"
+          data-htm-edge="bottom" data-htm-thickness="40">
+    <img src="assets/mark.png" alt="">
+    <span>LOCAL</span>
+    <span class="route"></span>
+    <span class="utc">UTC</span>
+    <img src="assets/compass.svg" alt="">
+  </footer>
+  <aside id="details" data-htm-surface="overlay" data-htm-keyboard-interactivity="on-demand">
+    <div class="row heading">
+      <img src="assets/mark.png" width="28" height="28" alt="Meridian">
+      <img src="assets/compass.svg" width="24" height="24" alt="">
+      <span class="label utc">UTC</span>
+      <button id="close-details" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.close">Close</button>
+    </div>
+    <time id="details-time" data-htm-element="clock-text"
+          data-htm-time-zone="UTC" data-htm-format="%H:%M:%S"></time>
+  </aside>
+</body>
+</html>

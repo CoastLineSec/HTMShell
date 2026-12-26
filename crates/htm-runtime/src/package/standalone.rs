@@ -1,7 +1,10 @@
-//! Standalone HTML admission. Read only the entry and explicit local CSS links.
+//! Standalone HTML admission. Read only the entry and explicit local CSS and images.
 //! It produces the same surface templates and prepared documents as a package.
 
+mod images;
 mod stylesheets;
+
+pub(crate) use images::StandaloneImages;
 
 use super::*;
 use crate::component::{parse_checked_html, prepare_parsed_root_document};
@@ -43,16 +46,23 @@ fn invalid(message: impl Into<String>) -> PackageLoadError {
     PackageLoadError::new(PackageErrorKind::LiveDocumentInvalid, message)
 }
 
-pub(super) fn candidate(path: &Path) -> Result<PackageSnapshotCandidate, PackageLoadError> {
+pub(super) fn candidate(
+    path: &Path,
+    previous: Option<&ValidatedManifest>,
+) -> Result<PackageSnapshotCandidate, PackageLoadError> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .filter(|n| n.len() <= MAX_DOCUMENT_PATH_BYTES && !n.chars().any(char::is_control))
         .ok_or_else(|| invalid("use a regular HTML file with a short UTF-8 name"))?;
-    load(path, name).map_err(|e| e.at(name))
+    load(path, name, previous).map_err(|e| e.at(name))
 }
 
-fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoadError> {
+fn load(
+    path: &Path,
+    name: &str,
+    previous: Option<&ValidatedManifest>,
+) -> Result<PackageSnapshotCandidate, PackageLoadError> {
     let fs = LocalPackageFileSystem;
     let parent = path
         .parent()
@@ -103,11 +113,29 @@ fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoad
     .map_err(|_| invalid("could not prepare the markup or embedded CSS"))??;
     let parse_us = elapsed_us(started);
     let validation = Instant::now();
-    let declarations = declarations.into_inner();
+    let mut declarations = declarations.into_inner();
     let positions = Arc::new(declarations.builtin_positions(&source));
-    let (roots, links) = declarations.validate(&document, &source)?;
-    let sheets = stylesheets::capture(&links, &source, &fs, &root, &mut budget)?;
+    let roots = declarations.validate(&document, &source)?;
     let package_id = PackageId::compatibility("local.standalone".into())?;
+    // Only a structurally valid document can extend the retry set. Keep
+    // both kinds of dependency covered even if the first file fails.
+    let retry = |mut error: PackageLoadError| {
+        error.standalone_retry_inputs = declarations
+            .links
+            .iter()
+            .map(|link| PathBuf::from(&link.path))
+            .chain(declarations.images.paths().map(PathBuf::from))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        error
+    };
+    let sheets = stylesheets::capture(&declarations.links, &source, &fs, &root, &mut budget)
+        .map_err(retry)?;
+    let images = declarations
+        .images
+        .capture(&source, &root, &package_id, &mut budget, previous)
+        .map_err(retry)?;
     let package = Arc::new(ResolvedPackage {
         id: package_id.clone(),
         kind: PackageKind::Shell,
@@ -132,6 +160,7 @@ fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoad
         declaration,
         child,
         controls,
+        image_paths,
     } in roots
     {
         let SurfaceDeclaration {
@@ -140,7 +169,7 @@ fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoad
             outputs,
         } = declaration;
         let owner = SurfaceResourceOwner::new(package_id.clone(), id.clone());
-        let prepared = prepare_parsed_root_document(
+        let mut prepared = prepare_parsed_root_document(
             &document,
             name,
             &package,
@@ -149,6 +178,7 @@ fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoad
             |_| Ok(Arc::clone(&sheets)),
             RootSurfaceAssignmentContext::standalone(&owner, project.then_some(child)),
         )?;
+        prepared.standalone_images = images.project(image_paths);
         // The shared head, including styles, is instantiated in each DOM.
         // Account for those nodes each time, but read the source only once.
         remaining_nodes = remaining_nodes
@@ -231,12 +261,25 @@ fn located(source: &str, byte: usize, mut error: PackageLoadError) -> PackageLoa
     error
 }
 
+// Check the HTML-decoded spelling before URL resolution can discard parent
+// segments. The same relative key identifies the file, watch and cached URL.
+fn local_path(value: &str, max_bytes: usize) -> Option<&str> {
+    let path = value.strip_prefix("./").unwrap_or(value);
+    (value.len() <= max_bytes
+        && !path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._~-/".contains(&b)))
+    .then_some(path)
+}
+
 #[derive(Default)]
 struct Declarations {
     ids: BTreeMap<String, Range<usize>>,
     surfaces: Vec<SurfaceDeclaration>,
     styles: Vec<Range<usize>>,
     links: Vec<stylesheets::Link>,
+    images: images::Requests,
     clocks: BTreeSet<String>,
     buttons: BTreeSet<String>,
 }
@@ -251,6 +294,7 @@ struct SurfaceRoot {
     declaration: SurfaceDeclaration,
     child: usize,
     controls: Controls,
+    image_paths: BTreeSet<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -426,7 +470,7 @@ impl Declarations {
                 | "object"
                 | "audio"
                 | "video"
-                | "img"
+                | "image"
                 | "picture"
                 | "source"
                 | "track"
@@ -445,8 +489,14 @@ impl Declarations {
         if name == "style" {
             self.styles.push(span.clone());
         }
+        if name == "img" {
+            self.images.inspect(tag, span.start)?;
+        }
         for attribute in &tag.attrs {
             let key = attribute.name.local.as_ref();
+            if name == "img" && key == "src" {
+                continue;
+            }
             if key.starts_with("on")
                 || matches!(
                     key,
@@ -479,7 +529,7 @@ impl Declarations {
                     | "http-equiv"
             ) {
                 return Err(invalid(format!(
-                    "remove `{key}`: standalone HTML only supports local stylesheet links in head"
+                    "remove `{key}`: use a local img src inside a surface or a stylesheet link in head"
                 )));
             }
             if key == "style" {
@@ -707,6 +757,7 @@ impl Declarations {
                         declaration,
                         child,
                         controls: Controls::default(),
+                        image_paths: BTreeSet::new(),
                     });
                 }
                 _ => {
@@ -724,10 +775,10 @@ impl Declarations {
     }
 
     fn validate(
-        mut self,
+        &mut self,
         document: &HtmlDocument,
         source: &str,
-    ) -> Result<(Vec<SurfaceRoot>, Vec<stylesheets::Link>), PackageLoadError> {
+    ) -> Result<Vec<SurfaceRoot>, PackageLoadError> {
         let mut roots = self.surface_roots(document, source)?;
         let overlay = roots
             .iter()
@@ -760,6 +811,12 @@ impl Declarations {
                 }
                 match element.name.local.as_ref() {
                     "head" => head = true,
+                    "img" => {
+                        let index =
+                            owner.ok_or_else(|| invalid("place img inside a panel or overlay"))?;
+                        let path = self.images.claim(element)?;
+                        roots[index].image_paths.insert(path.to_owned());
+                    }
                     "link" => {
                         let link = links
                             .next()
@@ -877,7 +934,8 @@ impl Declarations {
                 invalid("place stylesheet links inside head"),
             ));
         }
-        Ok((roots, self.links))
+        self.images.check_complete(source)?;
+        Ok(roots)
     }
 }
 

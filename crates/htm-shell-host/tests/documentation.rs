@@ -476,6 +476,89 @@ fn linked_theme_walkthrough_matches_the_example_and_recovers_without_an_html_edi
 }
 
 #[test]
+fn local_image_walkthrough_shares_the_mark_and_recolors_the_compass() {
+    let root = workspace_root();
+    let page = fs::read_to_string(root.join("docs/guide/single-file.md")).unwrap();
+    let image = snippet(&page, "Show a local image", "html");
+    let examples = root.join("examples/images");
+    let scratch = Scratch::new("local-image-walkthrough");
+    fs::create_dir(scratch.0.join("assets")).unwrap();
+    let copy = |path: &str| {
+        fs::copy(examples.join(path), scratch.0.join(path)).unwrap();
+    };
+
+    // The minimal example should need only the PNG, even when copied alone.
+    copy("image.html");
+    let entry = scratch.0.join("image.html");
+    assert!(fs::read_to_string(&entry).unwrap().contains(image));
+    assert!(ValidatedManifest::load_html(&entry).is_err());
+    copy("assets/mark.png");
+    let minimal = ValidatedManifest::load_html(&entry).unwrap();
+    assert_eq!(minimal.manifest().surfaces.len(), 1);
+
+    let check_images = |manifest: &ValidatedManifest, pink: bool| {
+        for surface in &manifest.manifest().surfaces {
+            let (kind, height) = match surface.panel() {
+                Some(panel) => (LiveDocumentKind::Panel, panel.thickness),
+                None => (LiveDocumentKind::TransientOverlay, 480),
+            };
+            let mut live = LiveDocument::load_surface_snapshot(
+                manifest.snapshot().clone(),
+                surface,
+                kind,
+                640,
+                height,
+            )
+            .unwrap();
+            let frame = live.render().unwrap();
+            let pixels = frame.premultiplied_rgba.as_chunks::<4>().0;
+            // Coral occurs only in the PNG. Pink is the edited SVG fill,
+            // distinct from the gold also used for the theme's UTC labels.
+            assert!(pixels.contains(&[255, 107, 107, 255]), "{}", surface.id());
+            assert_eq!(
+                pixels.contains(&[255, 66, 220, 255]),
+                pink,
+                "{}",
+                surface.id()
+            );
+        }
+    };
+    check_images(&minimal, false);
+
+    for file in ["meridian.html", "theme.css", "assets/compass.svg"] {
+        copy(file);
+    }
+    let atlas = ValidatedManifest::load_html(scratch.0.join("meridian.html")).unwrap();
+    assert_eq!(atlas.manifest().surfaces.len(), 3);
+    assert_eq!(
+        atlas.watch_inputs(),
+        [
+            "meridian.html",
+            "theme.css",
+            "assets/mark.png",
+            "assets/compass.svg",
+        ]
+        .map(PathBuf::from)
+        .into()
+    );
+    check_images(&atlas, false);
+    let compass = scratch.0.join("assets/compass.svg");
+    let svg = fs::read_to_string(&compass).unwrap();
+    fs::write(&compass, svg.replace("#ffcf84", "#ff42dc")).unwrap();
+    let pink = atlas.prepare_replacement().unwrap();
+    check_images(&pink, true);
+
+    let mark = scratch.0.join("assets/mark.png");
+    let backup = scratch.0.join("assets/backup.png");
+    fs::rename(&mark, &backup).unwrap();
+    assert!(pink.prepare_replacement().is_err());
+    check_images(&pink, true);
+    fs::rename(backup, mark).unwrap();
+    fs::write(compass, svg).unwrap();
+    check_images(&pink.prepare_replacement().unwrap(), false);
+}
+
+#[test]
 fn two_panel_examples_keep_their_documented_settings_when_copied_alone() {
     use htm_runtime::PanelEdge;
 

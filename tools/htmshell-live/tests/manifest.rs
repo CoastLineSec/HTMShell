@@ -184,6 +184,52 @@ fn standalone_stylesheets_follow_the_entry_not_the_working_directory() {
 }
 
 #[test]
+fn standalone_images_are_required_relative_to_the_entry_and_reported_once() {
+    let fixture = fixture();
+    let folder = fixture.0.join("shell");
+    std::fs::create_dir(&folder).unwrap();
+    fs::write(
+        folder.join("clock.html"),
+        concat!(
+            "<!doctype html>\n<header id=bar data-htm-surface=panel>\n",
+            "  <img src=icon.png alt=Logo><img src=./icon.png alt=''></header>"
+        ),
+    )
+    .unwrap();
+    let mark = include_bytes!("../../../examples/images/assets/mark.png");
+    fs::write(fixture.0.join("icon.png"), mark).unwrap();
+    let validate = || {
+        offline_command()
+            .current_dir(&fixture.0)
+            .args(["shell/clock.html", "--validate-live"])
+            .output()
+            .unwrap()
+    };
+    let missing = validate();
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr)
+            .contains("clock.html: 3:3: icon.png: image not found")
+    );
+    fs::write(folder.join("icon.png"), &mark[..36]).unwrap();
+    let broken = validate();
+    assert!(!broken.status.success());
+    assert!(
+        String::from_utf8_lossy(&broken.stderr).contains("icon.png: raster could not be decoded")
+    );
+    fs::write(folder.join("icon.png"), mark).unwrap();
+    let valid = validate();
+    assert!(valid.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&valid.stdout)
+            .lines()
+            .filter(|s| s.starts_with("image="))
+            .collect::<Vec<_>>(),
+        ["image=icon.png"]
+    );
+}
+
+#[test]
 fn standalone_overlay_reports_named_route_and_keyboard_without_a_seat() {
     let fixture = fixture();
     let example =

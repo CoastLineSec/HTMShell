@@ -17,6 +17,7 @@ Follow the [step-by-step guide](guide/README.md) or go directly to a topic:
 - [Show a panel on one display](guide/single-file.md#choose-one-display)
 - [Open a Details card in the same file](guide/single-file.md#open-a-details-card)
 - [Link a local stylesheet without a manifest](guide/single-file.md#link-a-local-stylesheet)
+- [Show a local image in a panel or card](guide/single-file.md#show-a-local-image)
 - [Create a panel and overlay package](guide/first-shell.md)
 - [Lay out a panel and an overlay](guide/layout.md)
 - [Local packages](guide/packages.md)

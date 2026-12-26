@@ -16,7 +16,7 @@ use url::Url;
 
 // Blitz parses imports per use, even when two edges share the same bytes.
 // Bound expanded work independently of the candidate's unique file budget.
-const MAX_REQUESTS: usize = 16_384;
+pub(super) const MAX_REQUESTS: usize = 16_384;
 const MAX_URL_BYTES: usize = 4096;
 const MAX_SHEET_DEPTH: usize = 16;
 const MAX_SHEET_BYTES: usize = 256 * 1024 * 1024;

@@ -26,6 +26,9 @@ Use CSS on the card for its size, position and background. Keep it clear
 of the panel. See the [styled walkthrough](../../guide/single-file.md#open-a-details-card)
 and Meridian Details with [embedded CSS](../../../examples/single-file/details.html)
 or a [linked theme](../../guide/single-file.md#link-a-local-stylesheet).
+Put [local images](HtmlPanel.md#local-images) inside the card just as
+you would in a panel. Even images used only in a closed card must load
+successfully before the shell starts.
 
 ## Members
 
