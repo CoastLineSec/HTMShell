@@ -18,6 +18,14 @@ pub enum OutputEligibility {
     Removed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NameMatch {
+    Missing,
+    Ambiguous,
+    UnsupportedScale(i32),
+    Selected(OutputKey),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputRecord {
     pub key: OutputKey,
@@ -60,6 +68,30 @@ pub struct OutputCatalog {
 }
 
 impl OutputCatalog {
+    /// Only the compositor's name identifies a selection. A diagnostic label,
+    /// description, enumeration position or reused global is never a match.
+    pub(crate) fn resolve_name(&self, name: &str, fractional_available: bool) -> NameMatch {
+        let mut matching = self.records.values().filter(|record| {
+            record.present && record.ready && record.name.as_deref() == Some(name)
+        });
+        let Some(record) = matching.next() else {
+            return NameMatch::Missing;
+        };
+        // Never choose between duplicates based on scale or discovery order.
+        if matching.next().is_some() {
+            return NameMatch::Ambiguous;
+        }
+        match record.eligibility(fractional_available) {
+            OutputEligibility::EligibleScale1 | OutputEligibility::EligibleFractional(_) => {
+                NameMatch::Selected(record.key)
+            }
+            OutputEligibility::UnsupportedScale(scale) => NameMatch::UnsupportedScale(scale),
+            OutputEligibility::AwaitingInitialState | OutputEligibility::Removed => {
+                NameMatch::Missing
+            }
+        }
+    }
+
     pub fn add(
         &mut self,
         global_name: u32,
@@ -120,7 +152,7 @@ impl OutputCatalog {
         let Some(record) = self.get_mut(key) else {
             return false;
         };
-        if record.bound_version < 4 {
+        if record.bound_version < 4 || record.name.as_ref() == Some(&name) {
             return false;
         }
         record.name = Some(name);
@@ -216,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn version_four_metadata_is_diagnostic_only() {
+    fn version_four_names_are_optional_and_distinct_from_diagnostic_labels() {
         let mut catalog = OutputCatalog::default();
         let old = catalog.add(1, 2).unwrap();
         let new = catalog.add(2, 9).unwrap();
@@ -229,6 +261,45 @@ mod tests {
         );
         assert_eq!(catalog.get(new).unwrap().diagnostic_label(), "same-name");
         assert_eq!(catalog.get(new).unwrap().bound_version, 4);
+        assert_eq!(catalog.resolve_name("same-name", false), NameMatch::Missing);
+        catalog.finalize_initial();
+        for name in [
+            "output-global-1",
+            "legacy",
+            "description",
+            "SAME-NAME",
+            "*",
+            "all",
+        ] {
+            assert_eq!(catalog.resolve_name(name, false), NameMatch::Missing);
+        }
+        assert_eq!(
+            catalog.resolve_name("same-name", false),
+            NameMatch::Selected(new)
+        );
+    }
+
+    #[test]
+    fn named_selection_requires_a_unique_ready_output_before_checking_scale() {
+        let mut catalog = OutputCatalog::default();
+        let a = catalog.add(11, 4).unwrap();
+        let b = catalog.add(12, 4).unwrap();
+        catalog.set_name(a, "Studio".into());
+        catalog.set_name(b, "Studio".into());
+        catalog.set_scale(b, 2);
+        catalog.mark_ready(a);
+        assert_eq!(
+            catalog.resolve_name("Studio", false),
+            NameMatch::Selected(a)
+        );
+        catalog.mark_ready(b);
+        assert_eq!(catalog.resolve_name("Studio", false), NameMatch::Ambiguous);
+        catalog.remove(a.global_name);
+        assert_eq!(
+            catalog.resolve_name("Studio", false),
+            NameMatch::UnsupportedScale(2)
+        );
+        assert_eq!(catalog.resolve_name("Studio", true), NameMatch::Selected(b));
     }
 
     #[test]

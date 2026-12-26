@@ -11,9 +11,12 @@ use std::ops::Range;
 
 const SURFACE: &str = "data-htm-surface";
 const EDGE: &str = "data-htm-edge";
+const OUTPUT: &str = "data-htm-output";
 const THICKNESS: &str = "data-htm-thickness";
 const RESERVE: &str = "data-htm-reserve-space";
 const CLOCK: &str = "data-htm-element";
+const MAX_PANELS: usize = 2;
+const MAX_OUTPUT_NAME_BYTES: usize = 255;
 
 impl PackageLoadError {
     /// Report the file the author can edit, not the internal package identity.
@@ -118,7 +121,8 @@ fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoad
     // whitespace that can be significant under white-space: pre.
     let project = panels.len() > 1;
     let mut remaining_nodes = crate::MAX_COMPONENT_EXPANDED_NODES;
-    for PanelRoot { id, panel, child } in panels {
+    for PanelRoot { declaration, child } in panels {
+        let PanelDeclaration { id, panel, outputs } = declaration;
         let owner = SurfaceResourceOwner::new(package_id.clone(), id.clone());
         let prepared = prepare_parsed_root_document(
             &document,
@@ -157,7 +161,7 @@ fn load(path: &Path, name: &str) -> Result<PackageSnapshotCandidate, PackageLoad
             canonical_document: root.join(name),
             html: Arc::clone(&source),
             prepared_document: Some(Arc::new(prepared)),
-            outputs: OutputScope::All,
+            outputs,
             preset: SurfacePreset::Panel(panel),
             namespace: format!("htmshell-standalone-{id}"),
             id,
@@ -211,15 +215,35 @@ fn located(source: &str, byte: usize, mut error: PackageLoadError) -> PackageLoa
 #[derive(Default)]
 struct Declarations {
     ids: BTreeMap<String, Range<usize>>,
-    panels: Vec<(String, PanelTemplate)>,
+    panels: Vec<PanelDeclaration>,
     styles: Vec<Range<usize>>,
     clocks: BTreeSet<String>,
 }
 
-struct PanelRoot {
+struct PanelDeclaration {
     id: String,
     panel: PanelTemplate,
+    outputs: OutputScope,
+}
+
+struct PanelRoot {
+    declaration: PanelDeclaration,
     child: usize,
+}
+
+fn panel_outputs(value: Option<&str>) -> Result<OutputScope, PackageLoadError> {
+    let Some(name) = value else {
+        return Ok(OutputScope::All);
+    };
+    if !(1..=MAX_OUTPUT_NAME_BYTES).contains(&name.len())
+        || name.trim() != name
+        || name.chars().any(char::is_control)
+    {
+        return Err(invalid(format!(
+            "data-htm-output must be an exact display name (1 to {MAX_OUTPUT_NAME_BYTES} UTF-8 bytes, no controls or surrounding whitespace); omit it for all displays"
+        )));
+    }
+    Ok(OutputScope::Named(name.to_owned()))
 }
 
 fn check_css(css: &str) -> Result<(), PackageLoadError> {
@@ -395,7 +419,8 @@ impl Declarations {
                 check_css(&attribute.value)?;
             }
             if key.starts_with("data-htm-")
-                && !(surface.is_some() && matches!(key, SURFACE | EDGE | THICKNESS | RESERVE))
+                && !(surface.is_some()
+                    && matches!(key, SURFACE | EDGE | OUTPUT | THICKNESS | RESERVE))
                 && !(clock.is_some()
                     && matches!(
                         key,
@@ -436,32 +461,38 @@ impl Declarations {
                 .unwrap_or("true")
                 .parse::<bool>()
                 .map_err(|_| invalid("data-htm-reserve-space must be true or false"))?;
-            // Placement is an admission policy, not a limit on the host's
-            // surface collection. All standalone panels currently overlap in
-            // output scope, regardless of their space reservation.
-            if let Some((other, _)) = self.panels.iter().find(|(_, p)| p.edge == edge) {
-                let (line, column) = location(source, self.ids[other].start);
+            let outputs = panel_outputs(attr(OUTPUT))?;
+            // File-wide admission is independent of the connected displays:
+            // even currently inactive panels must fit when hotplugged.
+            if self.panels.len() >= MAX_PANELS {
+                return Err(invalid(format!(
+                    "at most {MAX_PANELS} panels are supported per file, even on different displays; remove panel #{id} or another panel"
+                )));
+            }
+            if let Some(other) = self
+                .panels
+                .iter()
+                .find(|p| p.panel.edge == edge && p.outputs.intersects(&outputs))
+            {
+                let (line, column) = location(source, self.ids[&other.id].start);
                 let (edge_name, opposite) = match edge {
                     PanelEdge::Top => ("top", "bottom"),
                     PanelEdge::Bottom => ("bottom", "top"),
                 };
-                let fix = if self.panels.iter().any(|(_, panel)| panel.edge != edge) {
-                    "only one top and one bottom panel are supported; remove a panel".to_owned()
-                } else {
-                    format!("set data-htm-edge=\"{opposite}\" on one panel")
-                };
                 return Err(invalid(format!(
-                    "panel #{id} conflicts with #{other} at {line}:{column} on the {edge_name} edge; {fix}"
+                    "panel #{id} conflicts with #{} at {line}:{column} on the {edge_name} edge; set data-htm-edge=\"{opposite}\" on one panel or give both different data-htm-output names",
+                    other.id
                 )));
             }
-            self.panels.push((
-                id.to_owned(),
-                PanelTemplate {
+            self.panels.push(PanelDeclaration {
+                id: id.to_owned(),
+                outputs,
+                panel: PanelTemplate {
                     edge,
                     thickness,
                     reserve_space,
                 },
-            ));
+            });
         }
         if let Some(kind) = clock {
             if kind != "clock-text" || name != "time" {
@@ -524,13 +555,13 @@ impl Declarations {
                 NodeData::Element(e)
                     if e.attrs().iter().any(|a| a.name.local.as_ref() == SURFACE) =>
                 {
-                    let (id, panel) = declarations
+                    let declaration = declarations
                         .next()
                         .ok_or_else(|| invalid("unexpected panel after HTML recovery"))?;
-                    if e.attr(blitz_dom::local_name!("id")) != Some(id.as_str()) {
-                        return Err(misplaced(&id));
+                    if e.attr(blitz_dom::local_name!("id")) != Some(declaration.id.as_str()) {
+                        return Err(misplaced(&declaration.id));
                     }
-                    roots.push(PanelRoot { id, panel, child });
+                    roots.push(PanelRoot { declaration, child });
                 }
                 _ => {
                     return Err(invalid(
@@ -539,8 +570,8 @@ impl Declarations {
                 }
             }
         }
-        if let Some((id, _)) = declarations.next() {
-            return Err(misplaced(&id));
+        if let Some(declaration) = declarations.next() {
+            return Err(misplaced(&declaration.id));
         }
 
         let mut styles = self.styles.iter();

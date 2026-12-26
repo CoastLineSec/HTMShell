@@ -361,6 +361,57 @@ fn standalone_watch_tracks_only_the_entry_and_recovers_without_a_companion() {
 }
 
 #[test]
+fn standalone_watch_validates_an_inactive_panel_and_replugs_the_latest_good_content() {
+    let html =
+        super::standalone::HTML.replace("id=\"bar\"", "id=\"bar\" data-htm-output=\"Studio\"");
+    let (fixture, options) = super::standalone::options_for(&html);
+    let path = fixture.0.join("desktop.html");
+    let (mut state, mut watch) = start_watch(options);
+    assert!(state.surfaces.is_empty());
+    let updated = html.replace("%H:%M", "New %H:%M");
+    for (edit, expected) in [
+        (html.replace("%H:%M", "%"), 1),
+        (html.replace("Studio", "same-label"), 1),
+        (updated.clone(), 2),
+    ] {
+        std::fs::write(&path, edit).unwrap();
+        drive(&mut watch, &mut state);
+        assert_eq!(generation(&state), expected);
+        assert_eq!(state.clock.subscriber_count(), 0);
+        assert!(state.clock.poll_fd().is_none());
+        assert!(state.surfaces.is_empty());
+    }
+    let key = state.output_catalog.key_for_global(23).unwrap();
+    state.output_catalog.set_name(key, "Studio".into());
+    state.reconcile_output_with_role_creation(key, model_role_creation);
+    assert_eq!(state.surfaces.len(), 1);
+    assert_eq!(state.clock.subscriber_count(), 1);
+    let text = |state: &State| {
+        state.surfaces[0]
+            .runtime
+            .as_ref()
+            .unwrap()
+            .element_text("clock")
+            .unwrap()
+    };
+    assert!(text(&state).starts_with("New "));
+
+    let owner = state.surfaces[0].owner;
+    let initial = serials(&state);
+    std::fs::write(&path, updated.replace("Studio", "Elsewhere")).unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(generation(&state), 2);
+    assert_eq!(serials(&state), initial);
+    std::fs::write(&path, updated.replace("New ", "Next ")).unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(generation(&state), 3);
+    assert_eq!(state.surfaces[0].owner, owner);
+    assert!(text(&state).starts_with("Next "));
+    assert_eq!(state.clock.subscriber_count(), 1);
+    assert_eq!(state.clock.summary().maximum_subscribers, 1);
+}
+
+#[test]
 fn standalone_watch_swaps_all_six_documents_by_name_or_none() {
     let top = r#"<header id="bar" data-htm-surface="panel"><time id="clock" data-htm-element="clock-text" data-htm-format="%H:%M"></time></header>"#;
     let bottom = r#"<footer id="status" data-htm-surface="panel" data-htm-edge="bottom"><span id="caption">Old</span></footer>"#;

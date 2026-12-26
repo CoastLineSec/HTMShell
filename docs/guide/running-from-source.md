@@ -101,7 +101,10 @@ time, date and UTC. For [two panels](single-file.md#add-a-bottom-panel),
 substitute `examples/single-file/two-panels.html` or
 `examples/single-file/meridian-duo.html`. Validation should report
 `surface_templates=2`. On three eligible outputs that means six native
-panels. Substitute your own `desktop.html` to work on a copy.
+panels for those examples. To [choose one display](single-file.md#choose-one-display),
+copy `examples/single-file/targeted-footer.html` to `desktop.html` and
+change `DP-4` to your output name. Validation checks the two declarations
+without looking for a connected display. Run the copy to check placement.
 Pass `--watch` after the filename to [reload edits](single-file.md#edit-and-recover).
 Stop with Ctrl+C. Do not add `manifest` before an HTML entry.
 
@@ -109,7 +112,8 @@ For a short check, standalone HTML also supports
 [automatic exit](#automatic-exit-checks) after initial frames, output
 events, scale changes or Clock updates. The action and battery options
 require a manifest shell. An exit threshold is not a timeout: for example,
-a panel with no clock cannot reach an expected Clock update.
+a panel with no clock cannot reach an expected Clock update. If no panel
+matches a connected output, an initial-frame check waits for a match.
 
 ## Local install and rollback
 

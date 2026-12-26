@@ -150,14 +150,25 @@ tree.
 
 ## Outputs and scaling
 
-Standalone panels appear on all eligible outputs. Manifests support only
-`outputs: "all"`. Output names are diagnostic labels, not persistent identifiers.
+Standalone panels appear on all eligible outputs by default.
+Use [`data-htm-output="DP-4"`](single-file.md#choose-one-display) on a
+panel to restrict it to a single output. Manifests support only
+`"outputs": "all"`.
 
-New outputs receive a fresh instance of each declared surface.
-Removing an output destroys only its instances. The process remains idle if
-no eligible output exists.
+For a named panel, HTMShell uses the Wayland output name supplied by the
+compositor (`wl_output` version 4). If the requested name is missing or
+ambiguous, HTMShell reports the problem and leaves that panel inactive.
+It never substitutes a generated label or moves the
+panel to another display. Check the name and capitalization in your
+compositor. If it does not provide names, omit the attribute and restart.
 
-The host admits all the surfaces for an output together. If document
+Removing an output destroys its instances, not those on other displays.
+If nothing matches, the shell waits for output events without polling.
+A late name or the removal of a duplicate can activate a panel without
+a restart. A newly connected output receives a fresh instance of each
+matching surface. Connector names are not persistent hardware identities.
+
+The host admits the matching surfaces for a new output together. If document
 preparation or initial role creation fails, or the set would exceed a provider
 limit, none of those instances is kept and existing outputs continue running. An
 eligible output can be tried again on a later output event, such as disconnecting

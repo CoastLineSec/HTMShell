@@ -77,7 +77,7 @@ every CSS property will paint as expected.
 | Edit | How to apply it |
 | --- | --- |
 | Change CSS, text, clock format or time zone | Save with `--watch` running. |
-| Add or remove a panel, rename its surface ID, change edge, thickness or space reservation | Stop and restart the shell. A watch run keeps the previous configuration. |
+| Add or remove a panel, rename its surface ID, change its output, edge, thickness or space reservation | Stop and restart the shell. A watch run keeps the previous configuration. |
 
 ## Add a bottom panel
 
@@ -98,10 +98,11 @@ pixels. The bottom one is 32 pixels high and lets windows extend behind it.
 Clicks pass through both. With three eligible displays you get six panels.
 
 Placement comes from `data-htm-edge`, not the tag or its order. Omitting it
-means `top`, even on a footer. Only one panel per edge is supported. To try
-recovery, change `bottom` to `top` and change the shared background color
-in the same save. The conflict should leave **both** panels unchanged on
-every display. Restore `bottom` and save. Both backgrounds should update.
+means `top`, even on a footer. Two panels can't share an edge on the same
+display. To try recovery, switch `bottom` to `top` and edit the shared
+background color in the same save. The conflict should leave **both**
+panels unchanged on every display. Restore `bottom` and save. Both
+backgrounds should update.
 
 ## Share a theme, not a layout
 
@@ -112,7 +113,7 @@ For example, add these rules to the end of the style block:
 ```css
 :root { --accent: #97e6ef; }
 body { font-family: sans-serif; }
-header, footer { color: var(--accent); }
+header, footer { color: var(--accent); gap: 12px; }
 #status { justify-content: flex-start; }
 ```
 
@@ -124,6 +125,32 @@ Change the clock to `%H:%M:%S`. The top panel updates every second, but that
 tick alone doesn't request a frame for the static footer. The
 [Clock service](../types/HTMShell.Services.Clock/Clock.md) shares one timer
 across all panels and displays.
+
+## Choose one display
+
+To keep local time on every display but show UTC only on your studio
+monitor, replace the **Studio** footer with this one. The new footer
+reserves 32 logical pixels on that monitor by default:
+
+```html
+  <footer id="status" data-htm-surface="panel" data-htm-edge="bottom"
+          data-htm-output="DP-4" data-htm-thickness="32">
+    <span>STUDIO UTC</span>
+    <time id="utc-time" data-htm-element="clock-text"
+          data-htm-time-zone="UTC" data-htm-format="%H:%M"></time>
+  </footer>
+```
+
+Replace `DP-4` with the exact output name in your compositor's display
+list. For example, on Hyprland run `hyprctl monitors` and look for the
+name after `Monitor`, not the monitor model. Restart the shell. The
+header has no `data-htm-output`, so it still appears everywhere.
+
+With three eligible displays including `DP-4`, expect three headers and
+one footer. Unplugging that display leaves the two other headers running.
+Reconnect it under the same name and both of its panels return. If the
+footer is missing, check the terminal and the [output matching rules](../types/HTMShell/HtmlPanel.md#output-selection).
+Remove the attribute and restart to show the footer everywhere again.
 
 ## Try another design
 
@@ -142,6 +169,9 @@ Copy any one of these files anywhere, then run its filename as above:
   seconds. A 36-pixel bottom flex row shows UTC on the right, changing
   once a minute. Edit `--gold` to recolor the sun and the start of the
   bottom rule together.
+- [Targeted footer](../../examples/single-file/targeted-footer.html) shows
+  a blue **LOCAL** bar on every eligible display and a green **STUDIO UTC**
+  bar only on `DP-4`. Edit the output name to match your setup.
 
 ## Add controls or an overlay
 
@@ -153,6 +183,7 @@ the clock's CSS in a `style` block or move it to the package stylesheet.
 Move the native settings to the manifest's [panel entry](surfaces.md#panels):
 `data-htm-edge` becomes `edge`, `data-htm-thickness` becomes `thickness`
 (a number) and `data-htm-reserve-space` becomes `reserveSpace` (a boolean).
+Manifests require `"outputs": "all"`; there is no named-output equivalent.
 Remove the surface attributes from the HTML. Keep the manifest's required
 controls. Adding a button to the single HTML file is an error, not a way to
 make it receive clicks.

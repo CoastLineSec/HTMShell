@@ -258,8 +258,12 @@ fn run_entry(
             println!("surface_templates={}", manifest.manifest().surfaces.len());
             for surface in &manifest.manifest().surfaces {
                 if let Some(panel) = surface.panel() {
+                    let target = match surface.outputs() {
+                        htm_shell_host::OutputScope::All => String::new(),
+                        htm_shell_host::OutputScope::Named(name) => format!(" output={name:?}"),
+                    };
                     println!(
-                        "surface={} kind=Panel edge={:?} thickness={} reserve_space={} input=passive",
+                        "surface={} kind=Panel edge={:?} thickness={} reserve_space={} input=passive{target}",
                         surface.id(),
                         panel.edge,
                         panel.thickness,

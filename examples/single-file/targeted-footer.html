@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Local time and studio UTC</title>
+  <style>
+    html, body { margin: 0; height: 100%; }
+    header, footer {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      height: 100%;
+      font-family: sans-serif;
+      color: #f2f7ff;
+      background: #152740;
+    }
+    footer { background: #184943; }
+    span { font-size: 12px; letter-spacing: 2px; }
+    time { font-size: 18px; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel">
+    <span>LOCAL</span>
+    <time id="local-time" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+  </header>
+  <!-- Replace DP-4 with the exact output name reported by your compositor. -->
+  <footer id="status" data-htm-surface="panel" data-htm-edge="bottom"
+          data-htm-output="DP-4" data-htm-thickness="32">
+    <span>STUDIO UTC</span>
+    <time id="utc-time" data-htm-element="clock-text"
+          data-htm-time-zone="UTC" data-htm-format="%H:%M"></time>
+  </footer>
+</body>
+</html>

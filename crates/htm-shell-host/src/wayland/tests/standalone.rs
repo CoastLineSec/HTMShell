@@ -2,6 +2,8 @@
 //! with one independent role per template and no dependency on an input device.
 use super::*;
 
+mod output_selection;
+
 pub(super) const HTML: &str = r#"<!doctype html><html><head>
 <style>body { margin: 0; color: white; background: #162233 }</style>
 </head><body><header id="bar" data-htm-surface="panel">

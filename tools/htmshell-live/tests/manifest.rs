@@ -48,6 +48,33 @@ fn standalone_files_validate_in_isolation_under_arbitrary_names() {
 }
 
 #[test]
+fn standalone_output_validation_reports_the_selector_without_a_compositor() {
+    let fixture = fixture();
+    fs::write(
+        fixture.0.join("desktop.html"),
+        r#"<header id="bar" data-htm-surface="panel"></header>
+           <footer id="status" data-htm-surface="panel" data-htm-edge="bottom"
+                   data-htm-output="Studio 2"></footer>"#,
+    )
+    .unwrap();
+    let output = offline_command()
+        .current_dir(&fixture.0)
+        .args(["desktop.html", "--validate-live"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(report.contains("surface_templates=2"));
+    let targets: Vec<_> = report
+        .lines()
+        .filter(|line| line.contains(" output="))
+        .collect();
+    assert_eq!(targets.len(), 1);
+    assert!(targets[0].starts_with("surface=status "));
+    assert!(targets[0].ends_with(r#"output="Studio 2""#));
+}
+
+#[test]
 fn standalone_errors_precede_desktop_startup_and_never_fall_back_to_a_package() {
     let fixture = fixture();
     fs::write(fixture.0.join("shell.json"), "not a manifest").unwrap();

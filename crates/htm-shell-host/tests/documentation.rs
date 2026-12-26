@@ -258,6 +258,57 @@ fn adding_the_documented_footer_preserves_both_backgrounds_on_a_conflicting_edit
 }
 
 #[test]
+fn documented_targeted_footer_keeps_a_universal_header_and_requires_restart_to_retarget() {
+    use htm_runtime::{ClockTimeZone, OutputScope, PanelEdge};
+
+    let root = workspace_root();
+    let page = fs::read_to_string(root.join("docs/guide/single-file.md")).unwrap();
+    let footer = snippet(&page, "Choose one display", "html");
+    let scratch = Scratch::new("targeted-footer");
+    let path = scratch.0.join("desktop.html");
+    let example =
+        fs::read_to_string(root.join("examples/single-file/targeted-footer.html")).unwrap();
+    assert!(example.contains(footer));
+    fs::write(&path, &example).unwrap();
+    let entry = ValidatedManifest::load_html(&path).unwrap();
+    assert_eq!(entry.watch_inputs(), [PathBuf::from("desktop.html")].into());
+    assert_eq!(entry.manifest().surfaces.len(), 2);
+    let header = entry.surface("bar").unwrap();
+    assert_eq!(header.outputs(), OutputScope::All);
+    assert_eq!(header.panel().unwrap().edge, PanelEdge::Top);
+    let status = entry.surface("status").unwrap();
+    let target = OutputScope::Named("DP-4".into());
+    assert_eq!(status.outputs(), target);
+    assert_eq!(status.panel().unwrap().edge, PanelEdge::Bottom);
+    for (surface, zone, format) in [
+        (header, ClockTimeZone::Local, "%H:%M:%S"),
+        (status, ClockTimeZone::Utc, "%H:%M"),
+    ] {
+        let document = LiveDocument::load_surface_snapshot(
+            entry.snapshot().clone(),
+            surface,
+            LiveDocumentKind::Panel,
+            480,
+            surface.panel().unwrap().thickness,
+        )
+        .unwrap();
+        let clocks = document.clock_declarations();
+        assert_eq!(clocks.len(), 1);
+        assert_eq!(clocks[0].time_zone, zone);
+        assert_eq!(clocks[0].format.source(), format);
+    }
+
+    fs::write(&path, example.replace(r#"data-htm-output="DP-4""#, "")).unwrap();
+    assert!(entry.prepare_replacement().is_err());
+    assert_eq!(status.outputs(), target);
+    let restarted = ValidatedManifest::load_html(&path).unwrap();
+    assert_eq!(
+        restarted.surface("status").unwrap().outputs(),
+        OutputScope::All
+    );
+}
+
+#[test]
 fn two_panel_examples_keep_their_documented_settings_when_copied_alone() {
     use htm_runtime::PanelEdge;
 

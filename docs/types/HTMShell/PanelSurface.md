@@ -63,8 +63,10 @@ Every output owns an independent parsed document, protocol role, input state, bu
 
 Compositor-preferred fractional presentation requires both fractional-scale and viewporter. Without that pair, only outputs advertising scale 1 are eligible.
 
-One panel template serves all eligible outputs. Side panels, floating docks,
-multiple panels per output and per-output placement are unavailable.
+One manifest panel template serves all eligible outputs. Manifests cannot
+declare side panels, floating docks, multiple panels per output or per-output
+placement. A passive [HTML panel](HtmlPanel.md#output-selection) can select
+one named display.
 Restart to change the edge, thickness or reservation. [`--watch`](../../guide/packages.md#development-reload)
 rejects such edits and keeps the previous generation active.
 

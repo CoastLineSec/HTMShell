@@ -49,7 +49,9 @@ The zone is `local` by default. Exact `UTC` and validated named IANA zones are s
 
 One process timer serves every declaration and output. Each sequence samples once, converts each active zone once, and reuses each identical format-zone result. Disabled clocks freeze and contribute no deadline. Closed retained documents update without requesting a frame.
 
-Each output has its own instance of every declared panel. For example,
+Each eligible output has its own instance of every panel that selects it.
+An unmatched [named panel](../HTMShell/HtmlPanel.md#output-selection)
+contributes no live clock instances or deadlines. For example,
 [Meridian Duo](../../../examples/single-file/meridian-duo.html) on three
 displays has six instances of `clock-text`, but only two format-zone
 combinations. At a second boundary within a minute, only the three local

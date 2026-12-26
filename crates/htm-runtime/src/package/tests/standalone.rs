@@ -166,10 +166,141 @@ fn standalone_panels_reject_ambiguous_edges_and_duplicate_ids_with_both_location
         footer("")
     ))
     .unwrap_err();
+    assert!(error.html_diagnostic().contains("at most 2 panels"));
+}
+
+#[test]
+fn standalone_output_names_are_exact_decoded_strings_not_patterns_or_keywords() {
+    let max = format!("{}a", "é".repeat(127));
+    for name in ["DP-4", "all", "*", "1", "Dock α", &max] {
+        let shell = read(&panel(&format!("data-htm-output='{name}'"), CLOCK)).unwrap();
+        assert_eq!(
+            shell.surface("bar").unwrap().outputs(),
+            OutputScope::Named(name.into())
+        );
+    }
+    let shell = read(&panel("data-htm-output='DP&#45;4'", CLOCK)).unwrap();
+    assert_eq!(
+        shell.surface("bar").unwrap().outputs(),
+        OutputScope::Named("DP-4".into())
+    );
+}
+
+#[test]
+fn standalone_invalid_output_names_report_the_panel_location() {
+    for name in [
+        "",
+        " DP-4",
+        "DP-4 ",
+        "\u{2003}DP-4",
+        "D\tP",
+        "DP&#10;4",
+        "DP\u{7f}4",
+        "DP\u{9f}4",
+        &"é".repeat(128),
+    ] {
+        let html = panel(&format!("data-htm-output='{name}'"), "");
+        let error = read(&format!("\n  {html}")).unwrap_err().html_diagnostic();
+        assert!(
+            error.contains("desktop.html: 2:3: data-htm-output"),
+            "{error}"
+        );
+        assert!(error.contains("omit it"), "{error}");
+    }
+    for html in [
+        panel("data-htm-output", ""),
+        panel("data-htm-output=a DATA-HTM-OUTPUT=b", ""),
+        panel("", "<span data-htm-output=a></span>"),
+        panel("", &CLOCK.replace("<time ", "<time data-htm-output=a ")),
+    ] {
+        assert!(read(&html).is_err(), "{html}");
+    }
+}
+
+#[test]
+fn standalone_edge_conflicts_depend_on_scope_not_connected_outputs() {
+    let upper = "data-htm-output=DP-4";
+    let lower = "data-htm-output=dp-4";
+    let pair = |a, b| {
+        format!(
+            "\n  {}\n    {}",
+            panel(a, ""),
+            panel(b, "").replace("id=\"bar\"", "id=\"other\"")
+        )
+    };
+    for (a, b) in [("", upper), (upper, ""), (upper, upper)] {
+        let error = read(&pair(a, b)).unwrap_err().html_diagnostic();
+        for detail in [
+            "desktop.html: 3:5:",
+            "#other",
+            "#bar at 2:3",
+            "top edge",
+            "data-htm-output",
+        ] {
+            assert!(error.contains(detail), "{error}");
+        }
+    }
+    let disjoint = pair(upper, lower);
+    let shell = read(&disjoint).unwrap();
+    for (id, name) in [("bar", "DP-4"), ("other", "dp-4")] {
+        let surface = shell.surface(id).unwrap();
+        assert_eq!(surface.outputs(), OutputScope::Named(name.into()));
+        assert_eq!(surface.panel().unwrap().edge, PanelEdge::Top);
+    }
+    let third = "<div id=extra data-htm-surface=panel data-htm-output=third></div>";
+    let error = read(&format!("{disjoint}{third}")).unwrap_err();
+    assert!(error.html_diagnostic().contains("at most 2 panels"));
+    read(&pair(upper, "data-htm-output=DP-4 data-htm-edge=bottom")).unwrap();
+}
+
+#[test]
+fn standalone_output_target_does_not_bypass_clock_preflight_or_extend_json() {
+    let inactive = panel(
+        "data-htm-output=Absent",
+        &format!("\n  {}", CLOCK.replace("%H:%M", "%")),
+    );
+    let error = read(&format!("{}\n{inactive}", footer("ok")))
+        .unwrap_err()
+        .html_diagnostic();
     assert!(
-        error
-            .html_diagnostic()
-            .contains("only one top and one bottom")
+        error.contains("desktop.html:3:3") && error.contains("data-htm-format"),
+        "{error}"
+    );
+
+    let fixture = Fixture::new();
+    for json in [v1("original"), v2_shell("org.example.shell", None, "[]")] {
+        fixture.write_root(&json);
+        ValidatedManifest::load(fixture.manifest()).unwrap();
+        fixture.write_root(&json.replacen("\"all\"", "\"DP-4\"", 1));
+        let error = ValidatedManifest::load(fixture.manifest()).unwrap_err();
+        assert_eq!(error.kind(), PackageErrorKind::MalformedJson);
+    }
+}
+
+#[test]
+fn standalone_reload_matches_targets_by_panel_id_and_requires_restart_to_retarget() {
+    let fixture = Fixture::new();
+    let file = fixture.root.join("desktop.html");
+    let targeted = panel("data-htm-output=DP-4", CLOCK);
+    let other = footer("ok");
+    fs::write(&file, format!("{targeted}{other}")).unwrap();
+    let initial = ValidatedManifest::load_html(&file).unwrap();
+    for attrs in ["", "data-htm-output=dp-4", "data-htm-output=DP-1"] {
+        fs::write(&file, format!("{other}{}", panel(attrs, CLOCK))).unwrap();
+        let error = initial.prepare_replacement().unwrap_err();
+        assert_eq!(error.kind(), PackageErrorKind::RootTopologyFailure);
+        let diagnostic = error.html_diagnostic();
+        for detail in ["restart", "#bar", "data-htm-output"] {
+            assert!(diagnostic.contains(detail), "{diagnostic}");
+        }
+        assert_eq!(initial.snapshot().generation().get(), 1);
+    }
+    fs::write(&file, format!("{other}{targeted}")).unwrap();
+    let next = initial.prepare_replacement().unwrap();
+    assert_eq!(next.snapshot().generation().get(), 2);
+    assert_eq!(
+        next.surface("bar").unwrap().outputs(),
+        OutputScope::Named("DP-4".into())
     );
 }
 
@@ -349,6 +480,7 @@ fn standalone_reload_preserves_entry_kind_and_native_settings() {
     );
     assert!(initial.reload_live().unwrap().is_standalone());
     for next in [
+        panel("data-htm-output=DP-4", CLOCK),
         panel("data-htm-thickness=48", CLOCK),
         panel("data-htm-edge=bottom", CLOCK),
         panel("data-htm-reserve-space=false", CLOCK),

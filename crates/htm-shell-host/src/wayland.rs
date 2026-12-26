@@ -2,6 +2,7 @@ mod keyboard;
 mod replacement;
 mod scroll;
 mod surface_lifecycle;
+mod targets;
 mod watch;
 
 use watch::DevelopmentWatch;
@@ -1015,6 +1016,7 @@ struct State {
     shm: Option<wl_shm::WlShm>,
     shm_argb8888: bool,
     output_catalog: OutputCatalog,
+    output_targets: targets::OutputTargets,
     outputs: Vec<BoundOutput>,
     selected_output: Option<OutputKey>,
     seat: Option<wl_seat::WlSeat>,
@@ -1034,6 +1036,7 @@ struct State {
     next_surface_owner: u64,
     next_instance_generation: u64,
     initial_discovery_complete: bool,
+    shutting_down: bool,
     output_additions: u64,
     output_removals: u64,
     unsupported_scale_outputs: u64,
@@ -1087,6 +1090,7 @@ impl State {
             SessionOptions::Single(_) | SessionOptions::Manifest(_) => 0,
         };
         Self {
+            output_targets: targets::OutputTargets::new(&options),
             options,
             started,
             running: true,
@@ -1116,6 +1120,7 @@ impl State {
             next_surface_owner: 100,
             next_instance_generation: 0,
             initial_discovery_complete: false,
+            shutting_down: false,
             output_additions: 0,
             output_removals: 0,
             unsupported_scale_outputs: 0,
@@ -1977,16 +1982,14 @@ impl State {
     }
 
     fn reconcile_all_outputs(&mut self) {
-        let keys: Vec<_> = self
+        let keys = self
             .output_catalog
             .present()
-            .iter()
+            .into_iter()
             .map(|record| record.key)
             .collect();
-        for key in keys {
-            self.reconcile_output(key);
-        }
-        if self.output_instances.is_empty() {
+        self.reconcile_output_changes(keys, Self::ensure_surface_role);
+        if self.output_instances.is_empty() && !self.output_targets.has_names() {
             eprintln!("htmshell-live: no eligible output is currently present");
         }
     }
@@ -2000,23 +2003,82 @@ impl State {
         key: OutputKey,
         create_role: impl FnMut(&mut Self, u64) -> Result<bool, ShellHostError>,
     ) {
-        if !matches!(self.options, SessionOptions::Manifest(_)) {
+        self.reconcile_output_changes([key].into(), create_role);
+    }
+
+    fn reconcile_output_changes(
+        &mut self,
+        mut affected: std::collections::BTreeSet<OutputKey>,
+        mut create_role: impl FnMut(&mut Self, u64) -> Result<bool, ShellHostError>,
+    ) {
+        if self.shutting_down || !matches!(self.options, SessionOptions::Manifest(_)) {
             return;
         }
+        let fractional = self.fractional_available();
+        self.output_targets
+            .refresh(&self.output_catalog, fractional, &mut affected);
+        // Release obsolete demand before admitting a new match. A late name
+        // can add or remove a panel without retiring its universal sibling.
+        for &key in &affected {
+            self.retire_unmatched_slots(key);
+        }
+        for key in affected {
+            self.admit_output(key, &mut create_role);
+        }
+    }
+
+    fn retire_unmatched_slots(&mut self, key: OutputKey) {
+        if !self.output_targets.has_names() {
+            return;
+        }
+        let Some(group) = self.output_instances.iter_mut().find(|g| g.key == key) else {
+            return;
+        };
+        if let Some(name) = self
+            .output_catalog
+            .get(key)
+            .and_then(|output| output.name.as_ref())
+            && group.diagnostic_label != *name
+        {
+            group.diagnostic_label.clone_from(name);
+            // The retained header may have been created before wl_output.name.
+            // Refresh its diagnostic context without replacing or painting it.
+            for surface in self.surfaces.iter_mut().filter(|s| s.output_key == key) {
+                if let Some((_, label)) = &mut surface.instance_context {
+                    label.clone_from(name);
+                }
+            }
+        }
+        let retired: Vec<_> = group
+            .slots
+            .extract_if(.., |slot| {
+                !self.output_targets.includes(&slot.template_id, key)
+            })
+            .collect();
+        if retired.is_empty() {
+            return;
+        }
+        if group.slots.is_empty() {
+            self.output_instances.retain(|g| g.key != key);
+        }
+        for slot in retired {
+            self.remove_surface_owner(slot.owner);
+        }
+        self.reconcile_after_surface_removal();
+    }
+
+    fn admit_output(
+        &mut self,
+        key: OutputKey,
+        create_role: impl FnMut(&mut Self, u64) -> Result<bool, ShellHostError>,
+    ) {
         let eligibility = self
             .output_catalog
             .get(key)
             .map(|record| record.eligibility(self.fractional_available()))
             .unwrap_or(OutputEligibility::Removed);
-        let instantiated = self
-            .output_instances
-            .iter()
-            .any(|instance| instance.key == key);
-        match (eligibility, instantiated) {
-            (
-                OutputEligibility::EligibleScale1 | OutputEligibility::EligibleFractional(_),
-                false,
-            ) => {
+        match eligibility {
+            OutputEligibility::EligibleScale1 | OutputEligibility::EligibleFractional(_) => {
                 if let Err(error) = self.create_manifest_output(key, create_role) {
                     eprintln!(
                         "htmshell-live: output {} could not be instantiated: {error}",
@@ -2024,7 +2086,7 @@ impl State {
                     );
                 }
             }
-            (OutputEligibility::UnsupportedScale(scale), true) => {
+            OutputEligibility::UnsupportedScale(scale) => {
                 self.unsupported_scale_outputs = self.unsupported_scale_outputs.saturating_add(1);
                 eprintln!(
                     "htmshell-live: output {} advertises scale {scale}; fractional protocols are incomplete, so this output is unavailable",
@@ -2032,15 +2094,8 @@ impl State {
                 );
                 self.destroy_output_instance(key);
             }
-            (OutputEligibility::UnsupportedScale(scale), false) => {
-                self.unsupported_scale_outputs = self.unsupported_scale_outputs.saturating_add(1);
-                eprintln!(
-                    "htmshell-live: output {} advertises scale {scale}; fractional protocols are incomplete, so this output is unavailable",
-                    key.global_name
-                );
-            }
-            (OutputEligibility::Removed, true) => self.destroy_output_instance(key),
-            _ => {}
+            OutputEligibility::Removed => self.destroy_output_instance(key),
+            OutputEligibility::AwaitingInitialState => {}
         }
     }
 
@@ -2049,9 +2104,8 @@ impl State {
         key: OutputKey,
         mut create_role: impl FnMut(&mut Self, u64) -> Result<bool, ShellHostError>,
     ) -> Result<(), ShellHostError> {
-        let options = match &self.options {
-            SessionOptions::Manifest(options) => options.clone(),
-            _ => return Ok(()),
+        let SessionOptions::Manifest(options) = &self.options else {
+            return Ok(());
         };
         let output = self
             .output_catalog
@@ -2063,6 +2117,27 @@ impl State {
         ) {
             return Ok(());
         }
+        let existing = self.output_instances.iter().find(|group| group.key == key);
+        let snapshot = Arc::clone(options.manifest.snapshot());
+        let mut templates: Vec<_> = snapshot
+            .root_manifest()
+            .ok_or_else(|| ShellHostError::Manifest("missing surface templates".into()))?
+            .surfaces
+            .iter()
+            .filter(|template| self.output_targets.includes(template.id(), key))
+            .filter(|template| {
+                !existing.is_some_and(|group| {
+                    group
+                        .slots
+                        .iter()
+                        .any(|slot| slot.template_id == template.id())
+                })
+            })
+            .collect();
+        if templates.is_empty() {
+            return Ok(());
+        }
+        let package_root = options.manifest.package_root().to_path_buf();
         let diagnostic_label = output.diagnostic_label();
         let output_ready_us = self
             .outputs
@@ -2072,7 +2147,6 @@ impl State {
             .unwrap_or_default();
         // Preserve panel-first package diagnostics, but never use list
         // position for routing, admission or replacement.
-        let mut templates: Vec<_> = options.manifest.manifest().surfaces.iter().collect();
         templates.sort_by_key(|template| (template.kind() == TemplateKind::Overlay, template.id()));
         let mut instance = OutputShellInstance {
             key,
@@ -2090,7 +2164,8 @@ impl State {
             first_panel_frame_us: 0,
         };
 
-        // Prepare every declared document before creating any Wayland role.
+        // Stage only the missing slots. Rollback must never include a live
+        // sibling that was already admitted before the name arrived.
         let mut documents = Vec::with_capacity(templates.len());
         for template in templates {
             let kind = match template.kind() {
@@ -2108,7 +2183,7 @@ impl State {
                 .ok_or_else(|| ShellHostError::Manifest("document generation exhausted".into()))?;
             let generation = self.next_instance_generation;
             let mut runtime = LiveDocument::load_surface_snapshot(
-                Arc::clone(options.manifest.snapshot()),
+                Arc::clone(&snapshot),
                 template,
                 kind.document_kind(),
                 1,
@@ -2143,7 +2218,7 @@ impl State {
                 doc.kind,
                 doc.owner,
                 key,
-                options.manifest.package_root().to_path_buf(),
+                package_root.clone(),
                 Some(template.document().to_path_buf()),
                 template.id(),
                 template.namespace(),
@@ -2166,12 +2241,24 @@ impl State {
                 .surface_index_by_owner(doc.owner)
                 .expect("staged surface must exist");
             self.surfaces[index].runtime = Some(doc.runtime);
-            self.surfaces[index].package_snapshot = Some(Arc::clone(options.manifest.snapshot()));
+            self.surfaces[index].package_snapshot = Some(Arc::clone(&snapshot));
         }
         if let Err(error) = self.reconcile_runtime_providers() {
             self.remove_output_surfaces(&instance);
             self.reconcile_after_surface_removal();
             return Err(error);
+        }
+        self.peak_runtime_documents = self.peak_runtime_documents.max(self.surfaces.len());
+        if let Some(group) = self
+            .output_instances
+            .iter_mut()
+            .find(|group| group.key == key)
+        {
+            group.slots.extend(instance.slots);
+            group
+                .slots
+                .sort_by(|a, b| a.template_id.cmp(&b.template_id));
+            return Ok(());
         }
         instance.created_at = Instant::now();
         self.output_instances.push(instance);
@@ -2181,7 +2268,6 @@ impl State {
             self.first_output_instance_us = elapsed_us(self.started);
         }
         self.peak_output_instances = self.peak_output_instances.max(self.output_instances.len());
-        self.peak_runtime_documents = self.peak_runtime_documents.max(self.surfaces.len());
         Ok(())
     }
 
@@ -2774,6 +2860,9 @@ impl State {
     }
 
     fn reconcile_after_surface_removal(&mut self) {
+        if self.shutting_down {
+            return;
+        }
         if let Err(error) = self.reconcile_runtime_providers() {
             self.fail(format!("provider subscription teardown failed: {error}"));
         }
@@ -4722,6 +4811,9 @@ impl State {
     }
 
     fn begin_shutdown(&mut self) {
+        // The final buffer-release roundtrips still dispatch output events.
+        // They must not admit new roles or rearm providers being torn down.
+        self.shutting_down = true;
         self.pipewire.shutdown();
         self.battery.shutdown();
         if let Err(error) = self.clock.shutdown() {
@@ -5677,12 +5769,17 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     release_output(output.proxy);
                 }
                 state.output_removals = state.output_removals.saturating_add(1);
+                if state.initial_discovery_complete && state.output_targets.has_names() {
+                    // Removing a duplicate may make a different output unique.
+                    state.reconcile_output(key);
+                }
                 state.maybe_stop_when_outputs_ready();
                 if state.selected_output == Some(key) {
                     state.selected_output = None;
                     state.running = false;
                 } else if matches!(state.options, SessionOptions::Manifest(_))
                     && state.output_instances.is_empty()
+                    && !state.output_targets.has_names()
                 {
                     eprintln!("htmshell-live: no eligible output is currently present");
                 }
@@ -5738,7 +5835,16 @@ impl Dispatch<wl_output::WlOutput, OutputData> for State {
                 }
             }
             wl_output::Event::Name { name } => {
-                state.output_catalog.set_name(data.key, name);
+                if state.output_catalog.set_name(data.key, name)
+                    && state.initial_discovery_complete
+                    && state.output_targets.has_names()
+                    && state
+                        .output_catalog
+                        .get(data.key)
+                        .is_some_and(|output| output.ready)
+                {
+                    state.reconcile_output(data.key);
+                }
             }
             wl_output::Event::Description { description } => {
                 state.output_catalog.set_description(data.key, description);
@@ -6066,8 +6172,9 @@ impl Dispatch<wl_callback::WlCallback, CallbackData> for State {
             match *data {
                 CallbackData::Frame { owner, generation } => state.on_frame_done(owner, generation),
                 CallbackData::OutputReady(key) => {
-                    state.output_catalog.mark_ready(key);
-                    state.reconcile_output(key);
+                    if state.output_catalog.mark_ready(key) {
+                        state.reconcile_output(key);
+                    }
                 }
             }
         }

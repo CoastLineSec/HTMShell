@@ -624,9 +624,21 @@ pub struct ManifestMeasurements {
     pub validation_us: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A template selection rule, not a persistent identity for a physical display.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutputScope {
     All,
+    /// Exact compositor name, available only on standalone HTML panels.
+    Named(String),
+}
+
+impl OutputScope {
+    fn intersects(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Named(left), Self::Named(right)) => left == right,
+            (Self::All, _) | (_, Self::All) => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -744,7 +756,7 @@ impl SurfaceTemplate {
     }
 
     pub fn outputs(&self) -> OutputScope {
-        self.outputs
+        self.outputs.clone()
     }
 
     pub fn kind(&self) -> SurfaceKind {
@@ -1532,14 +1544,24 @@ impl ValidatedManifest {
             ));
         }
         for surface in &self.manifest.surfaces {
-            if !next.surface(surface.id()).is_some_and(|new| {
-                new.is_standalone() == surface.is_standalone()
-                    && new.kind() == surface.kind()
-                    && new.outputs() == surface.outputs()
-                    && new.panel() == surface.panel()
-                    && new.overlay().map(|o| o.keyboard_interactivity)
-                        == surface.overlay().map(|o| o.keyboard_interactivity)
-            }) {
+            let Some(new) = next.surface(surface.id()) else {
+                return Err(incompatible(format!(
+                    "replacement must preserve surface `{}`; restart to change surface IDs",
+                    surface.id()
+                )));
+            };
+            if new.outputs != surface.outputs {
+                return Err(incompatible(format!(
+                    "restart to change data-htm-output on panel #{}",
+                    surface.id()
+                )));
+            }
+            if new.is_standalone() != surface.is_standalone()
+                || new.kind() != surface.kind()
+                || new.panel() != surface.panel()
+                || new.overlay().map(|o| o.keyboard_interactivity)
+                    != surface.overlay().map(|o| o.keyboard_interactivity)
+            {
                 return Err(incompatible(format!(
                     "replacement must preserve surface `{}` and its native settings; restart to change them",
                     surface.id()
