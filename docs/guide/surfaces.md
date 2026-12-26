@@ -1,5 +1,10 @@
 # Surfaces
 
+For a click-through panel without an overlay, use a
+[standalone HTML panel](../types/HTMShell/HtmlPanel.md). Its surface ID
+and placement go on one element in the body. It needs no buttons or status
+elements. The paired surfaces and controls below apply to manifests.
+
 Manifest versions 1 and 2 define one panel template and one overlay template. HTMShell expands both templates for every eligible output. In schema version 2, each surface can authorize component inputs independently:
 
 | Surface field | Maximum entries | Assignment in the surface document |
@@ -145,9 +150,11 @@ tree.
 
 `outputs: "all"` is the only current output policy. Output names are diagnostic labels, not persistent identifiers.
 
-New outputs receive fresh panel and overlay instances. Removing an output destroys only its instances. The process remains idle if no eligible output exists.
+New outputs receive a fresh panel and, for manifests, a fresh overlay.
+Removing an output destroys only its instances. The process remains idle if
+no eligible output exists.
 
-The host admits the panel and overlay as a pair for each output. If document
+For a manifest the host admits the panel and overlay as a pair for each output. If document
 preparation or initial role creation fails, or the pair would exceed a provider
 limit, neither instance is kept and existing outputs continue running. An
 eligible output can be tried again on a later output event, such as disconnecting

@@ -24,7 +24,7 @@ fn session(limit: Option<u64>) -> (TestPackage, LayerEventFixture, State) {
 }
 
 fn close(state: &mut State, output: usize) {
-    let owner = state.output_instances[output].overlay_owner;
+    let owner = state.output_instances[output].overlay_owner.unwrap();
     let index = state.surface_index_by_owner(owner).unwrap();
     state.dispatch_action(index, LiveAction::CloseOverlay, None);
     assert!(state.failure.is_none());
@@ -170,7 +170,9 @@ fn reject_overlay_presentation(
     events.advertise(&mut state, 42);
     let output = &state.output_instances[0];
     let panel = state.surface_index_by_owner(output.panel_owner).unwrap();
-    let overlay = state.surface_index_by_owner(output.overlay_owner).unwrap();
+    let overlay = state
+        .surface_index_by_owner(output.overlay_owner.unwrap())
+        .unwrap();
     let panel_role = state.surfaces[panel].layer_surface.clone().unwrap();
     let role = state.surfaces[overlay].layer_surface.clone().unwrap();
     let scale = state.surfaces[overlay].fractional_scale.clone().unwrap();
@@ -201,7 +203,7 @@ fn reject_overlay_presentation(
 fn assert_presentation_failure(state: &State) {
     assert!(!state.running, "cannot wait for a failed presentation");
     let error = state.failure.as_deref().expect("must not report success");
-    let owner = state.output_instances[0].overlay_owner;
+    let owner = state.output_instances[0].overlay_owner.unwrap();
     assert!(
         error.contains(&format!("surface instance {owner}")),
         "{error}"

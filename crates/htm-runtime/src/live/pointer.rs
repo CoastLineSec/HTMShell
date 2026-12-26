@@ -8,11 +8,11 @@ use blitz_traits::events::{
 };
 
 use super::{
-    LiveAction, LiveDocument, PendingActivation, PendingRange, PipeWireAudioOperation,
-    PipeWireAudioTarget, PipeWireControlIdentity, PipeWireControlLocator, PipeWireControlRequest,
-    PipeWireControlState, PipeWireDefaultControlRequest, PipeWireDefaultRole,
-    PipeWireDefaultTarget, PipeWireDesiredVolume, PipeWirePeakActionRequest, PipeWirePeakOperation,
-    pipewire_audio_target, pipewire_mute_operation, required_selector,
+    LiveAction, LiveDocument, MarkupProfile, PendingActivation, PendingRange,
+    PipeWireAudioOperation, PipeWireAudioTarget, PipeWireControlIdentity, PipeWireControlLocator,
+    PipeWireControlRequest, PipeWireControlState, PipeWireDefaultControlRequest,
+    PipeWireDefaultRole, PipeWireDefaultTarget, PipeWireDesiredVolume, PipeWirePeakActionRequest,
+    PipeWirePeakOperation, pipewire_audio_target, pipewire_mute_operation, required_selector,
 };
 use crate::builtin::{BuiltInElementKind, STATE_ATTRIBUTE, ShellAction};
 use crate::{ExperimentalNodeIdentity, NumericValue, RepeatSource, RuntimeError, StateValueFormat};
@@ -30,6 +30,11 @@ impl LiveDocument {
             return Err(RuntimeError::InvalidMutationTarget(
                 "pointer coordinates must be finite".into(),
             ));
+        }
+        // The native input mask is empty for this profile. Do not retain a
+        // pointer or apply hover when a host replays a position on reload.
+        if self.markup == MarkupProfile::StandalonePanel {
+            return Ok(false);
         }
         if x < 0.0 || y < 0.0 {
             return Ok(self.pointer_leave());
@@ -138,7 +143,7 @@ impl LiveDocument {
         &self,
         mut select: impl FnMut(ExperimentalNodeIdentity) -> bool,
     ) -> Result<Option<PendingActivation>, RuntimeError> {
-        if !self.builtins.is_empty() {
+        if !self.uses_legacy_controls() {
             for monitor in self.peak_monitors.values().chain(
                 self.repeats
                     .values()

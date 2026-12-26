@@ -5,6 +5,48 @@ use super::{
 };
 use crate::component::InstantiatedDocument;
 
+/// Native placement and author markup are independent. Only an admitted
+/// standalone entry can opt out of the existing required control contract.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MarkupProfile {
+    RequiredControls,
+    StandalonePanel,
+}
+
+impl MarkupProfile {
+    pub(super) fn primary_action_slot(
+        self,
+        kind: LiveDocumentKind,
+        document: &HtmlDocument,
+        component_actions: &[crate::ComponentActionConsumerRecord],
+    ) -> Result<Option<usize>, RuntimeError> {
+        if self == Self::StandalonePanel {
+            if kind != LiveDocumentKind::Panel {
+                return Err(RuntimeError::InvalidPackage(
+                    "a standalone panel cannot be instantiated as an overlay".into(),
+                ));
+            }
+            return Ok(None);
+        }
+        let mut primary = None;
+        for &(selector, action) in kind.required_selectors() {
+            let slot = required_live_selector(document, selector, action, component_actions)?;
+            if selector == kind.primary_action_selector() {
+                primary = Some(slot);
+            }
+        }
+        let slot = primary.ok_or_else(|| missing_selector(kind.primary_action_selector()))?;
+        Ok(Some(slot))
+    }
+
+    pub(super) fn region_selector(self, kind: LiveDocumentKind) -> &'static str {
+        match self {
+            Self::RequiredControls => kind.region_selector(),
+            Self::StandalonePanel => "[data-htm-surface]",
+        }
+    }
+}
+
 impl LiveDocumentKind {
     // Only the three named overlay controls may be provided by an
     // action-reference consumer instead of an explicit root ID.

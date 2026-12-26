@@ -4,6 +4,9 @@
 
 A panel is a persistent, full-width horizontal bar at the top or bottom of every eligible output.
 
+This page covers manifest panels. See [`HtmlPanel`](HtmlPanel.md) for the
+standalone, click-through HTML form.
+
 ## Usage
 
 ```json

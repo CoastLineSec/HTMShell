@@ -3,6 +3,8 @@
 **Module:** `HTMShell.Elements` | **Kind:** Built-in element | **Declaration:** `data-htm-element="clock-text"`
 
 `clock-text` formats wall-clock time in an ordinary semantic `time` element.
+The same declaration works in a [standalone panel](../HTMShell/HtmlPanel.md)
+or a manifest document. Only the latter supports action buttons.
 
 ## Usage
 

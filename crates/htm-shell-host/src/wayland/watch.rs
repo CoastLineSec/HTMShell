@@ -55,8 +55,9 @@ impl DevelopmentWatch {
         let source = arm(manifest.package_root(), &inputs)?;
         // Close the startup gap between discovering files and installing their
         // directory watches. Never present an unwatched graph.
-        let checked = ValidatedManifest::load_live(manifest.source())
-            .map_err(|e| ShellHostError::Manifest(e.to_string()))?;
+        let checked = manifest
+            .reload_live()
+            .map_err(|e| ShellHostError::entry(manifest, e))?;
         if checked.watch_inputs() != inputs {
             return Err(ShellHostError::Manifest(
                 "package inputs changed during watch startup; retry".into(),
@@ -105,7 +106,10 @@ impl DevelopmentWatch {
             return;
         }
         match self.replace(state) {
-            Ok(generation) => eprintln!("htmshell-live: installed package generation {generation}"),
+            Ok(Some(generation)) => {
+                eprintln!("htmshell-live: installed package generation {generation}")
+            }
+            Ok(None) => {}
             Err(error) => {
                 eprintln!("htmshell-live: reload rejected; keeping current shell: {error}")
             }
@@ -132,12 +136,12 @@ impl DevelopmentWatch {
                     // One bounded retry covers creation just before arm.
                     self.batch.changed(Instant::now());
                 }
-                Err(ShellHostError::Manifest(error.to_string()))
+                Err(ShellHostError::entry(current, error))
             }
         }
     }
 
-    fn replace(&mut self, state: &mut State) -> Result<u64, ShellHostError> {
+    fn replace(&mut self, state: &mut State) -> Result<Option<u64>, ShellHostError> {
         let current = state.active_manifest()?;
         // Directory replacement invalidates the old watch descriptors. Re-arm
         // first, then read. All writes during preparation remain queued.
@@ -146,6 +150,21 @@ impl DevelopmentWatch {
         self.source = arm(current.package_root(), &covered)?;
         let mut manifest = self.read_candidate(current)?;
         let inputs = manifest.watch_inputs();
+        // The standalone entry is the entire configuration. A no-op save
+        // should not retire all documents and reset their Clock subscriptions.
+        // Never make this inference for packages with other inputs.
+        if current.is_standalone()
+            && self.retry.is_none()
+            && inputs.len() == 1
+            && inputs == self.inputs
+            && let ([old], [new]) = (
+                current.manifest().surfaces.as_slice(),
+                manifest.manifest().surfaces.as_slice(),
+            )
+            && old.html() == new.html()
+        {
+            return Ok(None);
+        }
         let mut provisional = None;
         if inputs != covered {
             provisional = Some(arm(current.package_root(), &inputs)?);
@@ -168,7 +187,7 @@ impl DevelopmentWatch {
         }
         self.inputs = inputs;
         self.retry = None;
-        Ok(generation)
+        Ok(Some(generation))
     }
 }
 

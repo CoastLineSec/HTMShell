@@ -51,7 +51,7 @@ impl State {
             let group = self
                 .output_instance_index_by_owner(surface.owner)
                 .map(|index| &self.output_instances[index])
-                .ok_or_else(|| ShellHostError::Manifest("missing output pair".into()))?;
+                .ok_or_else(|| ShellHostError::Manifest("missing output instance".into()))?;
             let template = manifest
                 .surface(&surface.template_id)
                 .ok_or_else(|| ShellHostError::Manifest("missing replacement template".into()))?;
@@ -69,29 +69,13 @@ impl State {
                 width,
                 height,
             )?;
-            runtime.set_instance_context(template.id(), &group.diagnostic_label)?;
-            runtime.activate_state_reference_scopes(
-                group.key.global_name,
-                group.key.generation,
+            group.bind_document(
+                &mut runtime,
+                template,
                 surface.owner,
                 generation,
-            )?;
-            let shared = &group.shared;
-            if surface.kind == SurfaceKind::Panel {
-                runtime.update_panel_state(shared.overlay_open, &shared.last_action)?;
-            } else {
-                runtime
-                    .update_overlay_state(shared.overlay_activation_count, &shared.last_action)?;
-            }
-            apply_surface_bindings(
-                &mut runtime,
-                template.id(),
-                &group.diagnostic_label,
                 surface.scale_state.effective_numerator(),
                 surface.scale_state.profile(),
-                shared.overlay_open,
-                shared.overlay_activation_count,
-                &shared.last_action,
             )?;
             // Wayland button events have no coordinates. Re-hit the new layout
             // without carrying a target or capture over from the old document.

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 #[derive(Debug)]
 pub enum ShellHostError {
     Manifest(String),
+    Html(String),
     Wayland(String),
     MissingGlobal(&'static str),
     MissingPointerCapability,
@@ -20,6 +21,17 @@ pub enum ShellHostError {
 }
 
 impl ShellHostError {
+    pub(crate) fn entry(
+        manifest: &crate::ValidatedManifest,
+        error: htm_runtime::PackageLoadError,
+    ) -> Self {
+        if manifest.is_standalone() {
+            Self::Html(error.html_diagnostic())
+        } else {
+            Self::Manifest(error.to_string())
+        }
+    }
+
     pub(crate) fn wayland(error: impl fmt::Display) -> Self {
         Self::Wayland(error.to_string())
     }
@@ -37,6 +49,7 @@ impl fmt::Display for ShellHostError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Manifest(message) => write!(f, "shell manifest error: {message}"),
+            Self::Html(message) => f.write_str(message),
             Self::Wayland(message) => write!(f, "Wayland error: {message}"),
             Self::MissingGlobal(interface) => {
                 write!(f, "required Wayland global `{interface}` is unavailable")

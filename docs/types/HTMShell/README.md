@@ -1,9 +1,12 @@
 # `HTMShell`
 
-The `HTMShell` module describes the local manifest and its portable layer-shell surfaces, including strict surface-local resources for typed component assignment. Package identity and local dependencies are documented by [`HTMShell.Package`](../HTMShell.Package/README.md).
+The `HTMShell` module describes standalone HTML panels and the layer-shell
+surfaces and resources of local manifests. Package identity and local
+dependencies are documented by [`HTMShell.Package`](../HTMShell.Package/README.md).
 
 ## Types
 
+- [`HtmlPanel`](HtmlPanel.md): One self-contained, click-through panel.
 - [`ShellManifest`](ShellManifest.md): Version 1 compatibility and version 2 package manifest.
 - [`PanelSurface`](PanelSurface.md): Persistent full-width panel at the top or bottom.
 - [`OverlaySurface`](OverlaySurface.md): Output-local transient overlay.

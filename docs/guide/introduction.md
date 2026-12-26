@@ -1,6 +1,13 @@
 # Introduction
 
-An HTMShell package is a local directory with a manifest, HTML documents, CSS, and optional assets:
+Design your desktop like a website. Run it like a native application.
+
+Start with [one HTML file](single-file.md) for a read-only panel with
+embedded CSS and a native clock. Add a manifest when you need an interactive
+panel, an overlay or other services.
+
+An HTMShell package is a local directory with a manifest, HTML documents,
+CSS and optional assets:
 
 ```text
 shell.json

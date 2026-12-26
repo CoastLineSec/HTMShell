@@ -6,11 +6,12 @@ If you know Quickshell, [compare common tasks and limits](from-quickshell.md).
 
 ## Build a shell
 
-1. [Create the first shell](first-shell.md) with a panel and an overlay.
-2. [Arrange the layout](layout.md) with grid and flex.
-3. [Choose surface settings](surfaces.md) for sizing, outputs and scaling.
-4. [Connect state and actions](state-and-actions.md) to HTML controls.
-5. [Edit a running shell](reload-a-shell.md) and recover from an invalid edit.
+1. [Build a clock panel in one HTML file](single-file.md).
+2. [Create a shell package](first-shell.md) with a panel and an overlay.
+3. [Arrange the layout](layout.md) with grid and flex.
+4. [Choose surface settings](surfaces.md) for sizing, outputs and scaling.
+5. [Connect state and actions](state-and-actions.md) to HTML controls.
+6. [Edit a running shell](reload-a-shell.md) and recover from an invalid edit.
 
 ## Reuse and style
 

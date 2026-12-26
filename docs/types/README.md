@@ -11,8 +11,9 @@ Bounded CSS rendering behavior.
 
 ## `HTMShell`
 
-Manifest and surface types.
+HTML entry, manifest and surface types.
 
+- [`HtmlPanel`](HTMShell/HtmlPanel.md)
 - [`ShellManifest`](HTMShell/ShellManifest.md)
 - [`PanelSurface`](HTMShell/PanelSurface.md)
 - [`OverlaySurface`](HTMShell/OverlaySurface.md)

@@ -1,6 +1,7 @@
 # `HTMShell.Elements`
 
 The `HTMShell.Elements` module contains 8 immutable built-in behavior declarations.
+Only `clock-text` is available in a [standalone HTML panel](../HTMShell/HtmlPanel.md).
 
 ## Elements
 

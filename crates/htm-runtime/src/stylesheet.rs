@@ -274,7 +274,7 @@ pub(crate) fn component_inline_style_is_forbidden(css: &str) -> bool {
     forbidden_component_css_token(css).is_some()
 }
 
-fn forbidden_component_css_token(css: &str) -> Option<ComponentCssError> {
+pub(crate) fn forbidden_component_css_token(css: &str) -> Option<ComponentCssError> {
     component_css_token_preflight(css, true)
 }
 

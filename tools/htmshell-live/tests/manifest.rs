@@ -3,10 +3,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn offline_manifest() -> Command {
+    let mut command = offline_command();
+    command.arg("manifest");
+    command
+}
+
+fn offline_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_htmshell-live"));
     // A regression into host startup must never connect to the user's desktop.
     command
-        .arg("manifest")
         .env_remove("WAYLAND_SOCKET")
         .env_remove("WAYLAND_DISPLAY")
         .env("XDG_RUNTIME_DIR", "/dev/null")
@@ -15,6 +20,81 @@ fn offline_manifest() -> Command {
         .env("PIPEWIRE_RUNTIME_DIR", "/dev/null")
         .env_remove("PIPEWIRE_REMOTE");
     command
+}
+
+#[test]
+fn standalone_files_validate_in_isolation_under_arbitrary_names() {
+    let fixture = fixture();
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/single-file");
+    for (file, thickness) in [("clock.html", 40), ("polished-clock.html", 52)] {
+        fs::copy(examples.join(file), fixture.0.join("My desktop.HTML")).unwrap();
+        let output = offline_command()
+            .current_dir(&fixture.0)
+            .args(["My desktop.HTML", "--validate-live"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!(
+                "html_result=valid\nsurface_templates=1\nsurface=bar kind=Panel edge=Top thickness={thickness} reserve_space=true input=passive\n"
+            )
+        );
+    }
+}
+
+#[test]
+fn standalone_errors_precede_desktop_startup_and_never_fall_back_to_a_package() {
+    let fixture = fixture();
+    fs::write(fixture.0.join("shell.json"), "not a manifest").unwrap();
+    fs::write(fixture.0.join("index.html"), "not a panel").unwrap();
+    let check = |args: &[&str], expected| {
+        let output = offline_command()
+            .current_dir(&fixture.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+        assert!(!stderr.contains("shell.json"), "{stderr}");
+        assert!(!stderr.contains("local.standalone"), "{stderr}");
+        assert!(!stderr.contains("package load error"), "{stderr}");
+    };
+    check(&["desktop.html"], "desktop.html");
+    fs::write(
+        fixture.0.join("desktop.html"),
+        "<header id=bar data-htm-surface=panel>\n<button>Update</button></header>",
+    )
+    .unwrap();
+    for flags in [vec![], vec!["--validate-live"], vec!["--watch"]] {
+        check(&[vec!["desktop.html"], flags].concat(), "click-through");
+    }
+    fs::write(
+        fixture.0.join("desktop.html"),
+        "<header id=bar data-htm-surface=panel>\n  <time id=t data-htm-element=clock-text data-htm-format='%'></time></header>",
+    )
+    .unwrap();
+    check(
+        &["desktop.html", "--validate-live"],
+        "desktop.html:2:3 element `#t`: invalid `data-htm-format`",
+    );
+    check(
+        &["desktop.html", "--watch", "--validate-live"],
+        "only option",
+    );
+    check(&["desktop.html", "--exit-after-actions", "1"], "passive");
+    check(
+        &["desktop.html", "--exit-after-battery-updates", "1"],
+        "passive",
+    );
+    check(&["desktop.html", "--validate-only"], "use --validate-live");
+    fs::create_dir(fixture.0.join("folder.html")).unwrap();
+    check(&["folder.html", "--validate-live"], "unknown argument");
 }
 
 #[test]

@@ -21,6 +21,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         return run_pipewire_graph(args.collect());
     }
     let package = PathBuf::from(first);
+    // A legacy directory can itself have an .html suffix. Once admitted,
+    // watch/reload retains the input kind even when the file disappears.
+    if package
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("html"))
+        && !package.is_dir()
+    {
+        return run_entry(package, args, Entry::Html);
+    }
     let mut exit_after_frames = None;
     let mut exit_after_click = false;
     while let Some(argument) = args.next() {
@@ -125,6 +134,20 @@ fn run_manifest(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
             .filter(|path| path != "--validate-live")
             .ok_or("manifest mode requires a path to shell.json")?,
     );
+    run_entry(path, args, Entry::Manifest)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Manifest,
+    Html,
+}
+
+fn run_entry(
+    path: PathBuf,
+    mut args: impl ExactSizeIterator<Item = String>,
+    entry: Entry,
+) -> Result<(), Box<dyn Error>> {
     let option_count = args.len();
     let mut mode = ManifestMode::Run;
     let mut watch = false;
@@ -136,6 +159,20 @@ fn run_manifest(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     let mut exit_after_battery_updates = None;
     while let Some(argument) = args.next() {
         match argument.as_str() {
+            "--validate-only" if entry == Entry::Html => {
+                return Err(
+                    "use --validate-live to check a standalone HTML panel without opening a window"
+                        .into(),
+                );
+            }
+            "--exit-after-actions" | "--exit-after-battery-updates" if entry == Entry::Html => {
+                return Err(
+                    format!("{argument} cannot be triggered by a passive HTML panel").into(),
+                );
+            }
+            "--validate-live" if entry == Entry::Html && option_count != 1 => {
+                return Err("--validate-live must be the only option after the HTML path".into());
+            }
             "--validate-only" => mode = ManifestMode::ValidateOnly,
             "--validate-live" if option_count != 1 => {
                 return Err(
@@ -181,6 +218,12 @@ fn run_manifest(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
                         .parse::<u64>()?,
                 );
             }
+            _ if entry == Entry::Html => {
+                return Err(format!(
+                    "unknown HTML argument: {argument}; use --validate-live or --watch"
+                )
+                .into());
+            }
             _ => return Err(format!("unknown manifest argument: {argument}").into()),
         }
     }
@@ -203,10 +246,29 @@ fn run_manifest(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         return Err("--exit-after-battery-updates must be positive".into());
     }
     let manifest = match mode {
+        _ if entry == Entry::Html => {
+            ValidatedManifest::load_html(&path).map_err(|error| error.html_diagnostic())?
+        }
         ManifestMode::ValidateOnly => ValidatedManifest::load(&path)?,
         ManifestMode::ValidateLive | ManifestMode::Run => ValidatedManifest::load_live(&path)?,
     };
     if mode != ManifestMode::Run {
+        if entry == Entry::Html {
+            println!("html_result=valid");
+            println!("surface_templates={}", manifest.manifest().surfaces.len());
+            for surface in &manifest.manifest().surfaces {
+                if let Some(panel) = surface.panel() {
+                    println!(
+                        "surface={} kind=Panel edge={:?} thickness={} reserve_space={} input=passive",
+                        surface.id(),
+                        panel.edge,
+                        panel.thickness,
+                        panel.reserve_space
+                    );
+                }
+            }
+            return Ok(());
+        }
         println!("manifest_result=valid");
         if mode == ManifestMode::ValidateLive {
             println!("manifest_validation=live");

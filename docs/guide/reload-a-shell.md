@@ -1,5 +1,8 @@
 # Edit a running shell
 
+For a standalone HTML panel, use the [one-file recovery walkthrough](single-file.md#edit-and-recover).
+This page covers manifest packages.
+
 Use a copy of the example files and the [source build prerequisites](running-from-source.md).
 The first command checks the package and both live templates without a
 desktop. The second requires a Wayland session with layer shell. It opens

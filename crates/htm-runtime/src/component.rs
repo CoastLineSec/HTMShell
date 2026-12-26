@@ -3158,9 +3158,31 @@ pub(crate) fn prepare_root_document(
                 "root markup or embedded stylesheet could not be resolved",
             )
         })??;
-    validate_document_depth(&document, owner.id(), logical_path)?;
-    crate::component_action::validate_surface_action_targets(
+    prepare_parsed_root_document(
         &document,
+        logical_path,
+        owner,
+        catalog,
+        resources,
+        Some(capture),
+        surface,
+    )
+}
+
+/// Both package roots and standalone panels lower the checked tree into the
+/// same immutable nodes. A standalone document has no filesystem authority.
+pub(crate) fn prepare_parsed_root_document(
+    document: &HtmlDocument,
+    logical_path: &str,
+    owner: &ResolvedPackage,
+    catalog: &ComponentCatalog,
+    resources: &ComponentResourceCatalog,
+    capture: Option<&mut crate::package::root_resources::Capture<'_>>,
+    surface: RootSurfaceAssignmentContext<'_>,
+) -> Result<PreparedDocument, PackageLoadError> {
+    validate_document_depth(document, owner.id(), logical_path)?;
+    crate::component_action::validate_surface_action_targets(
+        document,
         surface.action_references,
         owner.id(),
         logical_path,
@@ -3188,7 +3210,7 @@ pub(crate) fn prepare_root_document(
         .iter()
         .map(|child| {
             normalize_root_node(
-                &document,
+                document,
                 *child,
                 context,
                 &mut state,
@@ -3199,9 +3221,12 @@ pub(crate) fn prepare_root_document(
     let (stats, logical_instance_paths, referenced_definition_keys, resource_reference_origins) =
         validate_prepared_expansion(&nodes, catalog, resources, logical_path)?;
     Ok(PreparedDocument {
-        root_resources: capture
-            .document(&document)
-            .map_err(|error| error.in_package(owner.id().to_string()).at(logical_path))?,
+        root_resources: match capture {
+            Some(capture) => capture
+                .document(document)
+                .map_err(|error| error.in_package(owner.id().to_string()).at(logical_path))?,
+            None => Arc::default(),
+        },
         logical_path: logical_path.to_owned(),
         nodes: nodes.into(),
         resource_reference_origins: Arc::new(resource_reference_origins),
@@ -7432,6 +7457,17 @@ fn parse_component_html(
     source: &str,
     logical_source: &str,
 ) -> Result<HtmlDocument, PackageLoadError> {
+    parse_checked_html(source, logical_source, None)
+}
+
+type InspectTag<'a> =
+    dyn Fn(&html5ever::tokenizer::Tag, std::ops::Range<usize>) -> Result<(), PackageLoadError> + 'a;
+
+pub(crate) fn parse_checked_html(
+    source: &str,
+    logical_source: &str,
+    inspect: Option<&InspectTag<'_>>,
+) -> Result<HtmlDocument, PackageLoadError> {
     if source.contains('\0') {
         return Err(PackageLoadError::new(
             PackageErrorKind::InvalidComponentInputLiteral,
@@ -7442,6 +7478,7 @@ fn parse_component_html(
 
     struct CheckedSink<'a, S> {
         inner: S,
+        inspect: Option<&'a InspectTag<'a>>,
         source: &'a str,
         input: &'a BufferQueue,
         logical_source: &'a str,
@@ -7486,7 +7523,18 @@ fn parse_component_html(
                         .map(|attribute| attribute.name.local.to_string())
                         .collect()
                 };
-                if let Err(error) = validate_control_attribute_names(tag.name.as_ref(), &names) {
+                if let Err(error) = self
+                    .inspect
+                    .map_or(Ok(()), |inspect| {
+                        let from = self.previous_token_end.get().saturating_sub(1).min(end);
+                        let start = self.source.as_bytes()[from..end]
+                            .iter()
+                            .position(|b| *b == b'<')
+                            .map_or(from, |offset| from + offset);
+                        inspect(tag, start..end)
+                    })
+                    .and_then(|()| validate_control_attribute_names(tag.name.as_ref(), &names))
+                {
                     *self.error.borrow_mut() = Some(error.at(self.logical_source));
                 }
             }
@@ -7543,6 +7591,7 @@ fn parse_component_html(
         let tokenizer = Tokenizer::new(
             CheckedSink {
                 inner: builder,
+                inspect,
                 source,
                 input: &input,
                 logical_source,

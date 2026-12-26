@@ -45,6 +45,7 @@ use crate::stylesheet::{ComponentCssErrorKind, prepare_component_author_styleshe
 
 mod diagnostics;
 pub(crate) mod root_resources;
+mod standalone;
 
 pub const PACKAGE_MANIFEST_FILE: &str = "shell.json";
 pub const MAX_PACKAGE_ID_BYTES: usize = 255;
@@ -594,6 +595,7 @@ pub enum PackageSchemaSource {
     SchemaV1,
     SchemaV2,
     LegacyHeadless,
+    StandaloneHtml,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -668,6 +670,7 @@ pub enum SurfacePreset {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SurfaceTemplate {
+    profile: SurfaceProfile,
     id: String,
     resource_owner: SurfaceResourceOwner,
     resources: Arc<[ComponentResourceDeclaration]>,
@@ -684,7 +687,18 @@ pub struct SurfaceTemplate {
     namespace: String,
 }
 
+/// The native role does not imply the compatibility controls of a package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SurfaceProfile {
+    Package,
+    Standalone(Arc<BTreeMap<String, (usize, usize)>>),
+}
+
 impl SurfaceTemplate {
+    pub fn is_standalone(&self) -> bool {
+        matches!(self.profile, SurfaceProfile::Standalone(_))
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }
@@ -1274,7 +1288,7 @@ fn validate_snapshot_style_scopes(snapshot: &PackageSnapshot) -> Result<(), Pack
     Ok(())
 }
 
-/// Compile typed component routes, and for live publication check both
+/// Compile typed component routes, and for live publication check all
 /// expanded roots using the same inert trees. No live document, provider,
 /// subscription, action dispatch or presentation is created here.
 fn validate_snapshot_runtime_bindings(
@@ -1355,12 +1369,13 @@ fn validate_snapshot_runtime_bindings(
             SurfaceKind::Overlay => crate::LiveDocumentKind::TransientOverlay,
         };
         let live_error = |error: crate::RuntimeError| {
-            PackageLoadError::new(
-                PackageErrorKind::LiveDocumentInvalid,
-                format!("surface `{}` live markup: {error}", surface.id()),
-            )
-            .in_package(snapshot.root_package().id().to_string())
-            .at(prepared.logical_path())
+            let message = match error {
+                crate::RuntimeError::InvalidPackage(detail) if surface.is_standalone() => detail,
+                other => format!("surface `{}` live markup: {other}", surface.id()),
+            };
+            PackageLoadError::new(PackageErrorKind::LiveDocumentInvalid, message)
+                .in_package(snapshot.root_package().id().to_string())
+                .at(prepared.logical_path())
         };
         if validation == Validation::Live {
             crate::adapter::validate_document_limits(&instantiated.document).map_err(live_error)?;
@@ -1370,7 +1385,13 @@ fn validate_snapshot_runtime_bindings(
             &identities,
             crate::ExperimentalDocumentIdentity { serial },
             kind.builtin_surface_kind(),
-            prepared.logical_path(),
+            crate::builtin::DeclarationSource {
+                path: prepared.logical_path(),
+                positions: match &surface.profile {
+                    SurfaceProfile::Package => None,
+                    SurfaceProfile::Standalone(positions) => Some(positions),
+                },
+            },
             &instantiated.input_consumers,
             &instantiated.action_consumers,
         )
@@ -1397,7 +1418,7 @@ fn validate_snapshot_runtime_bindings(
             .in_package(snapshot.root_package().id().to_string())
             .at(prepared.logical_path())
         })?;
-        if validation == Validation::Live {
+        if validation == Validation::Live && !surface.is_standalone() {
             kind.preflight_markup(&instantiated, &builtins)
                 .map_err(live_error)?;
         }
@@ -1417,6 +1438,40 @@ pub struct ValidatedManifest {
 }
 
 impl ValidatedManifest {
+    /// Read and validate one self-contained HTML entry, without contacting
+    /// Wayland or starting providers. No neighbouring manifest is consulted.
+    pub fn load_html(path: impl AsRef<Path>) -> Result<Self, PackageLoadError> {
+        Self::from_candidate(
+            standalone::candidate(path.as_ref())?,
+            Validation::Live,
+            PackageSnapshotGeneration::FIRST,
+        )
+    }
+
+    pub fn is_standalone(&self) -> bool {
+        self.snapshot.root_package().schema_source() == PackageSchemaSource::StandaloneHtml
+    }
+
+    /// Repeat the initial admission under newly installed directory watches.
+    pub fn reload_live(&self) -> Result<Self, PackageLoadError> {
+        self.read_generation(PackageSnapshotGeneration::FIRST)
+    }
+
+    fn read_generation(
+        &self,
+        generation: PackageSnapshotGeneration,
+    ) -> Result<Self, PackageLoadError> {
+        if self.is_standalone() {
+            Self::from_candidate(
+                standalone::candidate(&self.source)?,
+                Validation::Live,
+                generation,
+            )
+        } else {
+            Self::load_for(&self.source, Validation::Live, generation)
+        }
+    }
+
     pub fn load(path: impl AsRef<Path>) -> Result<Self, PackageLoadError> {
         Self::load_for(
             path.as_ref(),
@@ -1438,11 +1493,7 @@ impl ValidatedManifest {
     /// The caller must admit every output before switching to it. Discarding
     /// this value leaves the old snapshot and its generation untouched.
     pub fn prepare_replacement(&self) -> Result<Self, PackageLoadError> {
-        let next = Self::load_for(
-            &self.source,
-            Validation::Live,
-            self.snapshot.generation.next()?,
-        )?;
+        let next = self.read_generation(self.snapshot.generation.next()?)?;
         let package = next.snapshot.root_package().id();
         let incompatible = |message: String| {
             PackageLoadError::new(PackageErrorKind::RootTopologyFailure, message)
@@ -1459,11 +1510,17 @@ impl ValidatedManifest {
                 self.snapshot.root_package().id()
             )));
         }
-        // Both validated topologies contain exactly one panel and one overlay.
-        // Keep their native roles intact. initiallyOpen only seeds new outputs.
+        // Surface IDs are unique at admission. Check both directions, without
+        // assuming a particular number of roles. initiallyOpen seeds new outputs.
+        if self.manifest.surfaces.len() != next.manifest.surfaces.len() {
+            return Err(incompatible(
+                "replacement must preserve all surfaces; restart to change them".into(),
+            ));
+        }
         for surface in &self.manifest.surfaces {
             if !next.surface(surface.id()).is_some_and(|new| {
-                new.kind() == surface.kind()
+                new.is_standalone() == surface.is_standalone()
+                    && new.kind() == surface.kind()
                     && new.outputs() == surface.outputs()
                     && new.panel() == surface.panel()
                     && new.overlay().map(|o| o.keyboard_interactivity)
@@ -1484,18 +1541,33 @@ impl ValidatedManifest {
         generation: PackageSnapshotGeneration,
     ) -> Result<Self, PackageLoadError> {
         let candidate = build_manifest_candidate(&LocalPackageFileSystem, path, false)?;
+        Self::from_candidate(candidate, validation, generation)
+    }
+
+    fn from_candidate(
+        candidate: PackageSnapshotCandidate,
+        validation: Validation,
+        generation: PackageSnapshotGeneration,
+    ) -> Result<Self, PackageLoadError> {
         let snapshot = candidate.prepare(generation, validation)?;
         let root = snapshot.root_package();
-        let source = root.manifest_source.clone().ok_or_else(|| {
-            PackageLoadError::new(
-                PackageErrorKind::ManifestMissing,
-                "manifest snapshot has no root manifest source",
-            )
-        })?;
         let manifest = snapshot.root_manifest.clone().ok_or_else(|| {
             PackageLoadError::new(
                 PackageErrorKind::RootTopologyFailure,
                 "manifest snapshot has no shell topology",
+            )
+        })?;
+        let source = match root.schema_source() {
+            PackageSchemaSource::StandaloneHtml => manifest
+                .surfaces
+                .first()
+                .map(|s| s.canonical_document.clone()),
+            _ => root.manifest_source.clone(),
+        }
+        .ok_or_else(|| {
+            PackageLoadError::new(
+                PackageErrorKind::ManifestMissing,
+                "shell snapshot has no entry source",
             )
         })?;
         Ok(Self {
@@ -2448,6 +2520,7 @@ impl<'a> GraphBuilder<'a> {
             )?;
             let namespace = format!("htmshell-{shell_id}-{id}");
             surfaces.push(SurfaceTemplate {
+                profile: SurfaceProfile::Package,
                 resource_owner: SurfaceResourceOwner::new(package_id.clone(), id.clone()),
                 resources: resources.into(),
                 state_reference_owner,
@@ -5083,6 +5156,7 @@ fn elapsed_us(started: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     mod live_preflight;
+    mod standalone;
     mod watch;
 
     use super::*;

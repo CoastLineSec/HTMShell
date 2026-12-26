@@ -8,7 +8,23 @@
 
 The goal is to make it possible to build panels, launchers, widgets, overlays, notifications, and other shell components using familiar web-style markup and styling without embedding a browser, WebView, Electron, GTK, Qt, or QML.
 
-[First shell](docs/guide/first-shell.md) | [Developer documentation](docs/README.md) | [Type reference](docs/types/README.md)
+[One-file clock](docs/guide/single-file.md) | [Panel and overlay](docs/guide/first-shell.md) | [Developer documentation](docs/README.md) | [Type reference](docs/types/README.md)
+
+## Try a clock panel
+
+With `htmshell-live` installed, run one of the two standalone files in a
+Wayland session with layer shell:
+
+```sh
+htmshell-live examples/single-file/clock.html
+```
+
+The [minimal clock](examples/single-file/clock.html) centers local time in a
+click-through bar. [Meridian](examples/single-file/polished-clock.html)
+adds the date, UTC and a gradient. Each file contains its own CSS. No
+manifest or accompanying files are needed. Stop with Ctrl+C.
+See [running from source](docs/guide/running-from-source.md#run-a-single-html-file)
+if you haven't installed the executable.
 
 ## Vision
 
@@ -40,8 +56,9 @@ Wayland compositor
 
 Feature and documentation [parity with Quickshell](docs/guide/from-quickshell.md) is a goal. HTMShell does
 not run Quickshell configurations. The authoring API, runtime, and supported
-CSS profile are experimental. A shell defines one full-width panel and one
-overlay per eligible output. Choose the [top or bottom edge](docs/guide/surfaces.md#panels)
+CSS profile are experimental. A standalone HTML file defines one read-only
+panel per eligible output. A manifest adds an interactive panel and overlay
+pair in place of the standalone panel. Choose the [top or bottom edge](docs/guide/surfaces.md#panels)
 for all panels. An overlay can opt into [keyboard navigation](docs/guide/surfaces.md#keyboard-navigation)
 for its action buttons without taking exclusive focus.
 

@@ -1,4 +1,7 @@
-# Create the first shell
+# Create a panel and overlay package
+
+If you just want a clock, start with [one HTML file](single-file.md).
+This walkthrough adds controls and a separate overlay.
 
 The tracked [`examples/static-panel`](../../examples/static-panel/shell.json) package provides a panel, an overlay, CSS, and local PNG and SVG assets.
 

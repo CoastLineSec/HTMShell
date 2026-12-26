@@ -1,6 +1,7 @@
 # Local packages
 
-HTMShell loads a shell from a local, read-only package graph. A graph contains one root `shell` package and zero or more `library` packages. The complete graph is validated before any live surface is instantiated.
+For a passive panel with no dependencies, see [single-file authoring](single-file.md).
+For a manifest shell, HTMShell loads a local, read-only package graph. A graph contains one root `shell` package and zero or more `library` packages. The complete graph is validated before any live surface is instantiated.
 
 Package loading is offline. Manifests cannot select network locations, global package search roots, registries, environment expansions, or renderer backends.
 

@@ -1707,16 +1707,34 @@ pub(crate) struct BuiltInElementIndex {
     summary: BuiltInElementSummary,
 }
 
+/// Optional locations point into the authored file, never the expanded DOM.
+pub(crate) struct DeclarationSource<'a> {
+    pub path: &'a str,
+    pub positions: Option<&'a BTreeMap<String, (usize, usize)>>,
+}
+
+impl DeclarationSource<'_> {
+    fn context(&self, id: Option<&str>) -> String {
+        if let Some(id) = id
+            && let Some((line, column)) = self.positions.and_then(|positions| positions.get(id))
+        {
+            return declaration_context(&format!("{}:{line}:{column}", self.path), Some(id));
+        }
+        declaration_context(self.path, id)
+    }
+}
+
 impl BuiltInElementIndex {
     pub(crate) fn discover(
         document: &HtmlDocument,
         identities: &IdentityRegistry,
         document_generation: ExperimentalDocumentIdentity,
         surface_kind: BuiltInSurfaceKind,
-        source: &str,
+        origin: DeclarationSource<'_>,
         component_input_consumers: &[ComponentInputConsumerRecord],
         component_action_consumers: &[ComponentActionConsumerRecord],
     ) -> Result<Self, RuntimeError> {
+        let source = origin.path;
         ensure_registry_valid()?;
         let mut elements = BTreeMap::new();
         let mut text_bindings: BTreeMap<StateBindingKey, Vec<String>> = BTreeMap::new();
@@ -1784,7 +1802,7 @@ impl BuiltInElementIndex {
             let Some(kind_name) = element.attr(LocalName::from(ELEMENT_ATTRIBUTE)) else {
                 continue;
             };
-            let context = declaration_context(source, element.attr(local_name!("id")));
+            let context = origin.context(element.attr(local_name!("id")));
             let kind = BuiltInElementKind::parse(kind_name).ok_or_else(|| {
                 invalid_declaration(&context, format!("unknown built-in element `{kind_name}`"))
             })?;
@@ -5293,7 +5311,10 @@ mod tests {
             &identities,
             ExperimentalDocumentIdentity { serial: 9 },
             kind,
-            "fixture.html",
+            DeclarationSource {
+                path: "fixture.html",
+                positions: None,
+            },
             &[],
             &[],
         )

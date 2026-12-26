@@ -145,7 +145,7 @@ fn gpu_preparation_damages_the_scrolled_view_once_per_batch() {
         .unwrap();
     assert_eq!(next.prior_scene_revision(), Some(first_revision));
     assert_eq!(next.input_regions, input);
-    assert_eq!(next.interactive_region.y, 20.0);
+    assert_eq!(next.interactive_region.as_ref().unwrap().y, 20.0);
     assert!(next.damage_estimate.y <= 40.0);
     assert!(next.damage_estimate.y + next.damage_estimate.height >= 40.0);
     live.accept_gpu_frame(next);

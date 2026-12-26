@@ -1,6 +1,76 @@
 //! Offscreen checks. Hardware cases are opt-in and serial. No compositor or service access.
 use super::*;
 
+#[test]
+#[ignore = "requires a physical Vulkan or GLES adapter; run serially"]
+fn hardware_standalone_clock_examples_repaint_and_sleep() {
+    let mut gpu = VelloOffscreenRenderer::new(false).unwrap();
+    assert_ne!(gpu.info().device_type, "Cpu");
+    eprintln!("standalone clock adapter={:?}", gpu.info());
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/single-file");
+    for (owner, file, scale) in [(51, "clock.html", 120), (52, "polished-clock.html", 150)] {
+        let entry = crate::ValidatedManifest::load_html(examples.join(file)).unwrap();
+        let panel = entry.surface("bar").unwrap();
+        let height = panel.panel().unwrap().thickness;
+        let mut live = LiveDocument::load_surface_snapshot(
+            entry.snapshot().clone(),
+            panel,
+            LiveDocumentKind::Panel,
+            1280,
+            height,
+        )
+        .unwrap();
+        let request = crate::LiveRenderRequest::new(1280, height, scale).unwrap();
+        let mut cpu = CpuRenderSession::default();
+        let mut previous = None;
+        let clocks = live.clock_declarations();
+        for minute in ["09", "10", "11"] {
+            let time = format!("12:{minute}");
+            let datetime = format!("2026-12-24T{time}:00+00:00");
+            for clock in &clocks {
+                let label = if clock.id.html_id == "local-date" {
+                    "Thu, Dec 24"
+                } else {
+                    &time
+                };
+                live.apply_clock_output(&clock.id, label, &datetime, true)
+                    .unwrap();
+            }
+            let frame = live
+                .prepare_gpu_pending_for(request, owner, 1)
+                .unwrap()
+                .unwrap();
+            assert!(frame.input_regions.is_empty() && frame.interactive_region.is_none());
+            let reference = cpu.render_prepared_cpu(frame.prepared()).unwrap().pixels;
+            let actual = render_gpu_frame(&mut gpu, &frame);
+            assert_tolerant_pixels(&reference, &actual, 4, 5.0);
+            if let Some(prior) = previous.replace(actual) {
+                let now = previous.as_ref().unwrap();
+                let width = frame.buffer_width as usize;
+                assert!(
+                    prior
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(now.as_chunks::<4>().0)
+                        .enumerate()
+                        .any(|(i, (a, b))| {
+                            (width / 3..2 * width / 3).contains(&(i % width))
+                                && a[0].abs_diff(b[0]) > 50
+                        }),
+                    "{file}: the central clock must actually repaint"
+                );
+            }
+            live.accept_gpu_frame(frame);
+            assert!(
+                live.prepare_gpu_pending_for(request, owner, 1)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+}
+
 fn check_range_thumb_updates(mut paint: impl FnMut(&crate::LiveGpuPreparedFrame) -> Vec<u8>) {
     use super::super::partial::{DamageRenderDecision, select_damage_work};
 

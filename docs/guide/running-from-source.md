@@ -31,7 +31,8 @@ cargo build -p htm-headless --locked
 ```
 
 Running native surfaces additionally requires a Wayland compositor with layer
-shell, an ARGB8888 shared-memory buffer format and a seat with a pointer.
+shell and an ARGB8888 shared-memory buffer format. Interactive shells need
+a seat with a pointer; a standalone HTML panel does not.
 Install the libxkbcommon runtime for [overlay keyboard navigation](surfaces.md#keyboard-navigation)
 and the full workspace tests. The host loads it dynamically for opted-in
 overlays. A pointer-only session does not need it.
@@ -77,6 +78,34 @@ From the repository root:
 ```sh
 cargo build --workspace --locked
 ```
+
+## Run a single HTML file
+
+Check a [self-contained panel](single-file.md) from the repository root.
+This command needs no running compositor:
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  examples/single-file/clock.html --validate-live
+```
+
+Look for `html_result=valid`, `surface_templates=1` and `input=passive`.
+To open it in a Wayland session, run:
+
+```sh
+cargo run -p htmshell-live --release --locked -- examples/single-file/clock.html
+```
+
+Use `examples/single-file/polished-clock.html` for a design with local
+time, date and UTC. Substitute your own `desktop.html` to work on a copy.
+Pass `--watch` after the filename to [reload edits](single-file.md#edit-and-recover).
+Stop with Ctrl+C. Do not add `manifest` before an HTML entry.
+
+For a short check, standalone HTML also supports
+[automatic exit](#automatic-exit-checks) after initial frames, output
+events, scale changes or Clock updates. The action and battery options
+require a manifest shell. An exit threshold is not a timeout: for example,
+a panel with no clock cannot reach an expected Clock update.
 
 ## Local install and rollback
 
@@ -275,7 +304,7 @@ If no Wayland display is available, startup fails with a Wayland connection erro
 
 See [create the first shell](first-shell.md) for the package files.
 
-## Examples without a manifest
+## Directory examples without a manifest
 
 Use the directory itself for these examples. The first two render headlessly
 and write artifacts to the example's `output/` directory:

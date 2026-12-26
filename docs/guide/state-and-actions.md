@@ -1,6 +1,8 @@
 # State and actions
 
-HTMShell attaches typed behavior to ordinary HTML through 8 built-in declarations. Root declarations outside repeats require a unique, nonempty HTML `id`; component-local consumers instead use internal generation-safe identities.
+Manifest shells attach typed behavior to ordinary HTML through 8 built-in declarations. Root declarations outside repeats require a unique, nonempty HTML `id`; component-local consumers instead use internal generation-safe identities.
+
+A [standalone panel](single-file.md) supports only `clock-text` and has no actions.
 
 ## Text state
 

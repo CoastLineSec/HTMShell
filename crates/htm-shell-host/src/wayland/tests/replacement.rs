@@ -122,7 +122,7 @@ fn replacement_rejects_removed_output_and_retired_snapshot() {
 fn replacement_preserves_open_state_and_activations_but_drops_a_press() {
     let (fixture, mut state) = recovery_fixture(true, 0, 0);
     output(&mut state, 11);
-    let overlay = state.output_instances[0].overlay_owner;
+    let overlay = state.output_instances[0].overlay_owner.unwrap();
     let index = state.surface_index_by_owner(overlay).unwrap();
     state.output_instances[0].shared.overlay_activation_count = 7;
     state.pointer_focus = Some(overlay);
@@ -130,7 +130,7 @@ fn replacement_preserves_open_state_and_activations_but_drops_a_press() {
     state.surfaces[index].mapped = true;
     let runtime = state.surfaces[index].runtime.as_mut().unwrap();
     runtime.set_viewport(620, 480).unwrap();
-    let rect = runtime.snapshot().unwrap().action_bounds;
+    let rect = runtime.snapshot().unwrap().action_bounds.unwrap();
     assert!(rect.width > 0. && rect.height > 0.);
     runtime
         .pointer_move(
@@ -211,14 +211,14 @@ fn replacement_rehits_the_focused_point_not_the_previous_button() {
     let (fixture, mut state) = recovery_fixture(true, 0, 0);
     output(&mut state, 11);
     output(&mut state, 12);
-    let owner = state.output_instances[0].overlay_owner;
+    let owner = state.output_instances[0].overlay_owner.unwrap();
     let index = state.surface_index_by_owner(owner).unwrap();
     state.pointer_focus = Some(owner);
     state.surfaces[index].configures.receive(620, 480);
     state.surfaces[index].mapped = true;
     let live = state.surfaces[index].runtime.as_mut().unwrap();
     live.set_viewport(620, 480).unwrap();
-    let rect = live.snapshot().unwrap().action_bounds;
+    let rect = live.snapshot().unwrap().action_bounds.unwrap();
     let (x, y) = (
         f64::from(rect.x + rect.width * 0.5),
         f64::from(rect.y + rect.height * 0.5),
@@ -275,6 +275,75 @@ fn drive(watch: &mut DevelopmentWatch, state: &mut State) {
     let wait = watch.timeout(time).expect("an input changed");
     assert!(wait <= std::time::Duration::from_millis(75));
     watch.reload_if_due(state, time + wait);
+}
+
+#[test]
+fn standalone_watch_tracks_only_the_entry_and_recovers_without_a_companion() {
+    use super::standalone::{HTML, options};
+
+    let (fixture, options) = options();
+    let path = fixture.0.join("desktop.html");
+    let (mut state, mut watch) = start_watch(options);
+    output(&mut state, 19);
+    let active = serials(&state);
+    let owners = |state: &State| state.surfaces.iter().map(|s| s.owner).collect::<Vec<_>>();
+    let initial_owners = owners(&state);
+    assert_eq!(active.len(), 2);
+    assert_ne!(active[0], active[1]);
+    let clock_generation = state.clock.summary().generation;
+    std::fs::write(fixture.0.join("shell.json"), "not a manifest").unwrap();
+    watch.on_events(PollFlags::IN, Instant::now()).unwrap();
+    assert_eq!(watch.timeout(Instant::now()), None);
+
+    let tmp = fixture.0.join("save.tmp");
+    std::fs::write(&tmp, HTML).unwrap();
+    std::fs::rename(&tmp, &path).unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(generation(&state), 1);
+    assert_eq!(serials(&state), active);
+    assert_eq!(state.clock.summary().generation, clock_generation);
+
+    std::fs::remove_file(&path).unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(serials(&state), active);
+    for bad in [
+        HTML.replace("%H:%M", "%"),
+        HTML.replace("id=\"bar\"", "id=\"other\""),
+        HTML.replace("<header", r#"<header data-htm-thickness="80""#),
+        HTML.replace("</header>", "<button>Ignored?</button></header>"),
+    ] {
+        std::fs::write(&path, bad).unwrap();
+        drive(&mut watch, &mut state);
+        assert_eq!(generation(&state), 1);
+        assert_eq!(serials(&state), active);
+        assert_eq!(state.clock.summary().generation, clock_generation);
+        assert_eq!(state.clock.declaration_count(), 2);
+    }
+    let fixed = HTML
+        .replace("%H:%M", "%H:%M:%S")
+        .replace("#162233", "#224466");
+    std::fs::write(&tmp, fixed).unwrap();
+    std::fs::rename(&tmp, &path).unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(generation(&state), 2);
+    assert_eq!(owners(&state), initial_owners);
+    assert!(serials(&state).iter().all(|id| !active.contains(id)));
+    assert_eq!(state.clock.declaration_count(), 2);
+    assert_eq!(state.clock.summary().timer_descriptors, 1);
+    for surface in &state.surfaces {
+        let runtime = surface.runtime.as_ref().unwrap();
+        assert_eq!(runtime.element_text("clock").unwrap().len(), 8);
+        assert!(surface.scheduler.dirty());
+        assert_eq!(surface.role_generation, 1);
+    }
+    let static_only = r#"<!doctype html><header id="bar" data-htm-surface="panel">Hello</header>"#;
+    std::fs::write(&path, static_only).unwrap();
+    drive(&mut watch, &mut state);
+    assert_eq!(generation(&state), 3);
+    assert_eq!(owners(&state), initial_owners);
+    assert_eq!(state.clock.subscriber_count(), 0);
+    assert!(state.clock.poll_fd().is_none());
+    assert_eq!(watch.timeout(Instant::now()), None);
 }
 
 #[test]

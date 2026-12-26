@@ -10,9 +10,7 @@ use crate::ShellHostError;
 use crate::buffer::{BufferData, BufferPoolStats, ShmBufferPool};
 use crate::clock::{ClockService, ClockServiceSummary, ClockUpdate};
 use crate::lifecycle::LayerLifecycle;
-use crate::manifest::{
-    PanelEdge, PanelTemplate, SurfaceKind as ManifestSurfaceKind, ValidatedManifest,
-};
+use crate::manifest::{PanelEdge, PanelTemplate, SurfaceTemplate, ValidatedManifest};
 use crate::output::{OutputCatalog, OutputEligibility, OutputKey};
 use crate::pipewire::{PipeWireDemand, PipeWireSnapshot, PipeWireSource, duration_to_timespec};
 use crate::power::{
@@ -597,13 +595,27 @@ enum SessionOptions {
 
 impl SessionOptions {
     // Rust callers may supply a package-only manifest. Refuse an invalid
-    // pair before run_session connects or constructs any host state.
+    // surface set before run_session connects or constructs any host state.
     fn for_manifest(options: ManifestHostOptions) -> Result<Self, ShellHostError> {
         options
             .manifest
             .validate_for_live()
             .map_err(|error| ShellHostError::Manifest(error.to_string()))?;
+        if options.manifest.is_standalone()
+            && (options.exit_after_actions.is_some()
+                || options.exit_after_battery_updates.is_some())
+        {
+            return Err(ShellHostError::Manifest(
+                "passive HTML panels cannot trigger action or battery exit conditions".into(),
+            ));
+        }
         Ok(Self::Manifest(options))
+    }
+
+    // Standalone HTML currently admits only passive panels. The compositor
+    // receives an empty input region; do not bind a seat for this profile.
+    fn needs_input(&self) -> bool {
+        !matches!(self, Self::Manifest(options) if options.manifest.is_standalone())
     }
 }
 
@@ -652,11 +664,62 @@ struct OutputShellInstance {
     key: OutputKey,
     diagnostic_label: String,
     panel_owner: u64,
-    overlay_owner: u64,
+    overlay_owner: Option<u64>,
     shared: SharedShellState,
     created_at: Instant,
     output_ready_us: u64,
     first_panel_frame_us: u64,
+}
+
+impl OutputShellInstance {
+    fn require_overlay(&self) -> Result<u64, ShellHostError> {
+        self.overlay_owner
+            .ok_or_else(|| ShellHostError::Manifest("this output has no declared overlay".into()))
+    }
+
+    fn owners(&self) -> impl Iterator<Item = u64> {
+        std::iter::once(self.panel_owner).chain(self.overlay_owner)
+    }
+
+    // Initial admission and watched replacement bind the same output-local
+    // context. Only paired legacy shells have overlay state to publish.
+    fn bind_document(
+        &self,
+        runtime: &mut LiveDocument,
+        template: &SurfaceTemplate,
+        owner: u64,
+        generation: u64,
+        scale_numerator: u32,
+        profile: PresentationProfile,
+    ) -> Result<(), ShellHostError> {
+        runtime.set_instance_context(template.id(), &self.diagnostic_label)?;
+        runtime.activate_state_reference_scopes(
+            self.key.global_name,
+            self.key.generation,
+            owner,
+            generation,
+        )?;
+        if self.overlay_owner.is_none() {
+            return Ok(());
+        }
+        let shared = &self.shared;
+        if template.panel().is_some() {
+            runtime.update_panel_state(shared.overlay_open, &shared.last_action)?;
+        } else {
+            runtime.update_overlay_state(shared.overlay_activation_count, &shared.last_action)?;
+        }
+        apply_surface_bindings(
+            runtime,
+            template.id(),
+            &self.diagnostic_label,
+            scale_numerator,
+            profile,
+            shared.overlay_open,
+            shared.overlay_activation_count,
+            &shared.last_action,
+        )?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -671,11 +734,11 @@ struct RequiredGlobals {
 }
 
 impl RequiredGlobals {
-    fn validate(self, require_output: bool) -> Result<(), ShellHostError> {
+    fn validate(self, require_output: bool, require_input: bool) -> Result<(), ShellHostError> {
         for (present, interface) in [
             (self.compositor, "wl_compositor"),
             (self.shm, "wl_shm"),
-            (self.seat, "wl_seat"),
+            (!require_input || self.seat, "wl_seat"),
             (self.layer_shell, "zwlr_layer_shell_v1"),
         ] {
             if !present {
@@ -685,7 +748,7 @@ impl RequiredGlobals {
         if !self.argb8888 {
             return Err(ShellHostError::UnsupportedShmFormat);
         }
-        if !self.pointer {
+        if require_input && !self.pointer {
             return Err(ShellHostError::MissingPointerCapability);
         }
         if require_output && !self.output {
@@ -1083,7 +1146,7 @@ impl State {
             pointer: self.pointer.is_some(),
             layer_shell: self.layer_shell.is_some(),
         }
-        .validate(require_output)
+        .validate(require_output, self.options.needs_input())
     }
 
     fn fractional_available(&self) -> bool {
@@ -1973,132 +2036,94 @@ impl State {
             .find(|bound| bound.key == key)
             .map(|bound| elapsed_us(bound.advertised_at))
             .unwrap_or_default();
-        let panel = options
-            .manifest
-            .manifest()
-            .surfaces
+        let templates = &options.manifest.manifest().surfaces;
+        let panel = templates
             .iter()
-            .find(|surface| surface.kind() == ManifestSurfaceKind::Panel)
-            .cloned()
+            .find(|s| s.panel().is_some())
             .ok_or_else(|| ShellHostError::Manifest("panel template is missing".into()))?;
-        let overlay = options
-            .manifest
-            .manifest()
-            .surfaces
-            .iter()
-            .find(|surface| surface.kind() == ManifestSurfaceKind::Overlay)
-            .cloned()
-            .ok_or_else(|| ShellHostError::Manifest("overlay template is missing".into()))?;
-        self.next_surface_owner = self.next_surface_owner.saturating_add(1);
-        let panel_owner = self.next_surface_owner;
-        self.next_surface_owner = self.next_surface_owner.saturating_add(1);
-        let overlay_owner = self.next_surface_owner;
-        self.next_instance_generation = self.next_instance_generation.saturating_add(1);
-        let panel_generation = self.next_instance_generation;
-        let overlay_initially_open = overlay
-            .overlay()
-            .ok_or_else(|| ShellHostError::Manifest("overlay preset is invalid".into()))?
-            .initially_open;
-        let panel_preset = panel
-            .panel()
-            .ok_or_else(|| ShellHostError::Manifest("panel preset is invalid".into()))?;
-        let mut panel_runtime = LiveDocument::load_surface_snapshot(
-            Arc::clone(options.manifest.snapshot()),
-            &panel,
-            LiveDocumentKind::Panel,
-            1,
-            panel_preset.thickness,
-        )?;
-        panel_runtime.set_instance_context(panel.id(), &diagnostic_label)?;
-        panel_runtime.activate_state_reference_scopes(
-            key.global_name,
-            key.generation,
-            panel_owner,
-            panel_generation,
-        )?;
-        panel_runtime.update_panel_state(overlay_initially_open, "Ready")?;
-        apply_surface_bindings(
-            &mut panel_runtime,
-            panel.id(),
-            &diagnostic_label,
-            LIVE_SCALE_DENOMINATOR,
-            PresentationProfile::Scale1,
-            overlay_initially_open,
-            0,
-            "Ready",
-        )?;
-        self.next_instance_generation = self.next_instance_generation.saturating_add(1);
-        let overlay_generation = self.next_instance_generation;
-        let mut overlay_runtime = LiveDocument::load_surface_snapshot(
-            Arc::clone(options.manifest.snapshot()),
-            &overlay,
-            LiveDocumentKind::TransientOverlay,
-            1,
-            1,
-        )?;
-        overlay_runtime.set_instance_context(overlay.id(), &diagnostic_label)?;
-        overlay_runtime.activate_state_reference_scopes(
-            key.global_name,
-            key.generation,
-            overlay_owner,
-            overlay_generation,
-        )?;
-        overlay_runtime.update_overlay_state(0, "Ready")?;
-        apply_surface_bindings(
-            &mut overlay_runtime,
-            overlay.id(),
-            &diagnostic_label,
-            LIVE_SCALE_DENOMINATOR,
-            PresentationProfile::Scale1,
-            overlay_initially_open,
-            0,
-            "Ready",
-        )?;
-        self.stage_surface_for_output(
-            SurfaceKind::Panel,
-            panel_owner,
+        let overlay = templates.iter().find(|s| s.overlay().is_some());
+        let overlay_open = overlay
+            .and_then(SurfaceTemplate::overlay)
+            .is_some_and(|preset| preset.initially_open);
+        let mut allocate_owner = || {
+            self.next_surface_owner = self
+                .next_surface_owner
+                .checked_add(1)
+                .ok_or_else(|| ShellHostError::Manifest("surface owner exhausted".into()))?;
+            Ok::<_, ShellHostError>(self.next_surface_owner)
+        };
+        let mut instance = OutputShellInstance {
             key,
-            options.manifest.package_root().to_path_buf(),
-            Some(panel.document().to_path_buf()),
-            panel.id(),
-            panel.namespace(),
-            Some((panel.id().into(), diagnostic_label.clone())),
-            true,
-            Some(panel_preset.clone()),
-        )
-        .instance_generation = panel_generation;
-        self.stage_surface_for_output(
-            SurfaceKind::Overlay,
-            overlay_owner,
-            key,
-            options.manifest.package_root().to_path_buf(),
-            Some(overlay.document().to_path_buf()),
-            overlay.id(),
-            overlay.namespace(),
-            Some((overlay.id().into(), diagnostic_label.clone())),
-            overlay_initially_open,
-            None,
-        )
-        .instance_generation = overlay_generation;
+            diagnostic_label,
+            panel_owner: allocate_owner()?,
+            overlay_owner: overlay.map(|_| allocate_owner()).transpose()?,
+            shared: SharedShellState {
+                overlay_open,
+                last_action: "Ready".into(),
+                ..SharedShellState::default()
+            },
+            created_at: Instant::now(),
+            output_ready_us,
+            first_panel_frame_us: 0,
+        };
 
-        // Stage the roles without installing either document. An initial
-        // bufferless commit cannot present a frame, and a failed stage must
-        // not reconcile provider demand for documents that never went live.
-        let roles = create_role(self, panel_owner).and_then(|_| {
-            if overlay_initially_open {
-                create_role(self, overlay_owner)?;
-            }
-            Ok(())
-        });
-        if let Err(error) = roles {
-            self.remove_surface_owner(overlay_owner);
-            self.remove_surface_owner(panel_owner);
-            return Err(error);
+        // Prepare every declared document before creating any Wayland role.
+        // Keep panel-first ordering even if the manifest sorts by template id.
+        let mut documents = Vec::with_capacity(templates.len());
+        for (owner, template) in instance.owners().zip(std::iter::once(panel).chain(overlay)) {
+            let kind = if template.panel().is_some() {
+                SurfaceKind::Panel
+            } else {
+                SurfaceKind::Overlay
+            };
+            self.next_instance_generation = self
+                .next_instance_generation
+                .checked_add(1)
+                .ok_or_else(|| ShellHostError::Manifest("document generation exhausted".into()))?;
+            let generation = self.next_instance_generation;
+            let mut runtime = LiveDocument::load_surface_snapshot(
+                Arc::clone(options.manifest.snapshot()),
+                template,
+                kind.document_kind(),
+                1,
+                template.panel().map_or(1, |panel| panel.thickness),
+            )?;
+            instance.bind_document(
+                &mut runtime,
+                template,
+                owner,
+                generation,
+                LIVE_SCALE_DENOMINATOR,
+                PresentationProfile::Scale1,
+            )?;
+            documents.push((owner, template, kind, generation, runtime));
         }
-        for (owner, runtime) in [
-            (panel_owner, panel_runtime),
-            (overlay_owner, overlay_runtime),
-        ] {
+        for &(owner, template, kind, generation, _) in &documents {
+            self.stage_surface_for_output(
+                kind,
+                owner,
+                key,
+                options.manifest.package_root().to_path_buf(),
+                Some(template.document().to_path_buf()),
+                template.id(),
+                template.namespace(),
+                Some((template.id().into(), instance.diagnostic_label.clone())),
+                kind == SurfaceKind::Panel || overlay_open,
+                template.panel().cloned(),
+            )
+            .instance_generation = generation;
+        }
+        // A bufferless role cannot present a frame. Don't install provider
+        // demand until every initially mapped role has been staged.
+        for &(owner, _, kind, _, _) in &documents {
+            if (kind == SurfaceKind::Panel || overlay_open)
+                && let Err(error) = create_role(self, owner)
+            {
+                self.remove_output_surfaces(&instance);
+                return Err(error);
+            }
+        }
+        for (owner, _, _, _, runtime) in documents {
             let index = self
                 .surface_index_by_owner(owner)
                 .expect("staged surface must exist");
@@ -2106,34 +2131,19 @@ impl State {
             self.surfaces[index].package_snapshot = Some(Arc::clone(options.manifest.snapshot()));
         }
         if let Err(error) = self.reconcile_runtime_providers() {
-            self.remove_surface_owner(overlay_owner);
-            self.remove_surface_owner(panel_owner);
+            self.remove_output_surfaces(&instance);
             self.reconcile_after_surface_removal();
             return Err(error);
         }
-        self.output_instances.push(OutputShellInstance {
-            key,
-            diagnostic_label,
-            panel_owner,
-            overlay_owner,
-            shared: SharedShellState {
-                overlay_open: overlay_initially_open,
-                last_action: "Ready".into(),
-                ..SharedShellState::default()
-            },
-            created_at: Instant::now(),
-            output_ready_us,
-            first_panel_frame_us: 0,
-        });
+        instance.created_at = Instant::now();
+        self.output_instances.push(instance);
         self.output_instances.sort_by_key(|instance| instance.key);
         self.output_additions = self.output_additions.saturating_add(1);
         if self.first_output_instance_us == 0 {
             self.first_output_instance_us = elapsed_us(self.started);
         }
         self.peak_output_instances = self.peak_output_instances.max(self.output_instances.len());
-        self.peak_runtime_documents = self
-            .peak_runtime_documents
-            .max(self.output_instances.len().saturating_mul(2));
+        self.peak_runtime_documents = self.peak_runtime_documents.max(self.surfaces.len());
         self.maybe_stop_after_output_events();
         Ok(())
     }
@@ -2156,6 +2166,13 @@ impl State {
         }
     }
 
+    fn remove_output_surfaces(&mut self, instance: &OutputShellInstance) {
+        if let Some(owner) = instance.overlay_owner {
+            self.remove_surface_owner(owner);
+        }
+        self.remove_surface_owner(instance.panel_owner);
+    }
+
     fn destroy_output_instance(&mut self, key: OutputKey) {
         let started = Instant::now();
         let Some(index) = self
@@ -2166,8 +2183,7 @@ impl State {
             return;
         };
         let instance = self.output_instances.remove(index);
-        self.remove_surface_owner(instance.overlay_owner);
-        self.remove_surface_owner(instance.panel_owner);
+        self.remove_output_surfaces(&instance);
         self.reconcile_after_surface_removal();
         self.last_output_teardown_us = elapsed_us(started);
     }
@@ -2181,7 +2197,7 @@ impl State {
                 key.global_name, key.generation, surface.owner
             );
             // Like a compositor-closed role, a rejected role must not leave
-            // an incomplete output pair or a live document behind.
+            // an incomplete output group or a live document behind.
             self.destroy_output_instance(key);
         } else {
             self.fail(reason);
@@ -3283,6 +3299,7 @@ impl State {
         let was_mapped = self.surfaces[index].mapped;
         let manifest_shared = self
             .output_instance_index_by_owner(owner)
+            .filter(|&group| self.output_instances[group].overlay_owner.is_some())
             .map(|group| self.output_instances[group].shared.clone());
         let shm = self
             .shm
@@ -4087,7 +4104,7 @@ impl State {
     fn output_instance_index_by_owner(&self, owner: u64) -> Option<usize> {
         self.output_instances
             .iter()
-            .position(|instance| instance.panel_owner == owner || instance.overlay_owner == owner)
+            .position(|instance| instance.owners().any(|id| id == owner))
     }
 
     fn handle_manifest_action(
@@ -4099,11 +4116,12 @@ impl State {
             .output_instance_index_by_owner(owner)
             .ok_or_else(|| ShellHostError::Wayland(format!("surface instance {owner} is stale")))?;
         let instance = &self.output_instances[group_index];
+        let overlay_owner = instance.require_overlay()?;
         validate_manifest_action_source(
             &action,
             owner,
             instance.panel_owner,
-            instance.overlay_owner,
+            overlay_owner,
             instance.shared.overlay_open,
         )
         .map_err(|message| ShellHostError::Wayland(message.into()))?;
@@ -4119,7 +4137,7 @@ impl State {
                 self.close_manifest_overlay(group_index, "Closed from overlay")?;
             }
             LiveAction::ActivateOverlay => {
-                let (count, action, overlay_owner, panel_owner) = {
+                let (count, action, panel_owner) = {
                     let instance = &mut self.output_instances[group_index];
                     instance.shared.overlay_activation_count =
                         instance.shared.overlay_activation_count.saturating_add(1);
@@ -4127,7 +4145,6 @@ impl State {
                     (
                         instance.shared.overlay_activation_count,
                         instance.shared.last_action.clone(),
-                        instance.overlay_owner,
                         instance.panel_owner,
                     )
                 };
@@ -4218,9 +4235,9 @@ impl State {
             return Ok(());
         }
         let instance = &mut self.output_instances[group_index];
+        let overlay_owner = instance.require_overlay()?;
         instance.shared.overlay_open = true;
         instance.shared.last_action = action.into();
-        let overlay_owner = instance.overlay_owner;
         let panel_owner = instance.panel_owner;
         let count = instance.shared.overlay_activation_count;
         let last_action = instance.shared.last_action.clone();
@@ -4260,9 +4277,9 @@ impl State {
             return Ok(());
         }
         let instance = &mut self.output_instances[group_index];
+        let overlay_owner = instance.require_overlay()?;
         instance.shared.overlay_open = false;
         instance.shared.last_action = action.into();
-        let overlay_owner = instance.overlay_owner;
         let panel_owner = instance.panel_owner;
         let last_action = instance.shared.last_action.clone();
         self.keyboard_unmap(overlay_owner);
@@ -5031,7 +5048,7 @@ impl State {
                     output_ready_us: instance.output_ready_us,
                     first_panel_frame_us: instance.first_panel_frame_us,
                     panel: surface_summary(instance.panel_owner),
-                    overlay: surface_summary(instance.overlay_owner),
+                    overlay: instance.overlay_owner.and_then(surface_summary),
                 }
             })
             .collect();
@@ -5591,7 +5608,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                             .sync(qh, CallbackData::OutputReady(key));
                     }
                 }
-                "wl_seat" if state.seat.is_none() => {
+                "wl_seat" if state.seat.is_none() && state.options.needs_input() => {
                     state.seat_global_name = Some(name);
                     state.seat = Some(registry.bind(name, version.min(9), qh, ()));
                 }
@@ -6072,6 +6089,7 @@ mod tests {
     mod placement;
     mod replacement;
     mod scroll;
+    mod standalone;
     #[cfg(feature = "gpu-renderer")]
     #[test]
     fn callback_metadata_stays_with_its_surface_commit() {
@@ -6452,7 +6470,7 @@ mod tests {
         assert_eq!(state.clock.subscriber_count(), 4);
         let healthy_owner = state.output_instances[0].panel_owner;
         let rejected_panel = state.output_instances[1].panel_owner;
-        let overlay = state.output_instances[1].overlay_owner;
+        let overlay = state.output_instances[1].overlay_owner.unwrap();
         let index = state.surface_index_by_owner(healthy_owner).unwrap();
         let healthy_role = state.surfaces[index].layer_surface.clone().unwrap();
         events.configure(&mut state, &healthy_role, 10, 1280, 40);
@@ -6694,7 +6712,7 @@ mod tests {
         let retried = &state.output_instances[1];
         assert_eq!(retried.key, retry);
         for (owner, (failed_owner, failed_generation, _)) in
-            [retried.panel_owner, retried.overlay_owner]
+            [retried.panel_owner, retried.overlay_owner.unwrap()]
                 .into_iter()
                 .zip(&staged)
         {
@@ -6776,7 +6794,7 @@ mod tests {
         assert_eq!(state.output_instances.len(), 2);
         assert_eq!(state.output_additions, 3);
         assert_eq!(state.clock.declaration_count(), 208);
-        let overlay_owner = state.output_instances[1].overlay_owner;
+        let overlay_owner = state.output_instances[1].overlay_owner.unwrap();
         let overlay = &state.surfaces[state.surface_index_by_owner(overlay_owner).unwrap()];
         assert!(!overlay.desired_mapped);
         assert!(!overlay.scheduler.dirty() && !overlay.scheduler.frame_callback_outstanding());
@@ -7394,13 +7412,13 @@ mod tests {
             pointer: true,
             layer_shell: true,
         };
-        assert!(complete.validate(true).is_ok());
+        assert!(complete.validate(true, true).is_ok());
         assert!(matches!(
             RequiredGlobals {
                 layer_shell: false,
                 ..complete
             }
-            .validate(true),
+            .validate(true, true),
             Err(ShellHostError::MissingGlobal("zwlr_layer_shell_v1"))
         ));
         assert!(matches!(
@@ -7408,7 +7426,7 @@ mod tests {
                 pointer: false,
                 ..complete
             }
-            .validate(true),
+            .validate(true, true),
             Err(ShellHostError::MissingPointerCapability)
         ));
     }

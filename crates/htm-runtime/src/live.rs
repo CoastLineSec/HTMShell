@@ -47,8 +47,10 @@ mod keyboard;
 mod legacy_tests;
 mod markup;
 mod pointer;
+#[cfg(test)]
+mod standalone_tests;
 
-use markup::{required_live_selector, text_target};
+use markup::{MarkupProfile, required_live_selector, text_target};
 
 #[cfg(feature = "gpu-renderer")]
 const COMPONENT_STATE_BINDING_ID_PREFIX: &str = "\0component-state:";
@@ -117,7 +119,8 @@ pub struct LiveFrame {
     /// Conservative headless estimate. The live host may damage the full surface.
     pub damage_estimate: LogicalRect,
     pub input_regions: Vec<LogicalRect>,
-    pub interactive_region: LogicalRect,
+    /// Primary action geometry for controls-based profiles, not the input mask.
+    pub interactive_region: Option<LogicalRect>,
     pub generation: u64,
     pub render_ms: f64,
 }
@@ -134,7 +137,7 @@ pub struct LiveGpuPreparedFrame {
     pub buffer_height: u32,
     pub damage_estimate: LogicalRect,
     pub input_regions: Vec<LogicalRect>,
-    pub interactive_region: LogicalRect,
+    pub interactive_region: Option<LogicalRect>,
     generation: u64,
     started: Instant,
 }
@@ -596,9 +599,9 @@ pub struct LiveRuntimeSnapshot {
     pub document_parse_count: u32,
     pub viewport: ViewportSpec,
     pub card_identity: ExperimentalNodeIdentity,
-    pub action_identity: ExperimentalNodeIdentity,
+    pub action_identity: Option<ExperimentalNodeIdentity>,
     pub card_bounds: LogicalRect,
-    pub action_bounds: LogicalRect,
+    pub action_bounds: Option<LogicalRect>,
     pub interaction: LiveInteractionState,
 }
 
@@ -697,7 +700,8 @@ pub struct LiveDocument {
     source: PathBuf,
     viewport: ViewportSpec,
     document_identity: ExperimentalDocumentIdentity,
-    primary_action_node: ExperimentalNodeIdentity,
+    markup: MarkupProfile,
+    primary_action_node: Option<ExperimentalNodeIdentity>,
     builtins: BuiltInElementIndex,
     repeats: BTreeMap<String, LiveRepeat>,
     parse_count: u32,
@@ -1285,6 +1289,11 @@ impl LiveDocument {
             Some(Arc::clone(prepared_document)),
             Some(snapshot),
             kind,
+            if surface.is_standalone() {
+                MarkupProfile::StandalonePanel
+            } else {
+                MarkupProfile::RequiredControls
+            },
             logical_width,
             logical_height,
             0.0,
@@ -1343,6 +1352,7 @@ impl LiveDocument {
             None,
             None,
             kind,
+            MarkupProfile::RequiredControls,
             logical_width,
             logical_height,
             package_read_ms,
@@ -1357,6 +1367,7 @@ impl LiveDocument {
         prepared_document: Option<Arc<crate::PreparedDocument>>,
         package_snapshot: Option<Arc<crate::PackageSnapshot>>,
         kind: LiveDocumentKind,
+        markup: MarkupProfile,
         logical_width: u32,
         logical_height: u32,
         package_read_ms: f64,
@@ -1450,24 +1461,17 @@ impl LiveDocument {
         validate_document_limits(&document)?;
         let html_parse_ms = elapsed_ms(parse_started);
 
-        let mut primary_action_slot = None;
-        for &(selector, action) in kind.required_selectors() {
-            let slot =
-                required_live_selector(&document, selector, action, &component_action_consumers)?;
-            if selector == kind.primary_action_selector() {
-                primary_action_slot = Some(slot);
-            }
-        }
+        let primary_action_slot =
+            markup.primary_action_slot(kind, &document, &component_action_consumers)?;
 
         let mut diagnostics = Vec::new();
         let resolve_started = Instant::now();
         resolve_resources(&mut document, &audit, 0.0, &mut diagnostics);
         let initial_resolve_ms = elapsed_ms(resolve_started);
         let identities = IdentityRegistry::from_document(&document);
-        let primary_action_node = identities.identity_for_slot(
-            &document,
-            primary_action_slot.expect("the live kind requires its primary action selector"),
-        )?;
+        let primary_action_node = primary_action_slot
+            .map(|slot| identities.identity_for_slot(&document, slot))
+            .transpose()?;
         let registry_started = Instant::now();
         ensure_registry_valid()?;
         let registry_initialization_ms = elapsed_ms(registry_started);
@@ -1477,7 +1481,10 @@ impl LiveDocument {
             &identities,
             document_identity,
             kind.builtin_surface_kind(),
-            &source.display().to_string(),
+            crate::builtin::DeclarationSource {
+                path: &source.display().to_string(),
+                positions: None,
+            },
             &component_input_consumers,
             &component_action_consumers,
         )?;
@@ -1610,6 +1617,7 @@ impl LiveDocument {
             source,
             viewport,
             document_identity,
+            markup,
             primary_action_node,
             builtins,
             repeats,
@@ -1959,11 +1967,12 @@ impl LiveDocument {
     fn live_frame_geometry(
         &self,
         plan: &FramePlan,
-    ) -> Result<(LogicalRect, Vec<LogicalRect>, LogicalRect), RuntimeError> {
-        let selector = self.kind.region_selector();
-        let input_regions = match self.kind {
-            LiveDocumentKind::Panel => vec![self.bounds_for(selector)?],
-            LiveDocumentKind::SingleOverlay | LiveDocumentKind::TransientOverlay => {
+    ) -> Result<(LogicalRect, Vec<LogicalRect>, Option<LogicalRect>), RuntimeError> {
+        let selector = self.markup.region_selector(self.kind);
+        let input_regions = match (self.markup, self.kind) {
+            (MarkupProfile::StandalonePanel, _) => Vec::new(),
+            (_, LiveDocumentKind::Panel) => vec![self.bounds_for(selector)?],
+            (_, LiveDocumentKind::SingleOverlay | LiveDocumentKind::TransientOverlay) => {
                 let slot = required_selector(&self.document, selector)?;
                 input_region::viewport_box(
                     &self.document,
@@ -1976,13 +1985,10 @@ impl LiveDocument {
                 .collect()
             }
         };
-        let action_slot = self
-            .identities
-            .resolve(&self.document, self.primary_action_node)?;
-        let action = node_bounds(self.document.get_node(action_slot).ok_or_else(|| {
-            RuntimeError::InvalidMutationTarget("primary live action disappeared".into())
-        })?);
-        validate_rect(&action)?;
+        let action = self
+            .primary_action_node
+            .map(|identity| self.bounds_for_identity(identity))
+            .transpose()?;
         let damage_estimate = match &plan.damage {
             DamageRegion::Empty => LogicalRect {
                 x: 0.0,
@@ -2022,17 +2028,20 @@ impl LiveDocument {
     }
 
     pub fn snapshot(&self) -> Result<LiveRuntimeSnapshot, RuntimeError> {
-        let card_slot = required_selector(&self.document, self.kind.region_selector())?;
-        let action_slot = self
-            .identities
-            .resolve(&self.document, self.primary_action_node)?;
+        let card_slot = required_selector(&self.document, self.markup.region_selector(self.kind))?;
         let card = self
             .document
             .get_node(card_slot)
             .ok_or_else(|| RuntimeError::InvalidMutationTarget("live region disappeared".into()))?;
-        let action = self.document.get_node(action_slot).ok_or_else(|| {
-            RuntimeError::InvalidMutationTarget("primary live action disappeared".into())
-        })?;
+        let action = self
+            .primary_action_node
+            .map(|identity| {
+                let slot = self.identities.resolve(&self.document, identity)?;
+                self.document.get_node(slot).ok_or_else(|| {
+                    RuntimeError::InvalidMutationTarget("primary live action disappeared".into())
+                })
+            })
+            .transpose()?;
         Ok(LiveRuntimeSnapshot {
             document_identity: self.document_identity,
             document_parse_count: self.parse_count,
@@ -2040,14 +2049,12 @@ impl LiveDocument {
             card_identity: self
                 .identities
                 .identity_for_slot(&self.document, card_slot)?,
-            action_identity: self
-                .identities
-                .identity_for_slot(&self.document, action_slot)?,
+            action_identity: self.primary_action_node,
             card_bounds: node_bounds(card),
-            action_bounds: node_bounds(action),
+            action_bounds: action.map(node_bounds),
             interaction: LiveInteractionState {
-                hovered: action.is_hovered(),
-                active: action.is_active(),
+                hovered: action.is_some_and(|node| node.is_hovered()),
+                active: action.is_some_and(|node| node.is_active()),
                 click_count: self.click_count,
             },
         })
@@ -2544,6 +2551,10 @@ impl LiveDocument {
 
     pub fn has_built_in_elements(&self) -> bool {
         !self.builtins.is_empty()
+    }
+
+    fn uses_legacy_controls(&self) -> bool {
+        self.markup == MarkupProfile::RequiredControls && !self.has_built_in_elements()
     }
 
     pub fn binding_target_count(&self, key: StateBindingKey) -> usize {
@@ -4358,7 +4369,7 @@ impl LiveDocument {
                 "panel state can only update a panel document".into(),
             ));
         }
-        if self.has_built_in_elements() {
+        if !self.uses_legacy_controls() {
             return Ok(false);
         }
         let text = if overlay_open {
@@ -4382,7 +4393,7 @@ impl LiveDocument {
                 "overlay state can only update a transient-overlay document".into(),
             ));
         }
-        if self.has_built_in_elements() {
+        if !self.uses_legacy_controls() {
             return Ok(false);
         }
         self.set_text(
@@ -4409,7 +4420,7 @@ impl LiveDocument {
                 "instance context is only available to multi-surface fixtures".into(),
             ));
         }
-        if self.has_built_in_elements() {
+        if !self.uses_legacy_controls() {
             return Ok(false);
         }
         let mut changed = false;
@@ -6316,7 +6327,7 @@ mod tests {
                 .is_none()
         );
         let consumer = &live.component_action_consumers()[0];
-        assert_eq!(live.primary_action_node.slot, consumer.node_slot());
+        assert_eq!(live.primary_action_node.unwrap().slot, consumer.node_slot());
         let snapshot = live.snapshot().unwrap();
         assert_eq!(snapshot.action_identity, live.primary_action_node);
         let frame = live.render().unwrap();
@@ -6384,7 +6395,7 @@ mod tests {
             let before = live.snapshot().unwrap();
             let frame = live.render().unwrap();
             assert_eq!(frame.interactive_region, before.action_bounds);
-            let bounds = before.action_bounds;
+            let bounds = before.action_bounds.unwrap();
             live.pointer_move(
                 f64::from(bounds.x + bounds.width / 2.0),
                 f64::from(bounds.y + bounds.height / 2.0),
@@ -6446,7 +6457,7 @@ mod tests {
             live.element_text("overlay-update-count").unwrap(),
             "Activations: 0"
         );
-        let action = live.snapshot().unwrap().action_bounds;
+        let action = live.snapshot().unwrap().action_bounds.unwrap();
         let render_pending = |live: &mut LiveDocument, stage: &str| {
             #[cfg(feature = "gpu-renderer")]
             {
@@ -9590,9 +9601,10 @@ mod tests {
         assert_eq!(initial.card_identity, resized.card_identity);
         assert_eq!(initial.action_identity, resized.action_identity);
 
+        let bounds = resized.action_bounds.unwrap();
         let point = (
-            resized.action_bounds.x + resized.action_bounds.width / 2.0,
-            resized.action_bounds.y + resized.action_bounds.height / 2.0,
+            bounds.x + bounds.width / 2.0,
+            bounds.y + bounds.height / 2.0,
         );
         assert!(
             live.pointer_move(f64::from(point.0), f64::from(point.1))
@@ -9612,7 +9624,7 @@ mod tests {
     #[test]
     fn identical_pointer_motion_does_not_dirty_the_document() {
         let mut live = LiveDocument::load(fixture(), 800, 600).unwrap();
-        let action = live.snapshot().unwrap().action_bounds;
+        let action = live.snapshot().unwrap().action_bounds.unwrap();
         let x = f64::from(action.x + action.width / 2.0);
         let y = f64::from(action.y + action.height / 2.0);
         assert!(live.pointer_move(x, y).unwrap());
@@ -9792,7 +9804,7 @@ mod tests {
         assert_eq!(frame.premultiplied_rgba.len(), 640 * 480 * 4);
         assert_eq!(frame.input_regions.len(), 1);
         assert!(frame.input_regions[0].width > 0.0);
-        assert!(frame.interactive_region.width > 0.0);
+        assert!(frame.interactive_region.unwrap().width > 0.0);
         for pixel in frame.premultiplied_rgba.as_chunks::<4>().0.iter() {
             assert!(pixel[0] <= pixel[3]);
             assert!(pixel[1] <= pixel[3]);
@@ -9993,7 +10005,7 @@ mod tests {
             .expect("initial GPU plan");
         live.accept_gpu_frame(initial);
 
-        let action = live.snapshot().unwrap().action_bounds;
+        let action = live.snapshot().unwrap().action_bounds.unwrap();
         assert!(
             live.pointer_move(
                 f64::from(action.x + action.width / 2.0),
@@ -10082,8 +10094,9 @@ mod tests {
             assert!((y1 as i32 + 1 - expected_y1).abs() <= 2);
         }
 
-        let boundary_x = before.action_bounds.x + before.action_bounds.width - 0.25;
-        let boundary_y = before.action_bounds.y + before.action_bounds.height - 0.25;
+        let bounds = before.action_bounds.as_ref().unwrap();
+        let boundary_x = bounds.x + bounds.width - 0.25;
+        let boundary_y = bounds.y + bounds.height - 0.25;
         assert!(
             live.pointer_move(f64::from(boundary_x), f64::from(boundary_y))
                 .unwrap()
@@ -10144,7 +10157,7 @@ mod tests {
         let initial = panel.snapshot().unwrap();
         assert_eq!(initial.document_parse_count, 1);
         assert_eq!(
-            click_action(&mut panel, &initial.action_bounds),
+            click_action(&mut panel, initial.action_bounds.as_ref().unwrap()),
             LiveAction::ToggleOverlay
         );
         panel.update_panel_state(true, "Opened from panel").unwrap();
@@ -10167,7 +10180,7 @@ mod tests {
         .unwrap();
         let initial = overlay.snapshot().unwrap();
         assert_eq!(
-            click_action(&mut overlay, &initial.action_bounds),
+            click_action(&mut overlay, initial.action_bounds.as_ref().unwrap()),
             LiveAction::ActivateOverlay
         );
         overlay

@@ -2,6 +2,8 @@
 
 Use `clock-text` on a semantic `time` element. Each declaration has its own format, time zone, and enabled state.
 
+For a working panel without a manifest, [start with one HTML file](single-file.md).
+
 ## Time and date
 
 ```html
@@ -36,6 +38,9 @@ Omit `data-htm-time-zone` for local time. Use exact `UTC` for UTC or an IANA ide
 Unknown identifiers and file paths are rejected. If the system-local zone cannot be found, a local declaration uses UTC. Host time-zone configuration changes are not watched live.
 
 ## Pause and resume
+
+The initial enabled setting works in both entry formats. The buttons below
+require a manifest shell.
 
 Set `data-htm-enabled="false"` to start frozen. A disabled clock receives one initial value and contributes no deadline.
 

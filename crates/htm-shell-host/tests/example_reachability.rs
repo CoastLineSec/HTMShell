@@ -41,7 +41,7 @@ fn primary_controls_are_reachable_in_the_public_shells() {
                 )
                 .unwrap();
                 let frame = document.render().unwrap();
-                let bounds = document.snapshot().unwrap().action_bounds;
+                let bounds = document.snapshot().unwrap().action_bounds.unwrap();
                 let x = bounds.x + bounds.width / 2.0;
                 let y = bounds.y + bounds.height / 2.0;
                 let visible = (0.0..width as f32).contains(&x) && (0.0..height as f32).contains(&y);
@@ -90,12 +90,15 @@ fn inspector_scrolls_its_content_without_moving_the_primary_action() {
     .unwrap();
     document.pointer_move(400., 240.).unwrap();
     let initial = document.render().unwrap();
-    let action = document.snapshot().unwrap().action_bounds;
+    let action = document.snapshot().unwrap().action_bounds.unwrap();
     assert!(document.pointer_scroll_vertical(2000.).unwrap());
     assert!(!document.pointer_scroll_vertical(1.).unwrap());
     let last = document.render().unwrap();
     assert_eq!(last.input_regions, initial.input_regions);
-    assert_eq!(document.snapshot().unwrap().action_bounds, action);
+    assert_eq!(
+        document.snapshot().unwrap().action_bounds.as_ref(),
+        Some(&action)
+    );
     assert!(last.premultiplied_rgba != initial.premultiplied_rgba);
     assert_eq!(document.take_action(), None);
     document

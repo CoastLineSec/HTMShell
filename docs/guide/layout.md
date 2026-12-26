@@ -1,6 +1,7 @@
 # Lay out a panel and an overlay
 
-The [surface manifest](surfaces.md) chooses where a window goes. CSS lays out
+The [panel attributes](../types/HTMShell/HtmlPanel.md) or
+[surface manifest](surfaces.md) choose where a window goes. CSS lays out
 content inside that window. In the [static panel](../../examples/static-panel/shell.json)
 the compositor reserves 62 logical pixels for the panel. Making a child taller
 in CSS does not reserve more screen space.
@@ -81,7 +82,7 @@ For example, put the device rows in a section between a title and a footer:
 }
 ```
 
-In the live shell, use the mouse wheel or a vertical touchpad gesture over
+In a live manifest shell, use the mouse wheel or a vertical touchpad gesture over
 that section. The innermost box under the pointer with computed
 `overflow-y: auto` or `scroll` and extra content moves. A short list does
 not scroll. When a list reaches either end, extra movement does not pass

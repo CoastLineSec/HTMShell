@@ -181,6 +181,115 @@ impl Drop for Scratch {
     }
 }
 
+#[test]
+fn single_file_walkthrough_validates_and_recovers_from_an_invalid_edit() {
+    let root = workspace_root();
+    let page = fs::read_to_string(root.join("docs/guide/single-file.md")).unwrap();
+    let original = snippet(&page, "Save as desktop.html", "html");
+    let example = fs::read_to_string(root.join("examples/single-file/clock.html")).unwrap();
+    assert_eq!(original, example.trim_end());
+
+    let scratch = Scratch::new("single-file-walkthrough");
+    let path = scratch.0.join("desktop.html");
+    fs::write(&path, original).unwrap();
+    let initial = ValidatedManifest::load_html(&path).unwrap();
+    let format = |entry: &ValidatedManifest| {
+        let live = LiveDocument::load_surface_snapshot(
+            entry.snapshot().clone(),
+            entry.surface("bar").unwrap(),
+            LiveDocumentKind::Panel,
+            480,
+            40,
+        )
+        .unwrap();
+        live.clock_declarations()[0].format.source().to_owned()
+    };
+    assert_eq!(format(&initial), "%H:%M");
+    fs::write(&path, original.replace("%H:%M", "%H:%M:%S")).unwrap();
+    let seconds = initial.prepare_replacement().unwrap();
+    assert_eq!(format(&seconds), "%H:%M:%S");
+    fs::write(&path, original.replace("%H:%M", "%H:%M:%")).unwrap();
+    assert!(seconds.prepare_replacement().is_err());
+    assert_eq!(format(&seconds), "%H:%M:%S");
+    fs::write(&path, original.replace("#162233", "#382252")).unwrap();
+    let restored = seconds.prepare_replacement().unwrap();
+    assert_eq!(format(&restored), "%H:%M");
+}
+
+#[test]
+fn single_file_examples_render_clock_text_without_companion_files_or_controls() {
+    use htm_runtime::{ClockTimeZone, PanelEdge};
+
+    let examples = workspace_root().join("examples/single-file");
+    for (file, height, count) in [("clock.html", 40, 1), ("polished-clock.html", 52, 3)] {
+        let scratch = Scratch::new(file);
+        let path = scratch.0.join("desktop.html");
+        fs::copy(examples.join(file), &path).unwrap();
+        let entry = ValidatedManifest::load_html(&path).unwrap();
+        assert_eq!(entry.watch_inputs(), [PathBuf::from("desktop.html")].into());
+        assert_eq!(entry.manifest().surfaces.len(), 1);
+        let surface = entry.surface("bar").unwrap();
+        let panel = surface.panel().unwrap();
+        assert_eq!(panel.edge, PanelEdge::Top);
+        assert!(panel.reserve_space);
+        assert_eq!(panel.thickness, height);
+        for width in [480, 1440] {
+            let mut live = LiveDocument::load_surface_snapshot(
+                entry.snapshot().clone(),
+                surface,
+                LiveDocumentKind::Panel,
+                width,
+                height,
+            )
+            .unwrap();
+            let blank = live.render().unwrap();
+            let clocks = live.clock_declarations();
+            assert_eq!(clocks.len(), count);
+            // Supply fixed projections as the native Clock service would. No wall
+            // time, compositor or system-local time zone is needed for this test.
+            for clock in clocks {
+                let (text, zone) = match clock.id.html_id.as_str() {
+                    "local-date" => ("Wed, Sep 30", ClockTimeZone::Local),
+                    "local-time" => ("23:59", ClockTimeZone::Local),
+                    "utc-time" => ("23:59", ClockTimeZone::Utc),
+                    other => panic!("unexpected clock {other}"),
+                };
+                assert!(clock.enabled);
+                assert_eq!(clock.time_zone, zone);
+                live.apply_clock_output(&clock.id, text, "2026-09-30T23:59:00+00:00", true)
+                    .unwrap();
+            }
+            let frame = live.render().unwrap();
+            assert!(frame.input_regions.is_empty());
+            assert!(frame.interactive_region.is_none());
+            assert_eq!(live.measurements().action_count, 0);
+            // Look for newly painted light text in each expected area, not
+            // merely an opaque background or an element in the document.
+            let mut ink = [0; 3];
+            for (i, (before, after)) in blank
+                .premultiplied_rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(frame.premultiplied_rgba.as_chunks::<4>().0)
+                .enumerate()
+            {
+                if before != after && after[..3].iter().all(|&c| c > 180) {
+                    let x = i % width as usize;
+                    ink[3 * x / width as usize] += 1;
+                }
+            }
+            assert!(ink[1] > 0, "{file} at {width}: local clock not visible");
+            if count == 3 {
+                assert!(
+                    ink[0] > 0 && ink[2] > 0,
+                    "{file} at {width}: date or UTC missing"
+                );
+            }
+        }
+    }
+}
+
 fn first_shell_fixture(name: &str) -> Scratch {
     let root = workspace_root();
     let scratch = Scratch::new(name);

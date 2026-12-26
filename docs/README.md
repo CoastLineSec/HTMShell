@@ -1,6 +1,8 @@
 # <img src="../assets/branding/htmshell-icon.png" alt="" width="40"> HTMShell documentation
 
-HTMShell is an experimental native shell runtime authored with local HTML, CSS, and a small JSON surface manifest.
+HTMShell runs native desktop interfaces written in HTML and CSS. Start with
+[a clock in one file](guide/single-file.md) or use a JSON manifest for an
+[interactive panel and overlay](guide/first-shell.md).
 
 ## Usage Guide
 
@@ -10,7 +12,8 @@ Follow the [step-by-step guide](guide/README.md) or go directly to a topic:
 - [Building a shell if you know Quickshell](guide/from-quickshell.md)
 - [Running from source](guide/running-from-source.md)
 - [Local install and rollback](guide/running-from-source.md#local-install-and-rollback)
-- [Create the first shell](guide/first-shell.md)
+- [Build a clock panel in one HTML file](guide/single-file.md)
+- [Create a panel and overlay package](guide/first-shell.md)
 - [Lay out a panel and an overlay](guide/layout.md)
 - [Local packages](guide/packages.md)
 - [Components](guide/components.md)

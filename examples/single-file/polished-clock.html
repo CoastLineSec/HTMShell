@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Meridian</title>
+  <style>
+    :root {
+      --gold: #ffcf84;
+      --ice: #97e6ef;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+
+    #bar {
+      height: 100%;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+      align-items: center;
+      padding: 0 18px;
+      background: linear-gradient(105deg, #302341, #161d34 50%, #102d39);
+      border-bottom: 1px solid #45516b;
+      font-family: "DejaVu Sans", sans-serif;
+      font-size: 14px;
+      color: #eaedf8;
+      white-space: nowrap;
+    }
+
+    .date, .local, .utc {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .sun {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: linear-gradient(#ffe9af, #ff9566);
+      box-shadow: 0 0 10px rgba(255, 159, 86, 0.6);
+    }
+
+    .local {
+      color: white;
+      font-size: 23px;
+      font-weight: 700;
+      letter-spacing: 1px;
+    }
+
+    .rule {
+      width: 36px;
+      height: 2px;
+      border-radius: 1px;
+      background: linear-gradient(to right, transparent, var(--gold));
+    }
+
+    .east { background: linear-gradient(to right, var(--ice), transparent); }
+    .utc { justify-content: flex-end; }
+    .zone {
+      padding: 3px 6px;
+      border: 1px solid #477485;
+      border-radius: 5px;
+      color: var(--ice);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 1px;
+    }
+  </style>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="52">
+    <div class="date">
+      <span class="sun"></span>
+      <time id="local-date" data-htm-element="clock-text" data-htm-format="%a, %b %-d"></time>
+    </div>
+    <div class="local">
+      <span class="rule"></span>
+      <time id="local-time" data-htm-element="clock-text" data-htm-format="%H:%M"></time>
+      <span class="rule east"></span>
+    </div>
+    <div class="utc">
+      <span class="zone">UTC</span>
+      <time id="utc-time" data-htm-element="clock-text" data-htm-format="%H:%M"
+            data-htm-time-zone="UTC"></time>
+    </div>
+  </header>
+</body>
+</html>
