@@ -42,7 +42,7 @@ pub(super) struct DevelopmentWatch {
     source: Source,
     inputs: BTreeSet<PathBuf>,
     // Only names outside the accepted graph: one missing package manifest,
-    // or the latest standalone entry's bounded, validated stylesheet paths.
+    // or the latest standalone entry's checked local and library paths.
     retry: BTreeSet<PathBuf>,
     batch: Batch,
 }
@@ -140,6 +140,8 @@ impl DevelopmentWatch {
             Ok(next) => Ok(next),
             Err(error) => {
                 let retry = if current.is_standalone() {
+                    // Includes direct and transitive library manifests,
+                    // even when the dependency itself was missing.
                     Some(
                         error
                             .standalone_retry_inputs()
@@ -177,9 +179,9 @@ impl DevelopmentWatch {
         let mut provisional = None;
         if inputs != covered {
             if current.is_standalone() {
-                // A valid sheet may still fail real-viewport checks in
-                // stage_replacement. Keep its watch through rejection so a
-                // CSS-only fix can recover without resaving the HTML.
+                // Even a validated library or stylesheet may fail layout
+                // checks in stage_replacement. Allow repairs to just that
+                // dependency without resaving the HTML.
                 let retry = inputs.difference(&self.inputs).cloned().collect();
                 self.cover_retry(current.package_root(), retry)?;
                 covered = self.inputs.union(&self.retry).cloned().collect();
@@ -200,8 +202,8 @@ impl DevelopmentWatch {
                 ));
             }
         }
-        // Only standalone HTML can prove that the entry and every frozen
-        // stylesheet are unchanged. Do not retire its Clock on a no-op save.
+        // The standalone comparison includes all frozen library inputs.
+        // Do not retire its Clock on a no-op save.
         if inputs == self.inputs && current.same_html_entry(&manifest) {
             return Ok(None);
         }

@@ -118,6 +118,65 @@ const CHIPS: &str = r#"<!doctype html><head>
     </header>
 </body>"#;
 
+#[test]
+fn standalone_imported_images_and_clock_survive_removal_of_source_files() {
+    imported_badge("cpu-imported", cpu);
+}
+
+pub(crate) fn imported_badge(
+    name: &str,
+    mut paint: impl FnMut(&mut LiveDocument, LiveRenderRequest, u64, u64) -> Vec<u8>,
+) {
+    use std::fs;
+    let entry = {
+        let files = Files::new(
+            name,
+            r#"<!doctype html><head>
+          <style>body {margin:0} img {width:1px}</style>
+          <link rel="htm-library" href="kit" data-htm-alias="kit" data-htm-package="org.example.kit">
+          </head><body><header id="bar" data-htm-surface="panel">
+            <htm-use component="kit.time-badge">
+              <time id="now" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+            </htm-use>
+          </header></body>"#,
+        );
+        let kit = files.0.join("kit");
+        fs::create_dir(&kit).unwrap();
+        for file in ["icon.png", "symbol.svg"] {
+            fs::rename(files.0.join(file), kit.join(file)).unwrap();
+        }
+        fs::write(
+            kit.join("shell.json"),
+            r#"{"version":2,"package":{"id":"org.example.kit","kind":"library"},
+          "components":[{"name":"time-badge","source":"badge.html","styles":["badge.css"],
+          "slots":[{"name":"default","required":true}],"resources":[
+          {"name":"mark","type":"raster","source":"icon.png"},
+          {"name":"star","type":"svg","source":"symbol.svg"}]}]}"#,
+        )
+        .unwrap();
+        fs::write(kit.join("badge.html"),r#"<template data-htm-component="time-badge"><div class="badge"><img src="resource:mark" alt=""><img src="resource:star" alt=""><slot></slot></div></template>"#).unwrap();
+        fs::write(
+            kit.join("badge.css"),
+            ".badge {display:flex;align-items:center;height:40px} img {width:32px;height:32px}",
+        )
+        .unwrap();
+        files.load()
+    };
+    // No files remain. Reuse one validated snapshot for two different viewports.
+    for (owner, scale) in [(84, 120), (85, 150)] {
+        let mut live = instantiate(&entry, LiveDocumentKind::Panel).unwrap();
+        let clock = live.element_identity("now").unwrap();
+        let request = LiveRenderRequest::new(480, 40, scale).unwrap();
+        for text in ["00:59:59", "01:00:00"] {
+            live.apply_clock_output(&clock, text, &format!("2026-12-25T{text}Z"), true)
+                .unwrap();
+            let pixels = paint(&mut live, request, owner, 1);
+            sample(request, &pixels, 16, 20, RED);
+            sample(request, &pixels, 48, 20, GREEN);
+        }
+    }
+}
+
 fn check_instances(live: &LiveDocument) {
     let [first, second] = live.component_instances() else {
         panic!("only the two instantiated chips should have live instances");

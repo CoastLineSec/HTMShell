@@ -3,7 +3,10 @@
 The `HTMShell.Elements` module contains 8 immutable built-in behavior declarations.
 [Standalone HTML](../HTMShell/HtmlPanel.md) supports `clock-text` and
 `action-button` for [toggling and closing one overlay](../HTMShell/HtmlOverlay.md#routing).
-The other declarations require a manifest.
+Inside [inline](../HTMShell/HtmlWidget.md#literal-inputs) and
+[imported](../HTMShell/HtmlLibrary.md) widgets, `state-text`,
+`state-token` and `state-value` can also display literal inputs.
+Service bindings and the remaining built-ins require a manifest shell.
 
 ## Elements
 

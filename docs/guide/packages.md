@@ -1,7 +1,8 @@
 # Local packages
 
-For panels and an optional card without a manifest, see [single-file authoring](single-file.md)
-or [link a local stylesheet](single-file.md#link-a-local-stylesheet).
+For panels and an optional card without a manifest, see [single-file authoring](single-file.md).
+You can [link a local stylesheet](single-file.md#link-a-local-stylesheet)
+or [import a widget library](widget-libraries.md) from the HTML itself.
 
 For a manifest shell, HTMShell loads a local, read-only package graph. A graph contains one root `shell` package and zero or more `library` packages. The complete graph is validated before any live surface is instantiated.
 

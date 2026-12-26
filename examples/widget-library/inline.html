@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <title>Harbor clock</title>
+  <style>
+    body { margin: 0; background: #0a1b2a; color: white; }
+    header { --harbor-accent: #ffb482; padding: 8px; font: bold 18px sans-serif; }
+  </style>
+  <template data-htm-component="time-window">
+    <style>
+      .window { display: flex; align-items: center; justify-content: center; gap: 10px; }
+      .tick { width: 4px; height: 12px; border-radius: 2px; background: var(--harbor-accent, #7ef0d9); }
+    </style>
+    <div class="window">
+      <span class="tick"></span>
+      <slot data-htm-required></slot>
+      <span class="tick"></span>
+    </div>
+  </template>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel">
+    <htm-use component="time-window">
+      <time id="local-time" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+    </htm-use>
+  </header>
+</body>
+</html>

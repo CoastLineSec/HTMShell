@@ -41,11 +41,12 @@ closing tags on `template`, `htm-input`, `htm-use` and `slot`.
 </div>
 ```
 
-Use a local name, not a file path or package alias. A use accepts
+Use the local name for an inline template or `alias.name` for a widget
+from an [imported library](HtmlLibrary.md). A use accepts
 `component`, declared `input-*` attributes and, as a direct child of
 another use, `slot`. It is not a style target. Neither a use nor a slot
 adds a layout box. A definition can use another widget, but cycles are
-invalid. No library imports or registration scripts are needed or supported.
+invalid. Inline widgets need no imports. Registration scripts are not supported.
 
 Each use has separate inputs, content and layout. The immutable definition
 is shared. An unused definition is validated but does not create a live
@@ -141,7 +142,8 @@ missing image rejects the edit on every screen. Fix the problem and
 save again. [Native configuration changes](HtmlPanel.md#validation-and-editing)
 can still require a restart.
 
-For reusable libraries, reference inputs or interactive components, use
-[manifest components](../HTMShell.Component/README.md). Their manifest
+To share a widget, export it as a [manifest component](../HTMShell.Component/README.md)
+and [import its library](HtmlLibrary.md) in each desktop. The library manifest
 owns input, slot, stylesheet and image declarations; do not put this
-standalone declaration syntax in packaged templates.
+standalone declaration syntax in packaged templates. Reference inputs
+and interactive components require a manifest on the consuming side too.

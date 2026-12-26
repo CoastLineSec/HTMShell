@@ -1,0 +1,327 @@
+use super::*;
+
+const LINK: &str =
+    "<link rel=htm-library href=widgets data-htm-alias=ui data-htm-package=org.example.widgets>";
+const USE: &str = "<htm-use component=ui.test-chip></htm-use>";
+
+fn load(fixture: &Fixture, head: &str, body: &str) -> Result<ValidatedManifest, PackageLoadError> {
+    let path = fixture.root.join("desktop.html");
+    fs::write(
+        &path,
+        format!(
+            "<!doctype html>\n<head>\n{head}\n</head><body>{}</body>",
+            panel("", body)
+        ),
+    )
+    .unwrap();
+    ValidatedManifest::load_html(path)
+}
+
+fn fixture(chip: &str, other: &str) -> Fixture {
+    let fixture = Fixture::new();
+    fixture.write_library("widgets", r#"{
+        "version":2, "package":{"id":"org.example.widgets","kind":"library"},
+        "dependencies":[], "components":[
+          {"name":"test-chip","source":"widgets.html"},
+          {"name":"other-chip","source":"widgets.html","slots":[{"name":"default","required":false}]}
+        ]
+    }"#);
+    fs::write(
+        fixture.root.join("widgets/widgets.html"),
+        format!(
+            "<!doctype html><template data-htm-component=test-chip>{chip}</template>\
+             <template data-htm-component=other-chip>{other}</template>"
+        ),
+    )
+    .unwrap();
+    fixture
+}
+
+#[test]
+fn standalone_library_metadata_is_strictly_local_and_head_only() {
+    let fixture = fixture("ready", "<slot></slot>");
+    load(&fixture, LINK, USE).unwrap();
+    for invalid in [
+        LINK.replace(" href=widgets", ""),
+        LINK.replace(" data-htm-alias=ui", ""),
+        LINK.replace(" data-htm-package=org.example.widgets", ""),
+        LINK.replace("alias=ui", "alias=ui alias=ui"),
+        LINK.replace("alias=ui", "alias=ui data-htm-alias=ui"),
+        LINK.replace('>', " media=all>"),
+        LINK.replace("htm-library", "'htm-library stylesheet'"),
+        format!("<template data-htm-component=local-chip>{LINK}</template>"),
+    ] {
+        assert!(load(&fixture, &invalid, "bar").is_err(), "{invalid}");
+    }
+    for (invalid, kind) in [
+        (LINK.to_owned(), PackageErrorKind::DuplicateAlias),
+        (
+            LINK.replace("alias=ui", "alias=Bad.Name"),
+            PackageErrorKind::InvalidDependencyAlias,
+        ),
+        (
+            LINK.replace("alias=ui", "alias=self"),
+            PackageErrorKind::ReservedDependencyAlias,
+        ),
+    ] {
+        let error = load(&fixture, &format!("{LINK}\n{invalid}"), "bar").unwrap_err();
+        assert_eq!(error.kind(), kind, "{error}");
+        assert!(error.html_diagnostic().contains("4:1:"), "{error}");
+    }
+    let invalid_id = LINK.replace("example.widgets", "Bad.Name");
+    let error = load(&fixture, &invalid_id, "bar").unwrap_err();
+    assert!(error.html_diagnostic().contains("3:1:"), "{error}");
+    for path in [
+        "",
+        ".",
+        "..",
+        "../widgets",
+        "foo/../widgets",
+        "foo//widgets",
+        "/widgets",
+        "file:widgets",
+        "https://example.org",
+        "two words",
+        "widgets/",
+        "widgets#badge",
+        "widgets?badge",
+        "%2e%2e/widgets",
+        "&#46;&#46;/widgets",
+        "widgets\\path",
+    ] {
+        let invalid = LINK.replace("href=widgets", &format!("href='{path}'"));
+        let error = load(&fixture, &invalid, "bar").unwrap_err();
+        assert_eq!(
+            error.kind(),
+            PackageErrorKind::InvalidDependencyPath,
+            "{error}"
+        );
+        assert!(error.html_diagnostic().contains("3:1:"), "{error}");
+    }
+    assert!(load(&fixture, "", LINK).is_err());
+    let limit = (0..=MAX_DIRECT_DEPENDENCIES)
+        .map(|n| LINK.replace("alias=ui", &format!("alias=ui{n}")))
+        .collect::<String>();
+    assert_eq!(
+        load(&fixture, &limit, "bar").unwrap_err().kind(),
+        PackageErrorKind::DirectDependencyLimit
+    );
+}
+
+#[test]
+fn standalone_library_and_inline_names_are_distinct_and_links_are_metadata() {
+    let fixture = fixture("<b>external</b>", "<slot></slot>");
+    fs::write(fixture.root.join("main.css"), "b { color: red }").unwrap();
+    let import = LINK
+        .replace("htm-library", "' HTM-LIBRARY '")
+        .replace("href=widgets", "href=./widgets");
+    let head = format!(
+        "<link rel=stylesheet href=main.css>{import}\
+        <template data-htm-component=test-chip><i>local</i>{USE}</template>"
+    );
+    let shell = load(
+        &fixture,
+        &head,
+        &format!("{USE}<section><htm-use component=test-chip></htm-use></section>"),
+    )
+    .unwrap();
+    let instance = shell
+        .snapshot()
+        .instantiate_document(
+            shell.surface("bar").unwrap().prepared_document().unwrap(),
+            1,
+            structural_document_config(
+                crate::resource::LocalOnlyResourceProvider::virtual_document_url(),
+            ),
+        )
+        .unwrap();
+    assert_eq!(instance.instances.len(), 3);
+    let doc = &instance.document;
+    for (selector, value) in [
+        ("header > b", "external"),
+        ("section i", "local"),
+        ("section b", "external"),
+    ] {
+        let id = doc.query_selector(selector).unwrap().unwrap();
+        assert_eq!(doc.get_node(id).unwrap().text_content(), value);
+    }
+    assert!(
+        doc.query_selector("link[data-htm-alias], template, htm-use")
+            .unwrap()
+            .is_none()
+    );
+    for invalid in [
+        "test-chip",
+        "ui.missing-chip",
+        "hidden.test-chip",
+        "ui.hidden.test-chip",
+    ] {
+        let body = USE.replace("ui.test-chip", invalid);
+        assert!(load(&fixture, LINK, &body).is_err(), "{body}");
+    }
+}
+
+#[test]
+fn standalone_library_rejects_reachable_controls_including_fallback_and_projection() {
+    let button = "<button type=button>no</button>";
+    let nested = "<htm-use component=other-chip></htm-use>";
+    let projection = format!("<htm-use component=other-chip>{button}</htm-use>");
+    for (chip, other) in [
+        (button, "<slot></slot>"),
+        ("<span role=button>no</span>", "<slot></slot>"),
+        ("<input>", "<slot></slot>"),
+        (nested, "<slot><button type=button>no</button></slot>"),
+        (
+            "<htm-use component=other-chip>override</htm-use>",
+            "<slot><button type=button>no</button></slot>",
+        ),
+        (projection.as_str(), "<slot></slot>"),
+    ] {
+        let fixture = fixture(chip, other);
+        load(&fixture, LINK, "unused").unwrap();
+        let error = load(&fixture, LINK, USE).unwrap_err().html_diagnostic();
+        assert!(error.contains("must be passive"), "{chip} {other}: {error}");
+        let head = format!("{LINK}<template data-htm-component=unused-chip>{USE}</template>");
+        let error = load(&fixture, &head, "unused")
+            .unwrap_err()
+            .html_diagnostic();
+        assert!(error.contains("must be passive"), "{error}");
+    }
+}
+
+#[test]
+fn standalone_library_mixed_exports_do_not_grant_references() {
+    // Use a real mixed v2 library, unchanged. Its passive badge owns its
+    // stylesheet and both images; it doesn't need access to caller resources.
+    let fixture = Fixture::new();
+    let original = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/package-graph/packages/controls/shared");
+    for relative in [
+        "shell.json",
+        "components/badge-label.html",
+        "components/badge-label.css",
+        "components/action-control.css",
+        "assets/badge-icon.png",
+        "assets/badge-symbol.svg",
+    ] {
+        let path = fixture.root.join("widgets").join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::copy(original.join(relative), path).unwrap();
+    }
+    let link = LINK.replace("org.example.widgets", "dev.coastlinesec.htmshell.shared");
+    let badge = "<htm-use component=ui.badge-label input-label=Ready></htm-use>";
+    let shell = load(&fixture, &link, badge).unwrap();
+    let stats = shell
+        .surface("bar")
+        .unwrap()
+        .prepared_document()
+        .unwrap()
+        .stats();
+    assert_eq!(stats.referenced_definitions, 1);
+    assert_eq!(stats.state_consumer_bindings, 0);
+    assert_eq!(stats.action_event_bindings, 0);
+    for (export, assignment, family) in [
+        (
+            "resource-image",
+            "input-icon=resource:badge-icon",
+            "resource-reference",
+        ),
+        (
+            "state-forwarder",
+            "input-time=state:clock",
+            "state-reference",
+        ),
+        (
+            "action-control",
+            "input-label=Update input-activate=action:update",
+            "action-reference",
+        ),
+        ("action-forwarder", "", "action-reference"),
+    ] {
+        let call = format!("<htm-use component=ui.{export} {assignment}></htm-use>");
+        let inline = format!("{link}<template data-htm-component=unused-chip>{call}</template>");
+        for (head, body) in [(&link, call.as_str()), (&inline, "")] {
+            let error = load(&fixture, head, body).unwrap_err();
+            assert_eq!(error.kind(), PackageErrorKind::ComponentFeatureNotSupported);
+            let diagnostic = error.html_diagnostic();
+            assert!(
+                diagnostic.contains(family)
+                    && diagnostic.contains(export)
+                    && diagnostic.contains("htm-use"),
+                "{diagnostic}"
+            );
+        }
+    }
+}
+
+#[test]
+fn standalone_library_nested_imports_keep_their_aliases_and_literal_only_contract() {
+    let fixture = Fixture::new();
+    fixture.write_library(
+        "widgets",
+        r#"{
+        "version":2,"package":{"id":"org.example.widgets","kind":"library"},
+        "dependencies":[{"id":"org.example.inner","path":"inner","alias":"private"}],
+        "components":[
+          {"name":"test-chip","source":"entry.html"},
+          {"name":"icon-chip","source":"entry.html",
+           "resources":[{"name":"symbol","type":"svg","source":"symbol.svg"}]}
+        ]
+    }"#,
+    );
+    fixture.write_library(
+        "widgets/inner",
+        r#"{
+        "version":2,"package":{"id":"org.example.inner","kind":"library"},
+        "dependencies":[],"components":[
+          {"name":"leaf-chip","source":"leaf.html"},
+          {"name":"leaf-image","source":"leaf.html","inputs":[
+            {"name":"icon","type":"resource-reference","resourceTypes":["svg"],"required":true}
+          ]}
+        ]
+    }"#,
+    );
+    fs::write(
+        fixture.root.join("widgets/symbol.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6"/></svg>"#,
+    ).unwrap();
+    fs::write(
+        fixture.root.join("widgets/inner/leaf.html"),
+        r#"<!doctype html>
+        <template data-htm-component="leaf-chip">Ready</template>
+        <template data-htm-component="leaf-image"><img src="input:icon" alt=""></template>"#,
+    )
+    .unwrap();
+    fs::write(
+        fixture.root.join("widgets/entry.html"),
+        r#"<!doctype html>
+        <template data-htm-component="test-chip"><htm-use component="private.leaf-chip"></htm-use></template>
+        <template data-htm-component="icon-chip">
+          <htm-use component="private.leaf-image" input-icon="resource:symbol"></htm-use>
+        </template>"#,
+    ).unwrap();
+    let shell = load(&fixture, LINK, USE).unwrap();
+    assert_eq!(
+        shell
+            .surface("bar")
+            .unwrap()
+            .prepared_document()
+            .unwrap()
+            .stats()
+            .referenced_definitions,
+        2
+    );
+    let private = USE.replace("ui.test-chip", "private.leaf-chip");
+    let error = load(&fixture, LINK, &private).unwrap_err();
+    assert_eq!(error.kind(), PackageErrorKind::ComponentAliasUnknown);
+    let error = load(&fixture, LINK, &USE.replace("test-chip", "icon-chip")).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        PackageErrorKind::ComponentFeatureNotSupported,
+        "{error}"
+    );
+    assert!(
+        error.html_diagnostic().contains("resource-reference"),
+        "{error}"
+    );
+}

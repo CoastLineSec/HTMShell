@@ -83,7 +83,7 @@ Static content needs no built-ins. For live text, use
 with its own `id` and `data-htm-format`. Zone and enabled settings apply
 as usual. To open an overlay use an [explicit toggle button](HtmlOverlay.md#routing).
 The file can contain up to 64 clocks and 64 action buttons in total.
-[Inline widgets](HtmlWidget.md) can display literal inputs and accept
+[Inline](HtmlWidget.md) and [imported](HtmlLibrary.md) widgets can display literal inputs and accept
 clocks in their slots. Keep buttons outside widgets. Other built-ins
 at the root, scripts, event handlers, hyperlinks, ordinary buttons and
 form controls are not supported. Use a [manifest](ShellManifest.md) for
@@ -107,7 +107,7 @@ to apply. For example:
   leading `./` is optional. End the path in `.css` (ASCII case-insensitive).
   No absolute paths, empty segments, internal `.` or `..` segments, spaces,
   percent escapes, URLs, queries, fragments or symlinks.
-- Use at most **16 links** per HTML file. Each path can be up to **512 bytes**
+- Use at most **16 stylesheet links** per HTML file. Each path can be up to **512 bytes**
   including any leading `./`. Each sheet must be a regular UTF-8 file of
   at most **1 MiB**. Every linked file is required.
 - Rules from links and `style` blocks follow document order. When other
@@ -202,11 +202,12 @@ doesn't repaint a different panel whose contents didn't change.
 ## Validation and editing
 
 Use `--validate-live` alone after the filename to check it without Wayland.
-Missing or invalid images, invalid stylesheet links and prohibited CSS
-resources fail validation. Each distinct image appears as `image=path`.
+Missing or invalid images, invalid stylesheet or library links and prohibited CSS
+resources fail validation. Each distinct standalone image appears as `image=path`.
+Each [direct library import](HtmlLibrary.md) appears as `library=alias package=id`.
 Ordinary CSS errors can still be ignored by the CSS parser.
 
-Use `--watch` instead for changes to widgets, linked or embedded CSS,
+Use `--watch` instead for changes to widgets, library files, linked or embedded CSS,
 images, content and clock declarations.
 The host prepares all replacements before switching. An invalid edit in
 any surface leaves the last working configuration active on every output.

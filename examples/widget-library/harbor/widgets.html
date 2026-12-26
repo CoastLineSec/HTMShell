@@ -1,0 +1,22 @@
+<!doctype html>
+<template data-htm-component="station-mark">
+  <div class="station">
+    <htm-use component="lights.blue-light"></htm-use>
+    <span data-htm-element="state-text" data-htm-bind="input.label"></span>
+  </div>
+</template>
+
+<template data-htm-component="route-sign">
+  <div class="sign">
+    <slot name="destination"></slot>
+    <img src="resource:boat" width="22" height="22" alt="">
+  </div>
+</template>
+
+<template data-htm-component="time-window">
+  <div class="window">
+    <span class="tick"></span>
+    <slot></slot>
+    <span class="tick"></span>
+  </div>
+</template>

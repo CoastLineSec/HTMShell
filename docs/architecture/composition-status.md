@@ -20,8 +20,8 @@ An incompatible edit leaves the running documents and their controls in place.
 
 | Entry point | What it checks | What happens when you edit a file |
 | --- | --- | --- |
-| [Standalone HTML](../guide/single-file.md) with `--validate-live` | Checks surface declarations, output names, edge conflicts, clocks, button routes, [inline widgets](../types/HTMShell/HtmlWidget.md), [linked stylesheets](../types/HTMShell/HtmlPanel.md#linked-stylesheets) and [local images](../types/HTMShell/HtmlPanel.md#local-images) without testing connected displays | Run it again. No file watching or rendering. |
-| Standalone HTML, live | Creates panels on [matching outputs](../guide/surfaces.md#outputs-and-scaling). An optional [card](../guide/single-file.md#open-a-details-card) starts closed. | With `--watch`, edit HTML, linked CSS or local images. A rejected edit keeps the previous configuration on every output. Restart to change output selection or button routes. |
+| [Standalone HTML](../guide/single-file.md) with `--validate-live` | Checks surface declarations, output names, edge conflicts, clocks, button routes, [inline widgets](../types/HTMShell/HtmlWidget.md), [library imports](../types/HTMShell/HtmlLibrary.md), [linked stylesheets](../types/HTMShell/HtmlPanel.md#linked-stylesheets) and [local images](../types/HTMShell/HtmlPanel.md#local-images) without testing connected displays | Run it again. No file watching or rendering. |
+| Standalone HTML, live | Creates panels on [matching outputs](../guide/surfaces.md#outputs-and-scaling). An optional [card](../guide/single-file.md#open-a-details-card) starts closed. | With `--watch`, edit HTML, linked CSS, local images or imported libraries. A rejected edit keeps the previous configuration on every output. Restart to change output selection or button routes. |
 | Headless package | Renders the root `index.html` where present | Run it again. It does not host a panel or overlay. |
 | Manifest with `--validate-only` | Validates the local package graph and prepared roots | Run it again. It does not check all required live controls. |
 | Manifest with [`--validate-live`](../guide/running-from-source.md#validate-a-manifest) | Also checks both expanded live templates without a desktop or services | Run it again. It does not watch files or test a specific output. |
@@ -29,8 +29,9 @@ An incompatible edit leaves the running documents and their controls in place.
 | Live manifest with `--watch` | Also checks new generations against the existing surface settings and aggregate provider limits | A valid edit replaces all documents. A rejected edit leaves the previous generation active. |
 
 Standalone HTML can reuse [passive widgets](../guide/widgets.md) within one
-document. Only schema 2 packages export components and import libraries. Neither
-schema enables dynamic input rebinding. Replacement preserves compatible
+document or [import them](../guide/widget-libraries.md) from schema 2 libraries.
+Only schema 2 packages export components. Neither entry point enables
+dynamic input rebinding. Replacement preserves compatible
 host state, not document identities. See [the edit and recovery walkthrough](../guide/reload-a-shell.md).
 
 An [installed local copy](../guide/running-from-source.md#local-install-and-rollback)
@@ -54,8 +55,9 @@ recovered without an HTML edit.
 
 On Vello, removing one output through the compositor retired its panels
 and open card. The other displays kept updating. When the output returned,
-it received fresh panels and its card started closed. A physical cable
-disconnect and reconnect with these widgets has not been tested.
+it received fresh panels and its card started closed. This completed the
+widget reconnection check. Physical cable disconnection and reconnection
+were skipped.
 
 ### Manifest packages
 

@@ -11,18 +11,14 @@ pub(super) struct Link {
 }
 
 fn relation(value: &str) -> bool {
-    let mut tokens = value.split_ascii_whitespace();
-    tokens
-        .next()
-        .is_some_and(|t| t.eq_ignore_ascii_case("stylesheet"))
-        && tokens.next().is_none()
+    link_relation(value, "stylesheet")
 }
 
 impl Link {
     pub(super) fn parse(tag: &Tag, start: usize) -> Result<Self, PackageLoadError> {
         if tag.attrs.len() != 2 || !tag_attr(tag, "rel").is_some_and(relation) {
             return Err(invalid(
-                "use only <link rel=\"stylesheet\" href=\"theme.css\"> in head, without extra attributes",
+                "use <link rel=\"stylesheet\" href=\"theme.css\"> or <link rel=\"htm-library\" href=\"widgets\" data-htm-alias=\"ui\" data-htm-package=\"org.example.widgets\"> in head, without extra attributes",
             ));
         }
         let href = tag_attr(tag, "href").unwrap_or_default();

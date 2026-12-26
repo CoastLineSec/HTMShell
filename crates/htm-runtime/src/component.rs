@@ -369,6 +369,13 @@ pub enum ComponentInputType {
 }
 
 impl ComponentInputType {
+    pub(crate) fn is_literal(self) -> bool {
+        matches!(
+            self,
+            Self::String | Self::Number | Self::Boolean | Self::Token | Self::Color | Self::Length
+        )
+    }
+
     pub fn parse(value: &str) -> Result<Self, PackageLoadError> {
         match value {
             "string" => Ok(Self::String),
@@ -1699,6 +1706,12 @@ pub(crate) struct ComponentProjectionPlan {
     version: ComponentSlotProjectionVersion,
 }
 
+impl ComponentProjectionPlan {
+    pub(crate) fn assigned(&self) -> &[ComponentTemplateNode] {
+        &self.assigned
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ComponentInvocationChild {
     slot: ComponentSlotName,
@@ -1776,6 +1789,10 @@ pub struct ComponentDefinition {
 }
 
 impl ComponentDefinition {
+    pub(crate) fn nodes(&self) -> &[ComponentTemplateNode] {
+        &self.nodes
+    }
+
     pub fn key(&self) -> &ComponentDefinitionKey {
         &self.key
     }
@@ -3825,10 +3842,14 @@ fn normalize_root_node(
                         .expect("validated htm-use has component attribute"),
                 )
                 .map_err(|error| error.in_package(owner.id().to_string()).at(logical_path))?;
-                let target = resolve_reference_from_package(owner, &reference, catalog)?;
+                let target =
+                    resolve_reference_from_package(owner, &reference, catalog).map_err(annotate)?;
                 let definition = catalog
                     .definition(&target)
                     .expect("resolved definition exists");
+                if owner.schema_source() == PackageSchemaSource::StandaloneHtml {
+                    validate_widget_inputs(&target, definition.inputs()).map_err(annotate)?;
+                }
                 if item_prototype {
                     validate_item_prototype(
                         document,
@@ -3969,14 +3990,18 @@ fn normalize_root_node(
             let children = slots
                 .iter()
                 .filter(|child| {
-                    // Inline definitions have been compiled, never project
-                    // them (or their styles) into a live surface.
+                    // Definitions and library imports are metadata. Only
+                    // actual stylesheet links reach the link loader below.
                     !(tag == "head"
                         && owner.schema_source() == PackageSchemaSource::StandaloneHtml
                         && document
                             .get_node(**child)
                             .and_then(|n| n.element_data())
-                            .is_some_and(|el| el.name.local.as_ref() == TEMPLATE_ELEMENT))
+                            .is_some_and(|el| {
+                                el.name.local.as_ref() == TEMPLATE_ELEMENT
+                                    || (el.name.local.as_ref() == "link"
+                                        && element_attr(el, "data-htm-alias").is_some())
+                            }))
                 })
                 .map(|child| {
                     let mode = match item_root {
@@ -5457,7 +5482,7 @@ fn resolve_nodes(
                 site,
             } => {
                 let annotate = |error| match &site {
-                    Some(site) => site.annotate(reference.name().as_str(), error),
+                    Some(site) => site.annotate(&reference.to_string(), error),
                     None => error,
                 };
                 let package = context.packages.get(owner.package_id()).ok_or_else(|| {
@@ -5466,13 +5491,17 @@ fn resolve_nodes(
                         format!("component owner package `{}` is absent", owner.package_id()),
                     )
                 })?;
-                let target = resolve_reference_key(package, &reference)?;
+                let target = resolve_reference_key(package, &reference).map_err(annotate)?;
                 if !context.available.contains(&target) {
-                    return Err(PackageLoadError::new(
-                        PackageErrorKind::ComponentExportUnknown,
-                        format!("component reference `{reference}` resolves to missing `{target}`"),
-                    )
-                    .in_package(owner.package_id().to_string()));
+                    return Err(annotate(
+                        PackageLoadError::new(
+                            PackageErrorKind::ComponentExportUnknown,
+                            format!(
+                                "component reference `{reference}` resolves to missing `{target}`"
+                            ),
+                        )
+                        .in_package(owner.package_id().to_string()),
+                    ));
                 }
                 let declarations = context.input_declarations.get(&target).ok_or_else(|| {
                     PackageLoadError::new(
@@ -5480,6 +5509,9 @@ fn resolve_nodes(
                         format!("component input declarations for `{target}` are absent"),
                     )
                 })?;
+                if package.schema_source() == PackageSchemaSource::StandaloneHtml {
+                    validate_widget_inputs(&target, declarations).map_err(annotate)?;
+                }
                 let inputs = resolve_component_input_bindings(
                     declarations,
                     supplied_inputs,
@@ -5583,6 +5615,24 @@ fn resolve_nodes(
             }),
         })
         .collect()
+}
+
+/// A standalone caller has only literals, even if an inline caller also
+/// owns local images. Those are not grants to the callee.
+pub(crate) fn validate_widget_inputs(
+    target: &ComponentDefinitionKey,
+    declarations: &[ComponentInputDeclaration],
+) -> Result<(), PackageLoadError> {
+    if let Some(input) = declarations.iter().find(|d| !d.input_type().is_literal()) {
+        return Err(PackageLoadError::new(
+            PackageErrorKind::ComponentFeatureNotSupported,
+            format!(
+                "standalone widgets accept literal inputs only; `{target}` requires {} input `{}`. Choose a passive export or use a manifest",
+                input.input_type().as_str(), input.name()
+            ),
+        ).in_package(target.package_id().to_string()));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

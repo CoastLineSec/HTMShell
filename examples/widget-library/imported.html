@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <title>Harbor clock</title>
+  <style>
+    body { margin: 0; background: #0a1b2a; color: white; }
+    header { --harbor-accent: #ffb482; padding: 8px; font: bold 18px sans-serif; }
+  </style>
+  <link rel="htm-library" href="harbor" data-htm-alias="ui"
+        data-htm-package="org.example.harbor">
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel">
+    <htm-use component="ui.time-window">
+      <time id="local-time" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+    </htm-use>
+  </header>
+</body>
+</html>

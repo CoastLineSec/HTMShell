@@ -251,6 +251,13 @@ fn run_entry(
         if entry == Entry::Html {
             println!("html_result=valid");
             println!("surface_templates={}", manifest.manifest().surfaces.len());
+            for dependency in manifest.snapshot().root_package().dependencies() {
+                println!(
+                    "library={} package={}",
+                    dependency.alias(),
+                    dependency.target()
+                );
+            }
             for entry in manifest.snapshot().source_inventory() {
                 if entry
                     .roles()

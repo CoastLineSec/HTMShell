@@ -47,6 +47,15 @@ To [reuse widgets in one file](docs/guide/widgets.md), try
 local clock and an apricot UTC clock. [Meridian Relay](examples/widgets/meridian.html)
 shares widgets between two panels and an interactive card.
 
+To [share widgets across desktops](docs/guide/widget-libraries.md),
+try [Night Ferry](examples/widget-library/desktop.html). Its HTML file
+imports a local library and customizes its widgets with labels, colors
+and clocks. The desktop needs no manifest.
+
+```sh
+htmshell-live examples/widget-library/desktop.html --watch
+```
+
 See [running from source](docs/guide/running-from-source.md#run-a-single-html-file)
 if you haven't installed the executable.
 

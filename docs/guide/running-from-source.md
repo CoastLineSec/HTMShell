@@ -162,6 +162,18 @@ cargo run -p htmshell-live --release --locked -- \
 Twins is self-contained. Meridian Relay needs the adjacent `theme.css`
 and `assets` folder. Click **Details** to compare the projected clocks.
 
+To [import a local library](widget-libraries.md), try Night Ferry:
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  examples/widget-library/desktop.html --validate-live
+cargo run -p htmshell-live --release --locked -- \
+  examples/widget-library/desktop.html --watch
+```
+
+Look for `library=ui package=org.example.harbor` in the first command's
+output. The second also watches the nested library in `harbor/beacons`.
+
 For a short check, standalone HTML also supports
 [automatic exit](#automatic-exit-checks) after initial frames, output
 events, scale changes or Clock updates. The action option requires

@@ -24,6 +24,9 @@ Schema version 2 package metadata has this exact shape:
 | `kind` | `shell` for the graph root or `library` for an imported package. |
 | `version` | Optional SemVer 2.0.0 metadata, maximum 255 bytes. |
 
+Use at least two dot-separated segments. Each must start with a lowercase
+ASCII letter, contain only lowercase ASCII letters, digits and interior
+hyphens, and fit in 63 bytes.
 The `local.` ID prefix is reserved for internal identities, including schema
 version 1, manifestless headless entries and standalone HTML.
 
@@ -48,6 +51,10 @@ A dependency declaration has exactly:
 Aliases cannot be `self`, `root`, `input`, `state`, `action`, `service`, `surface`, `slot`, or `htm`.
 
 Dependency paths cannot use parent traversal, absolute paths, backslashes, URLs, symbolic links, or special files. Every dependency remains inside the root shell directory.
+
+In standalone HTML, [a library link](../HTMShell/HtmlLibrary.md) supplies
+the same dependency through `data-htm-alias`, `data-htm-package` and
+`href`. The desktop can use passive exports without declaring a manifest.
 
 ## Ownership
 
@@ -85,8 +92,9 @@ with both roles. Each entry also includes its path relative to the shell root.
 For [standalone HTML](../HTMShell/HtmlPanel.md#linked-stylesheets), the
 inventory records the entry document, each distinct linked stylesheet and
 each [local image](../HTMShell/HtmlPanel.md#local-images), including images
-declared in [inline widgets](../HTMShell/HtmlWidget.md). The HTML file's
-directory acts as the root. Both stylesheets and images are required,
+declared in [inline widgets](../HTMShell/HtmlWidget.md). Imported libraries
+add their own manifests, templates, stylesheets and declared images to this
+inventory. The HTML file's directory acts as the root. Both stylesheets and images are required,
 unlike ordinary manifest root files that can retain a missing-file response.
 
 The inventory is ownership metadata. It neither scans directories nor

@@ -1,11 +1,14 @@
-//! Standalone HTML admission. Read only the entry and explicit local CSS and images.
+//! Standalone HTML admission. Read only the entry and declared local dependencies.
 //! It produces the same surface templates and prepared documents as a package.
 
 mod images;
+mod imports;
+mod libraries;
 mod stylesheets;
 mod widgets;
 
 pub(crate) use images::StandaloneImages;
+pub(super) use libraries::LibraryInputs;
 pub(crate) use widgets::CallSite as WidgetCallSite;
 
 use super::*;
@@ -57,7 +60,15 @@ pub(super) fn candidate(
         .and_then(|n| n.to_str())
         .filter(|n| n.len() <= MAX_DOCUMENT_PATH_BYTES && !n.chars().any(char::is_control))
         .ok_or_else(|| invalid("use a regular HTML file with a short UTF-8 name"))?;
-    load(path, name, previous).map_err(|e| e.at(name))
+    load(path, name, previous).map_err(|mut e| {
+        if let Some(owner) = e.package_id()
+            && owner != "local.standalone"
+        {
+            let path = e.logical_path().unwrap_or(PACKAGE_MANIFEST_FILE);
+            e.message = bounded_message(format!("library `{owner}`, {path}: {}", e.message));
+        }
+        e.at(name)
+    })
 }
 
 fn load(
@@ -93,8 +104,8 @@ fn load(
                 )
             }
         })?;
-    let mut budget = ReadBudget::new();
-    budget.account(bytes.len())?;
+    let mut graph = GraphBuilder::new(&fs, root.clone());
+    graph.budget.account(bytes.len())?;
     let source: Arc<str> = String::from_utf8(bytes)
         .map_err(|_| invalid("save the HTML document as UTF-8"))?
         .into();
@@ -134,43 +145,62 @@ fn load(
             .iter()
             .map(|link| PathBuf::from(&link.path))
             .chain(declarations.images.paths().map(PathBuf::from))
+            .chain(error.standalone_retry_inputs.iter().cloned())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
         error
     };
-    let sheets = stylesheets::capture(&declarations.links, &source, &fs, &root, &mut budget)
+    let sheets = stylesheets::capture(&declarations.links, &source, &fs, &root, &mut graph.budget)
         .map_err(retry)?;
     let images = Arc::new(
         declarations
             .images
-            .capture(&source, &root, &package_id, &mut budget, previous)
+            .capture(&source, &root, &package_id, &mut graph.budget, previous)
             .map_err(retry)?,
     );
-    let package = Arc::new(ResolvedPackage {
-        id: package_id.clone(),
-        kind: PackageKind::Shell,
-        version: None,
-        schema: PackageSchemaSource::StandaloneHtml,
-        compatibility_normalized: false,
-        logical_location: ".".into(),
-        canonical_root: root.clone(),
-        manifest_source: None,
-        dependencies: Vec::new(),
-        components: std::mem::take(&mut widgets.exports),
-    });
-    let definitions = std::mem::take(&mut widgets.definitions);
-    let totals = ComponentValidationTotals {
-        export_count: definitions.len(),
-        source_document_count: usize::from(!definitions.is_empty()),
-        source_parse_count: usize::from(!definitions.is_empty()),
-        source_node_count: definitions.iter().map(|d| d.source_node_count).sum(),
-        ..Default::default()
-    };
-    let components = build_component_catalog(std::slice::from_ref(&package), definitions, totals)?;
-    let component_resources = images.widget_catalog(&package);
+    let catalogs = (|| {
+        let dependencies = graph.html_dependencies(&package_id, &declarations.imports, &source)?;
+        let package = Arc::new(ResolvedPackage {
+            id: package_id.clone(),
+            kind: PackageKind::Shell,
+            version: None,
+            schema: PackageSchemaSource::StandaloneHtml,
+            compatibility_normalized: false,
+            logical_location: ".".into(),
+            canonical_root: root.clone(),
+            manifest_source: None,
+            dependencies,
+            components: std::mem::take(&mut widgets.exports),
+        });
+        graph.ordered.push(Arc::clone(&package));
+        let components = graph.load_component_catalog(std::mem::take(&mut widgets.definitions))?;
+        let resources = graph.load_component_resource_catalog(
+            &components,
+            images.remaining_decoded_bytes(),
+            previous,
+        )?;
+        let styles = graph.load_component_style_catalog(&components)?;
+        Ok((package, components, resources, styles))
+    })();
+    let libraries = Arc::new(graph.html_libraries.take().unwrap_or_default());
+    let retry_all = |error| retry(libraries.retry(error));
+    let (package, components, resources, styles) = catalogs.map_err(retry_all)?;
+    for (path, bytes) in images.files().chain(
+        sheets
+            .0
+            .values()
+            .flatten()
+            .map(|file| (file.relative_path.as_ref(), file.bytes.as_ref())),
+    ) {
+        libraries
+            .check_shared_file(path, bytes)
+            .map_err(retry_all)?;
+    }
+    let old_images = previous.and_then(|entry| entry.manifest.surfaces.first()?.entry_images());
+    let component_resources = images.widget_catalog(&package, resources, old_images);
     let sites = std::mem::take(&mut widgets.sites);
-    let component_styles = widgets.styles();
+    let component_styles = widgets.styles(styles);
     let mut surfaces = Vec::with_capacity(roots.len());
     // A single panel already owns the entire document, including body
     // whitespace that can be significant under white-space: pre.
@@ -197,10 +227,15 @@ fn load(
             &component_resources,
             |_| Ok(Arc::clone(&sheets)),
             RootSurfaceAssignmentContext::standalone(&owner, project.then_some(child), &sites),
-        )?;
+        )
+        .map_err(retry_all)?;
+        imports::validate_passive(&components, &package, &prepared).map_err(retry_all)?;
         let reachable = prepared.referenced_definition_keys();
         for key in reachable {
-            if let Some(definition) = components.definition(key) {
+            // Library images are already bound to their owning package.
+            if key.package_id() == &package_id
+                && let Some(definition) = components.definition(key)
+            {
                 image_paths.extend(
                     definition
                         .resources()
@@ -223,10 +258,11 @@ fn load(
                         crate::MAX_COMPONENT_EXPANDED_NODES
                     ),
                 )
-            })?;
+            }).map_err(retry_all)?;
         surfaces.push(SurfaceTemplate {
             profile: SurfaceProfile::Standalone {
                 images: Arc::clone(&images),
+                libraries: Arc::clone(&libraries),
                 positions: Arc::clone(&positions),
                 controls: Arc::new(controls),
             },
@@ -256,7 +292,7 @@ fn load(
     };
     let source_inventory = collect_package_source_inventory(
         &root,
-        std::slice::from_ref(&package),
+        &graph.ordered,
         Some(&topology),
         None,
         &components,
@@ -265,15 +301,15 @@ fn load(
     );
     Ok(PackageSnapshotCandidate {
         composition_root: root,
-        packages: vec![package],
-        root_index: 0,
+        root_index: graph.ordered.len() - 1,
+        packages: graph.ordered,
         root_manifest: Some(topology),
         headless_entry: None,
         components,
         component_resources,
         component_styles,
         source_inventory,
-        bytes_read: budget.bytes,
+        bytes_read: graph.budget.bytes,
         measurements: ManifestMeasurements {
             parse_us,
             validation_us: elapsed_us(validation),
@@ -309,6 +345,7 @@ fn local_path(value: &str, max_bytes: usize) -> Option<&str> {
 #[derive(Default)]
 struct Declarations {
     widgets: widgets::Markup,
+    imports: imports::Imports,
     ids: BTreeMap<String, Range<usize>>,
     surfaces: Vec<SurfaceDeclaration>,
     styles: Vec<Range<usize>>,
@@ -359,6 +396,10 @@ fn tag_attr<'a>(tag: &'a Tag, key: &str) -> Option<&'a str> {
         .iter()
         .find(|a| a.name.local.as_ref() == key)
         .map(|a| a.value.as_ref())
+}
+
+fn link_relation(value: &str, expected: &str) -> bool {
+    value.trim_ascii().eq_ignore_ascii_case(expected)
 }
 
 fn surface_outputs(value: Option<&str>) -> Result<OutputScope, PackageLoadError> {
@@ -453,6 +494,9 @@ impl Declarations {
             return Err(invalid(format!("a passive widget cannot contain <{name}>")));
         }
         if name == "link" {
+            if tag_attr(tag, "rel").is_some_and(imports::relation) {
+                return self.imports.push(tag, span.start);
+            }
             if self.links.len() == MAX_COMPONENT_STYLESHEETS {
                 return Err(invalid(format!(
                     "at most {MAX_COMPONENT_STYLESHEETS} stylesheet links are allowed per HTML entry"
@@ -508,48 +552,7 @@ impl Declarations {
         if name == "button" && builtin != Some("action-button") {
             return Err(interactive(name));
         }
-        if matches!(
-            name,
-            "a" | "area"
-                | "input"
-                | "select"
-                | "textarea"
-                | "form"
-                | "label"
-                | "details"
-                | "summary"
-                | "dialog"
-                | "option"
-                | "fieldset"
-                | "menu"
-        ) {
-            return Err(interactive(name));
-        }
-        if matches!(
-            name,
-            "base"
-                | "script"
-                | "iframe"
-                | "embed"
-                | "object"
-                | "audio"
-                | "video"
-                | "image"
-                | "picture"
-                | "source"
-                | "track"
-                | "svg"
-                | "math"
-                | "canvas"
-                | "noscript"
-                | "frame"
-                | "frameset"
-                | "portal"
-        ) {
-            return Err(invalid(format!(
-                "<{name}> is not supported in standalone HTML; use static HTML and local CSS"
-            )));
-        }
+        validate_static_tag(name)?;
         if name == "style" && !widget {
             self.styles.push(span.clone());
         }
@@ -561,44 +564,7 @@ impl Declarations {
             if name == "img" && key == "src" {
                 continue;
             }
-            if key.starts_with("on")
-                || matches!(
-                    key,
-                    "tabindex"
-                        | "autofocus"
-                        | "draggable"
-                        | "contenteditable"
-                        | "accesskey"
-                        | "popover"
-                        | "popovertarget"
-                )
-                || (key == "role"
-                    && matches!(
-                        attribute.value.as_ref(),
-                        "button" | "link" | "slider" | "switch" | "checkbox" | "textbox"
-                    ))
-            {
-                return Err(interactive(key));
-            }
-            if matches!(
-                key,
-                "src"
-                    | "srcset"
-                    | "href"
-                    | "srcdoc"
-                    | "poster"
-                    | "action"
-                    | "formaction"
-                    | "background"
-                    | "http-equiv"
-            ) {
-                return Err(invalid(format!(
-                    "remove `{key}`: use a local img src inside a surface or a stylesheet link in head"
-                )));
-            }
-            if key == "style" {
-                check_css(&attribute.value, "embedded CSS")?;
-            }
+            validate_static_attribute(key, &attribute.value)?;
             if !key.starts_with("data-htm-") {
                 continue;
             }
@@ -854,6 +820,7 @@ impl Declarations {
         let mut enabled_close = false;
         let mut styles = self.styles.iter();
         let mut links = self.links.iter();
+        let mut imports = self.imports.links.iter();
         let mut recovered_ids = BTreeSet::new();
         let mut stack = vec![(0, false, None, false)];
         while let Some((id, in_head, owner, mut unavailable)) = stack.pop() {
@@ -895,6 +862,16 @@ impl Declarations {
                             owner.ok_or_else(|| invalid("place img inside a panel or overlay"))?;
                         let path = self.images.claim(element)?;
                         roots[index].image_paths.insert(path.to_owned());
+                    }
+                    "link"
+                        if element
+                            .attr(blitz_dom::local_name!("rel"))
+                            .is_some_and(imports::relation) =>
+                    {
+                        let link = imports
+                            .next()
+                            .ok_or_else(|| invalid("unexpected widget library link"))?;
+                        link.check_head(element, in_head, source)?;
                     }
                     "link" => {
                         let link = links
@@ -1013,6 +990,13 @@ impl Declarations {
                 invalid("place stylesheet links inside head"),
             ));
         }
+        if let Some(link) = imports.next() {
+            return Err(located(
+                source,
+                link.start,
+                invalid("place library links directly inside head"),
+            ));
+        }
         self.images.check_complete(source)?;
         Ok(roots)
     }
@@ -1064,6 +1048,94 @@ fn validate_button(
             Ok(OverlayRoute::Toggle(card.id.clone()))
         }
     }
+}
+
+fn validate_static_tag(name: &str) -> Result<(), PackageLoadError> {
+    if matches!(
+        name,
+        "a" | "area"
+            | "input"
+            | "select"
+            | "textarea"
+            | "form"
+            | "label"
+            | "details"
+            | "summary"
+            | "dialog"
+            | "option"
+            | "fieldset"
+            | "menu"
+    ) {
+        return Err(interactive(name));
+    }
+    if matches!(
+        name,
+        "base"
+            | "script"
+            | "iframe"
+            | "embed"
+            | "object"
+            | "audio"
+            | "video"
+            | "image"
+            | "picture"
+            | "source"
+            | "track"
+            | "svg"
+            | "math"
+            | "canvas"
+            | "noscript"
+            | "frame"
+            | "frameset"
+            | "portal"
+    ) {
+        return Err(invalid(format!(
+            "<{name}> is not supported in standalone HTML; use static HTML and local CSS"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_static_attribute(key: &str, value: &str) -> Result<(), PackageLoadError> {
+    if key.starts_with("on")
+        || matches!(
+            key,
+            "tabindex"
+                | "autofocus"
+                | "draggable"
+                | "contenteditable"
+                | "accesskey"
+                | "popover"
+                | "popovertarget"
+        )
+        || (key == "role"
+            && matches!(
+                value,
+                "button" | "link" | "slider" | "switch" | "checkbox" | "textbox"
+            ))
+    {
+        return Err(interactive(key));
+    }
+    if matches!(
+        key,
+        "src"
+            | "srcset"
+            | "href"
+            | "srcdoc"
+            | "poster"
+            | "action"
+            | "formaction"
+            | "background"
+            | "http-equiv"
+    ) {
+        return Err(invalid(format!(
+            "remove `{key}`: use a local img src inside a surface or a local link in head"
+        )));
+    }
+    if key == "style" {
+        check_css(value, "embedded CSS")?;
+    }
+    Ok(())
 }
 
 fn interactive(feature: &str) -> PackageLoadError {

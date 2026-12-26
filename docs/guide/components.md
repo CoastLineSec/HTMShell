@@ -1,6 +1,8 @@
 # Components
 
 For reusable markup in a single HTML file, use [inline widgets](widgets.md).
+To use a library's passive exports directly from HTML, see
+[use a local widget library](widget-libraries.md).
 This page covers components exported by manifest packages.
 
 HTMShell schema version 2 packages can export inert, reusable HTML fragments. A component definition is parsed and validated once while an immutable package snapshot candidate is built. An explicit `htm-use` then creates a fresh instance by cloning normalized template nodes. No source text is substituted or reparsed per instance.

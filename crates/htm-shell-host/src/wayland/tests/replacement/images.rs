@@ -3,30 +3,10 @@ use super::super::standalone::{HTML, options, overlay};
 use super::*;
 use std::fs;
 
-const BADGE: &[u8] = include_bytes!(
-    "../../../../../../examples/package-graph/packages/controls/shared/assets/badge-icon.png"
-);
-const ORB: &[u8] = include_bytes!(
-    "../../../../../../examples/package-graph/packages/controls/assets/status-orb.png"
-);
-
-fn assert_idle(watch: &mut DevelopmentWatch) {
-    watch.on_events(PollFlags::IN, Instant::now()).unwrap();
-    assert_eq!(watch.timeout(Instant::now()), None);
-}
-
-fn settle_rejected_edit(watch: &mut DevelopmentWatch, state: &mut State) {
-    drive(watch, state);
-    // Drain the bounded recheck so each repair below requires a real event.
-    watch.reload_if_due(state, Instant::now() + std::time::Duration::from_secs(1));
-    assert_idle(watch);
-}
-
 fn assert_pixel(live: &mut LiveDocument, x: usize, y: usize, expected: [u8; 4]) {
     // A Clock tick can change the frame without changing the actual image.
     let frame = live.render().unwrap();
-    let offset = (y * frame.buffer_width as usize + x) * 4;
-    assert_eq!(&frame.premultiplied_rgba[offset..offset + 4], &expected);
+    assert_eq!(pixel(&frame, x, y), expected);
 }
 
 #[test]
@@ -48,7 +28,7 @@ fn new_svg_recovers_on_creation_reloads_same_size_edits_and_retires_its_watch() 
     settle_rejected_edit(&mut watch, &mut state);
     assert_eq!(generation(&state), 1);
 
-    let svg = include_str!("../../../../../../examples/basic-shell/assets/mark.svg");
+    let svg = SVG;
     let recolored = svg.replace("#7c9cff", "#18a04c");
     assert_eq!(svg.len(), recolored.len());
     for (version, bytes, expected) in [

@@ -10,11 +10,6 @@ fn with_sheet(html: &str, name: &str) -> String {
     )
 }
 
-fn assert_idle(watch: &mut DevelopmentWatch) {
-    watch.on_events(PollFlags::IN, Instant::now()).unwrap();
-    assert_eq!(watch.timeout(Instant::now()), None);
-}
-
 fn exhaust_retry(watch: &mut DevelopmentWatch, state: &mut State) {
     // Consume the bounded check for a save just before the new watches
     // were armed. Subsequent repairs must be detected by events alone.

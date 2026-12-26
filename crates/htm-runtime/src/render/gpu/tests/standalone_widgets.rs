@@ -1,6 +1,6 @@
 use super::*;
 use crate::LiveRenderRequest;
-use crate::live::standalone_tests::widgets::{sheet_changes, themed_chips};
+use crate::live::standalone_tests::widgets::{imported_badge, sheet_changes, themed_chips};
 
 fn check_widgets(mode: &str, mut render: impl FnMut(&crate::LiveGpuPreparedFrame) -> Vec<u8>) {
     let mut paint = |doc: &mut LiveDocument, request: LiveRenderRequest, owner, generation| {
@@ -36,6 +36,7 @@ fn check_widgets(mode: &str, mut render: impl FnMut(&crate::LiveGpuPreparedFrame
     };
     sheet_changes(&format!("{mode}-widget-sheets"), &mut paint);
     themed_chips(&format!("{mode}-widget-chips"), &mut paint);
+    imported_badge(&format!("{mode}-imported"), &mut paint);
 }
 
 fn reference(frame: &crate::LiveGpuPreparedFrame) -> Vec<u8> {

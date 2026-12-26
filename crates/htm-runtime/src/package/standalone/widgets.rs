@@ -2,8 +2,9 @@
 //! component nodes, never declarations, are copied into a live document.
 use super::*;
 use crate::component::{
-    ComponentDefinitionKey, InlineDefinitionMetadata, UnresolvedComponentDefinition,
-    normalize_definition, parse_component_input_literal, parse_slot_element_name,
+    ComponentDefinitionKey, ComponentReference, InlineDefinitionMetadata,
+    UnresolvedComponentDefinition, normalize_definition, parse_component_input_literal,
+    parse_slot_element_name,
 };
 use blitz_dom::ElementData;
 
@@ -82,7 +83,7 @@ impl Markup {
                 }
                 let target = tag_attr(tag, "component")
                     .ok_or_else(|| invalid("htm-use needs a component name"))?;
-                ComponentName::parse(target).map_err(|_| invalid("use a local widget name such as component=\"time-chip\"; library imports are not supported"))?;
+                ComponentReference::parse(target)?;
             }
             _ => {}
         }
@@ -107,14 +108,18 @@ impl Markup {
 pub(crate) struct CallSite {
     line: usize,
     column: usize,
-    definition: (usize, usize),
+    // External definitions carry their package identity, not a location
+    // relative to the desktop HTML.
+    definition: Option<(usize, usize)>,
 }
 
 impl CallSite {
     pub(crate) fn annotate(&self, name: &str, mut error: PackageLoadError) -> PackageLoadError {
-        let (line, column) = self.definition;
+        let definition = self.definition.map_or_else(String::new, |(line, column)| {
+            format!(" (defined at {line}:{column})")
+        });
         error.message = bounded_message(format!(
-            "{}:{}: htm-use `{name}` (defined at {line}:{column}): {}",
+            "{}:{}: htm-use `{name}`{definition}: {}",
             self.line, self.column, error.message
         ));
         error
@@ -132,15 +137,32 @@ pub(super) struct Widgets {
 }
 
 impl Widgets {
-    pub fn styles(self) -> ComponentStyleCatalog {
+    pub fn styles(self, dependencies: ComponentStyleCatalog) -> ComponentStyleCatalog {
+        if self.sheets.is_empty() {
+            return dependencies;
+        }
         let totals = ComponentStyleValidationTotals {
-            source_count: self.sheets.len(),
-            source_parse_count: self.sheets.len(),
-            association_count: self.associations.len(),
+            source_count: dependencies.totals().source_count + self.sheets.len(),
+            source_parse_count: dependencies.totals().source_parse_count + self.sheets.len(),
+            association_count: dependencies.totals().association_count + self.associations.len(),
             // The HTML entry has already been charged once.
-            ..Default::default()
+            ..dependencies.totals().clone()
         };
-        ComponentStyleCatalog::new(self.sheets, self.associations, totals)
+        ComponentStyleCatalog::new(
+            dependencies
+                .sources()
+                .iter()
+                .cloned()
+                .chain(self.sheets)
+                .collect(),
+            dependencies
+                .associations()
+                .iter()
+                .cloned()
+                .chain(self.associations)
+                .collect(),
+            totals,
+        )
     }
 }
 
@@ -220,9 +242,10 @@ impl Markup {
                                     invalid("keep widgets outside button labels"),
                                 ));
                             }
-                            let name =
-                                ComponentName::parse(attr(e, "component").unwrap_or_default())?;
-                            calls.push((id, name, line, column));
+                            let reference = ComponentReference::parse(
+                                attr(e, "component").unwrap_or_default(),
+                            )?;
+                            calls.push((id, reference, line, column));
                             projected = true;
                         }
                         "htm-input" | "style"
@@ -262,12 +285,16 @@ impl Markup {
                 invalid(format!("HTML recovery discarded <{kind}>; check nesting")),
             ));
         }
-        for (id, name, line, column) in calls {
-            let definition = *pos.get(&name).ok_or_else(|| {
-                invalid(format!(
-                    "{line}:{column}: unknown widget `{name}`; declare its template in head"
-                ))
-            })?;
+        for (id, reference, line, column) in calls {
+            let definition = if reference.alias().is_some() {
+                None
+            } else {
+                Some(*pos.get(reference.name()).ok_or_else(|| {
+                    invalid(format!(
+                        "{line}:{column}: unknown widget `{reference}`; declare its template in head"
+                    ))
+                })?)
+            };
             widgets.sites.insert(
                 id,
                 CallSite {
@@ -323,12 +350,7 @@ fn input(e: &ElementData) -> Result<ComponentInputDeclaration, PackageLoadError>
         attr(e, "name").ok_or_else(|| invalid("htm-input needs a name"))?,
     )?;
     let ty = ComponentInputType::parse(attr(e, "type").unwrap_or("string"))?;
-    if matches!(
-        ty,
-        ComponentInputType::ResourceReference
-            | ComponentInputType::StateReference
-            | ComponentInputType::ActionReference
-    ) {
+    if !ty.is_literal() {
         return Err(invalid(
             "standalone widget inputs accept literal types only",
         ));

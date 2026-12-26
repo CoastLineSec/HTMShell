@@ -4,11 +4,6 @@ use super::*;
 use htm_runtime::ComponentSlotProjectionOutcome::{Assigned, Fallback};
 use std::fs;
 
-fn pixel(frame: &htm_runtime::LiveFrame, x: usize, y: usize) -> &[u8] {
-    let start = 4 * (y * frame.buffer_width as usize + x);
-    &frame.premultiplied_rgba[start..start + 4]
-}
-
 const CHIPS: &str = r#"<!doctype html><head>
 <style>
   body { margin:0; background:#12192e }
@@ -195,14 +190,6 @@ fn widget_only_images_recover_and_refresh_on_panels_and_just_the_open_card() {
         <img src="badge.png" alt="">
         <img src="mark.svg" class="symbol" alt="">
       </template></head>"#;
-    const BADGE: &[u8] = include_bytes!(
-        "../../../../../../examples/package-graph/packages/controls/shared/assets/badge-icon.png"
-    );
-    const ORB: &[u8] = include_bytes!(
-        "../../../../../../examples/package-graph/packages/controls/assets/status-orb.png"
-    );
-    const SVG: &str = include_str!("../../../../../../examples/basic-shell/assets/mark.svg");
-
     let (fixture, events, mut state) = overlay::start();
     let panel = state.output_instances[0].panel_owner();
     let closed = state.output_instances[1].overlay_owner();

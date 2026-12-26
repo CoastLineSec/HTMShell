@@ -568,6 +568,92 @@ fn widget_surface(entry: &ValidatedManifest, id: &str, width: u32) -> LiveDocume
         .unwrap()
 }
 
+const HARBOR_FILES: [&str; 7] = [
+    "harbor/shell.json",
+    "harbor/widgets.html",
+    "harbor/widgets.css",
+    "harbor/signal.svg",
+    "harbor/beacons/shell.json",
+    "harbor/beacons/light.html",
+    "harbor/beacons/mark.png",
+];
+
+fn copy_harbor(name: &str, files: &[&str]) -> Scratch {
+    let source = workspace_root().join("examples/widget-library");
+    let scratch = Scratch::new(name);
+    fs::create_dir_all(scratch.0.join("harbor/beacons")).unwrap();
+    for file in HARBOR_FILES.iter().chain(files) {
+        fs::copy(source.join(file), scratch.0.join(file)).unwrap();
+    }
+    assert!(!scratch.0.join("shell.json").exists());
+    scratch
+}
+
+#[test]
+fn harbor_inline_and_imported_clocks_paint_identically() {
+    let scratch = copy_harbor("harbor-clock", &["inline.html", "imported.html"]);
+    let page = fs::read_to_string(workspace_root().join("docs/guide/widget-libraries.md")).unwrap();
+    let html = fs::read_to_string(scratch.0.join("imported.html")).unwrap();
+    for section in ["Add a label to an existing panel", "Import a clock"] {
+        for line in snippet(&page, section, "html").lines() {
+            assert!(html.contains(line.trim()), "missing {line}");
+        }
+    }
+    let render = |file: &str| {
+        let entry = ValidatedManifest::load_html(scratch.0.join(file)).unwrap();
+        let mut panel = widget_surface(&entry, "bar", 480);
+        assert_eq!(panel.component_instances().len(), 1);
+        assert!(panel.component_resource_usages().is_empty());
+        let clocks = panel.clock_declarations();
+        assert_eq!(clocks.len(), 1);
+        panel
+            .apply_clock_output(&clocks[0].id, "12:34:56", "2026-09-30T12:34:56Z", true)
+            .unwrap();
+        let frame = panel.render().unwrap();
+        assert!(frame.input_regions.is_empty());
+        let pixels = frame.premultiplied_rgba.as_chunks::<4>().0;
+        assert!(pixels.contains(&[255, 180, 130, 255]), "{file}: accent");
+        frame.premultiplied_rgba
+    };
+    assert!(render("inline.html") == render("imported.html"));
+}
+
+#[test]
+fn harbor_desktop_keeps_images_and_controls_through_library_recovery() {
+    let files = ["desktop.html", "theme.css"];
+    let scratch = copy_harbor("harbor-desktop", &files);
+    let entry = ValidatedManifest::load_html(scratch.0.join("desktop.html")).unwrap();
+    assert_eq!(
+        entry.watch_inputs(),
+        HARBOR_FILES
+            .iter()
+            .chain(&files)
+            .map(PathBuf::from)
+            .collect()
+    );
+    let check = |generation: &ValidatedManifest, pink: bool| {
+        for (id, clocks, controls) in [("bar", 1, 1), ("status", 0, 0), ("details", 1, 1)] {
+            let mut document = widget_surface(generation, id, 640);
+            assert_eq!(document.component_resource_usages().len(), 2);
+            assert_eq!(document.clock_declarations().len(), clocks);
+            let frame = document.render().unwrap();
+            let pixels = frame.premultiplied_rgba.as_chunks::<4>().0;
+            assert!(pixels.contains(&[124, 196, 255, 255]), "{id}: PNG");
+            assert_eq!(pixels.contains(&[255, 66, 220, 255]), pink, "{id}: SVG");
+            assert_eq!(frame.input_regions.len(), controls, "{id}");
+        }
+    };
+    check(&entry, false);
+    let svg = scratch.0.join("harbor/signal.svg");
+    let backup = scratch.0.join("harbor/signal-backup.svg");
+    fs::rename(&svg, &backup).unwrap();
+    assert!(entry.prepare_replacement().is_err());
+    check(&entry, false);
+    let markup = fs::read_to_string(backup).unwrap();
+    fs::write(svg, markup.replace("#ffb482", "#ff42dc")).unwrap();
+    check(&entry.prepare_replacement().unwrap(), true);
+}
+
 #[test]
 fn minimal_widget_walkthrough_paints_like_two_handwritten_labels() {
     let root = workspace_root();

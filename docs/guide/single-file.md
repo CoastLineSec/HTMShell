@@ -81,6 +81,7 @@ not whether every CSS property will paint as expected.
 | Change CSS, add or remove a stylesheet link, edit text, clock format or time zone | Save with `--watch` running. |
 | Add or remove an `img`, change its path or replace the image file | Save with `--watch` running. No HTML edit is needed to replace the file. |
 | Change an [inline widget](widgets.md), its inputs or its scoped styles | Save with `--watch` running. All uses must still be valid. |
+| Edit an [imported library](widget-libraries.md) | Save with `--watch` running. Nested library files are watched too. |
 | Add, remove or rename a surface, change its output, edge, thickness, space reservation or keyboard policy | Stop and restart the shell. A watch run keeps the previous configuration. |
 | Add, remove, rename or retarget an overlay control | Stop and restart the shell. Changing the text on a button is fine with `--watch`. |
 
@@ -317,7 +318,10 @@ If validation fails, check the path, file type and
 ## Move to a manifest
 
 To reuse markup within this file, [define an inline widget](widgets.md).
-For other services, more actions or reusable libraries, start with the
+To share it between desktops, [import a local widget library](widget-libraries.md).
+Neither requires a desktop manifest.
+
+For other services or more actions, start with the
 [manifest walkthrough](first-shell.md). A
 manifest defines one panel and one overlay, not two panels. Copy
 the `time` element into its panel, keeping its ID unique. You can keep

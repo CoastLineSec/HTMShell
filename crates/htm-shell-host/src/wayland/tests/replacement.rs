@@ -1,8 +1,21 @@
 use super::*;
 
 mod images;
+mod libraries;
 mod linked_css;
 mod widgets;
+
+const BADGE: &[u8] = include_bytes!(
+    "../../../../../examples/package-graph/packages/controls/shared/assets/badge-icon.png"
+);
+const ORB: &[u8] =
+    include_bytes!("../../../../../examples/package-graph/packages/controls/assets/status-orb.png");
+const SVG: &str = include_str!("../../../../../examples/basic-shell/assets/mark.svg");
+
+fn pixel(frame: &htm_runtime::LiveFrame, x: usize, y: usize) -> &[u8] {
+    let start = 4 * (y * frame.buffer_width as usize + x);
+    &frame.premultiplied_rgba[start..start + 4]
+}
 
 fn output(state: &mut State, name: u32) -> OutputKey {
     let key = add_test_output(state, name);
@@ -293,6 +306,18 @@ fn drive(watch: &mut DevelopmentWatch, state: &mut State) {
     let wait = watch.timeout(time).expect("an input changed");
     assert!(wait <= std::time::Duration::from_millis(75));
     watch.reload_if_due(state, time + wait);
+}
+
+fn assert_idle(watch: &mut DevelopmentWatch) {
+    watch.on_events(PollFlags::IN, Instant::now()).unwrap();
+    assert_eq!(watch.timeout(Instant::now()), None);
+}
+
+fn settle_rejected_edit(watch: &mut DevelopmentWatch, state: &mut State) {
+    drive(watch, state);
+    // Drain the bounded recheck so each repair below requires a real event.
+    watch.reload_if_due(state, Instant::now() + std::time::Duration::from_secs(1));
+    assert_idle(watch);
 }
 
 #[test]

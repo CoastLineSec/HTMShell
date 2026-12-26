@@ -429,7 +429,7 @@ impl PackageLoadError {
         self.retry_input.as_deref()
     }
 
-    /// Validated stylesheet names from a rejected HTML edit, for change
+    /// Checked dependency names from a rejected HTML edit, for change
     /// notifications only. These never become part of the active snapshot.
     pub fn standalone_retry_inputs(&self) -> &[PathBuf] {
         &self.standalone_retry_inputs
@@ -714,12 +714,20 @@ enum SurfaceProfile {
     Package,
     Standalone {
         images: Arc<StandaloneImages>,
+        libraries: Arc<standalone::LibraryInputs>,
         positions: Arc<BTreeMap<String, (usize, usize)>>,
         controls: Arc<standalone::Controls>,
     },
 }
 
 impl SurfaceTemplate {
+    fn library_inputs(&self) -> Option<&standalone::LibraryInputs> {
+        match &self.profile {
+            SurfaceProfile::Standalone { libraries, .. } => Some(libraries),
+            SurfaceProfile::Package => None,
+        }
+    }
+
     fn entry_images(&self) -> Option<&StandaloneImages> {
         match &self.profile {
             SurfaceProfile::Standalone { images, .. } => Some(images),
@@ -1185,8 +1193,21 @@ impl PackageSnapshotCandidate {
             bytes_read: self.bytes_read,
             measurements: self.measurements,
         });
-        validate_snapshot_style_scopes(&snapshot)?;
-        validate_snapshot_runtime_bindings(&snapshot, validation)?;
+        validate_snapshot_style_scopes(&snapshot)
+            .and_then(|()| validate_snapshot_runtime_bindings(&snapshot, validation))
+            .map_err(|mut error| {
+                if snapshot.root_package().schema_source() == PackageSchemaSource::StandaloneHtml {
+                    error.standalone_retry_inputs = snapshot
+                        .source_inventory()
+                        .iter()
+                        .filter(|input| {
+                            !input.roles().contains(&PackageSourceRole::SurfaceDocument)
+                        })
+                        .map(|input| input.composition_relative_path().to_owned())
+                        .collect();
+                }
+                error
+            })?;
         Ok(snapshot)
     }
 }
@@ -1487,8 +1508,8 @@ pub struct ValidatedManifest {
 }
 
 impl ValidatedManifest {
-    /// Validate an HTML entry and its explicit local stylesheets and images without
-    /// contacting Wayland, starting providers or consulting a nearby manifest.
+    /// Validate an HTML entry and its explicit local dependencies without
+    /// contacting Wayland, starting providers or searching for a shell manifest.
     pub fn load_html(path: impl AsRef<Path>) -> Result<Self, PackageLoadError> {
         Self::from_candidate(
             standalone::candidate(path.as_ref(), None)?,
@@ -1514,6 +1535,7 @@ impl ValidatedManifest {
                 .is_some_and(|(a, b)| {
                     a.html() == b.html()
                         && a.entry_images() == b.entry_images()
+                        && a.library_inputs() == b.library_inputs()
                         && a.prepared_document()
                             .zip(b.prepared_document())
                             .is_some_and(|(a, b)| a.root_resources == b.root_resources)
@@ -2124,6 +2146,8 @@ struct GraphBuilder<'a> {
     root_topology: Option<ShellManifest>,
     root_parse_us: u64,
     root_validation_us: u64,
+    // Only a standalone entry needs exact file equality for its watch fast path.
+    html_libraries: Option<standalone::LibraryInputs>,
 }
 
 impl<'a> GraphBuilder<'a> {
@@ -2139,6 +2163,7 @@ impl<'a> GraphBuilder<'a> {
             root_topology: None,
             root_parse_us: 0,
             root_validation_us: 0,
+            html_libraries: None,
         }
     }
 
@@ -2206,6 +2231,12 @@ impl<'a> GraphBuilder<'a> {
         let parse_us = elapsed_us(parse_started);
         let validation_started = Instant::now();
         let parsed = match schema.version {
+            SCHEMA_V1 if self.html_libraries.is_some() => {
+                return Err(PackageLoadError::new(
+                    PackageErrorKind::ImportedShellPackage,
+                    "HTML imports require a version 2 library, not a version 1 shell",
+                ));
+            }
             SCHEMA_V1 => {
                 let raw: RawManifestV1 = serde_json::from_slice(&bytes)
                     .map_err(|error| json_error(error, &manifest_path))?;
@@ -2276,6 +2307,21 @@ impl<'a> GraphBuilder<'a> {
             ));
         }
 
+        if let Some(inputs) = &mut self.html_libraries {
+            let relative = package_root
+                .strip_prefix(&self.composition_root)
+                .expect("validated package root");
+            inputs.record(relative.join(PACKAGE_MANIFEST_FILE), bytes)?;
+            for export in &parsed.components {
+                inputs.watch(relative.join(export.source()));
+                for sheet in export.styles() {
+                    inputs.watch(relative.join(sheet.as_str()));
+                }
+                for resource in export.resources() {
+                    inputs.watch(relative.join(resource.source().as_str()));
+                }
+            }
+        }
         self.ids.insert(
             parsed.id.clone(),
             (package_root.clone(), parsed.version.clone()),
@@ -2289,40 +2335,8 @@ impl<'a> GraphBuilder<'a> {
         );
         self.stack.push(parsed.id.clone());
 
-        let mut resolved_dependencies = Vec::with_capacity(parsed.dependencies.len());
-        let mut height = 0;
-        for dependency in &parsed.dependencies {
-            if dependency.expected_id == parsed.id {
-                return Err(PackageLoadError::new(
-                    PackageErrorKind::DependencyCycle,
-                    format!("package `{}` cannot depend on itself", parsed.id),
-                ));
-            }
-            let (target, child_height) = resolve_dependency_root(
-                self.file_system,
-                &self.composition_root,
-                &package_root,
-                dependency,
-            )
-            .and_then(|dependency_root| {
-                let manifest = dependency_root.join(PACKAGE_MANIFEST_FILE);
-                self.resolve(
-                    dependency_root,
-                    manifest,
-                    Some(&dependency.expected_id),
-                    false,
-                    depth + 1,
-                )
-            })
-            .map_err(|error| {
-                error.dependency_retry(&self.composition_root, &package_root, dependency)
-            })?;
-            height = height.max(child_height + 1);
-            resolved_dependencies.push(ResolvedPackageDependency {
-                alias: dependency.alias.clone(),
-                target,
-            });
-        }
+        let (resolved_dependencies, height) =
+            self.resolve_dependencies(&parsed.id, &package_root, &parsed.dependencies, depth)?;
 
         self.stack.pop();
         let seen = self
@@ -2344,6 +2358,69 @@ impl<'a> GraphBuilder<'a> {
         });
         self.ordered.push(resolved);
         Ok((parsed.id, height))
+    }
+
+    fn resolve_dependencies(
+        &mut self,
+        owner: &PackageId,
+        package_root: &Path,
+        dependencies: &[PackageDependency],
+        depth: usize,
+    ) -> Result<(Vec<ResolvedPackageDependency>, usize), PackageLoadError> {
+        if let Some(inputs) = &mut self.html_libraries {
+            let base = package_root
+                .strip_prefix(&self.composition_root)
+                .expect("validated package root");
+            for dep in dependencies {
+                inputs.watch(base.join(&dep.logical_path).join(PACKAGE_MANIFEST_FILE));
+            }
+        }
+        let mut resolved_dependencies = Vec::with_capacity(dependencies.len());
+        let mut height = 0;
+        for dependency in dependencies {
+            if &dependency.expected_id == owner {
+                return Err(PackageLoadError::new(
+                    PackageErrorKind::DependencyCycle,
+                    format!("package `{}` cannot depend on itself", owner),
+                ));
+            }
+            let (target, child_height) = resolve_dependency_root(
+                self.file_system,
+                &self.composition_root,
+                package_root,
+                dependency,
+            )
+            .and_then(|dependency_root| {
+                let manifest = dependency_root.join(PACKAGE_MANIFEST_FILE);
+                self.resolve(
+                    dependency_root,
+                    manifest,
+                    Some(&dependency.expected_id),
+                    false,
+                    depth + 1,
+                )
+            })
+            .map_err(|error| {
+                let mut error =
+                    error.dependency_retry(&self.composition_root, package_root, dependency);
+                if self.html_libraries.is_some() {
+                    error.message = bounded_message(format!(
+                        "library `{}` (expected `{}` in `{}/shell.json`): {}",
+                        dependency.alias,
+                        dependency.expected_id,
+                        dependency.logical_path,
+                        error.message
+                    ));
+                }
+                error
+            })?;
+            height = height.max(child_height + 1);
+            resolved_dependencies.push(ResolvedPackageDependency {
+                alias: dependency.alias.clone(),
+                target,
+            });
+        }
+        Ok((resolved_dependencies, height))
     }
 
     fn normalize_v1(
@@ -2391,6 +2468,13 @@ impl<'a> GraphBuilder<'a> {
         }
         let id = PackageId::parse(&raw.package.id)?;
         let kind = match raw.package.kind.as_str() {
+            "shell" if self.html_libraries.is_some() => {
+                return Err(PackageLoadError::new(
+                    PackageErrorKind::ImportedShellPackage,
+                    "HTML imports require a version 2 library, not a shell",
+                )
+                .in_package(id.to_string()));
+            }
             "shell" => PackageKind::Shell,
             "library" => PackageKind::Library,
             value => {
@@ -2637,7 +2721,10 @@ impl<'a> GraphBuilder<'a> {
         })
     }
 
-    fn load_component_catalog(&mut self) -> Result<ComponentCatalog, PackageLoadError> {
+    fn load_component_catalog(
+        &mut self,
+        inline: Vec<crate::component::UnresolvedComponentDefinition>,
+    ) -> Result<ComponentCatalog, PackageLoadError> {
         let packages = self.ordered.clone();
         let export_count = packages
             .iter()
@@ -2666,6 +2753,9 @@ impl<'a> GraphBuilder<'a> {
             ..Default::default()
         };
         for package in &packages {
+            if package.schema_source() == PackageSchemaSource::StandaloneHtml {
+                continue;
+            }
             let mut source_order = Vec::new();
             let mut expected_by_source: BTreeMap<
                 String,
@@ -2732,6 +2822,12 @@ impl<'a> GraphBuilder<'a> {
                 unresolved.push(definition);
             }
         }
+        if !inline.is_empty() {
+            totals.source_document_count += 1;
+            totals.source_parse_count += 1;
+            totals.source_node_count += inline.iter().map(|d| d.source_node_count).sum::<usize>();
+            unresolved.extend(inline);
+        }
         build_component_catalog(&packages, unresolved, totals)
     }
 
@@ -2744,6 +2840,9 @@ impl<'a> GraphBuilder<'a> {
         let mut associations = Vec::new();
         let mut totals = ComponentStyleValidationTotals::default();
         for package in &packages {
+            if package.schema_source() == PackageSchemaSource::StandaloneHtml {
+                continue;
+            }
             let unique_paths = package
                 .components()
                 .iter()
@@ -2828,7 +2927,16 @@ impl<'a> GraphBuilder<'a> {
     fn load_component_resource_catalog(
         &mut self,
         components: &ComponentCatalog,
+        decoded_limit: u64,
+        previous: Option<&ValidatedManifest>,
     ) -> Result<ComponentResourceCatalog, PackageLoadError> {
+        let previous_inputs =
+            previous.and_then(|entry| entry.manifest.surfaces.first()?.library_inputs());
+        let previous_images = previous
+            .into_iter()
+            .flat_map(|entry| entry.snapshot.component_resources().sources())
+            .map(|src| (src.id(), src))
+            .collect::<BTreeMap<_, _>>();
         let packages = self.ordered.clone();
         let surface_catalogs = self
             .root_topology
@@ -2851,6 +2959,18 @@ impl<'a> GraphBuilder<'a> {
         let mut surface_associations = Vec::new();
         let mut totals = ComponentResourceValidationTotals::default();
         for package in &packages {
+            if package.schema_source() == PackageSchemaSource::StandaloneHtml {
+                continue;
+            }
+            // Source IDs are package-local. On a directory swap, the old
+            // bytes at this path may belong to a different package.
+            let prior_inputs = previous_inputs.filter(|_| {
+                previous.is_some_and(|entry| {
+                    entry.snapshot.packages().iter().any(|old| {
+                        old.id() == package.id() && old.canonical_root() == package.canonical_root()
+                    })
+                })
+            });
             let component_associations = package
                 .components()
                 .iter()
@@ -2956,10 +3076,25 @@ impl<'a> GraphBuilder<'a> {
                 )?;
                 let source_id =
                     ComponentResourceSourceId::new(package.id().clone(), path.clone(), kind);
-                let source = match kind {
-                    ComponentResourceKind::Raster => {
-                        let remaining_snapshot_decoded_bytes =
-                            MAX_COMPONENT_RESOURCE_SNAPSHOT_DECODED_BYTES
+                // Reopen and account every source, even on a decoded cache hit.
+                let relative = self.html_libraries.as_ref().map(|_| {
+                    package
+                        .canonical_root()
+                        .strip_prefix(&self.composition_root)
+                        .expect("validated package root")
+                        .join(path.as_str())
+                });
+                let cached = relative
+                    .as_ref()
+                    .filter(|path| prior_inputs.is_some_and(|old| old.matches(path, &encoded)))
+                    .and_then(|_| previous_images.get(&source_id));
+                let source = if let Some(previous) = cached {
+                    Arc::clone(previous)
+                } else {
+                    Arc::new(match kind {
+                        ComponentResourceKind::Raster => {
+                            let remaining_snapshot_decoded_bytes =
+                            decoded_limit
                                 .checked_sub(totals.decoded_bytes)
                                 .ok_or_else(|| {
                                     PackageLoadError::new(
@@ -2967,84 +3102,83 @@ impl<'a> GraphBuilder<'a> {
                                         "component raster decoded snapshot-byte accounting underflowed",
                                     )
                                 })?;
-                        let source = ComponentResourceSource::decode_raster(
-                            source_id,
-                            &encoded,
-                            remaining_snapshot_decoded_bytes,
-                        )
-                        .map_err(|error| {
-                            component_raster_decode_error(
-                                package,
-                                &declaring_owner,
-                                declaring_resource_name,
-                                &path,
-                                error,
+                            let source = ComponentResourceSource::decode_raster(
+                                source_id,
+                                &encoded,
+                                remaining_snapshot_decoded_bytes,
                             )
-                        })?;
-                        totals.source_decode_count =
-                            totals.source_decode_count.checked_add(1).ok_or_else(|| {
-                                PackageLoadError::new(
-                                    PackageErrorKind::ComponentResourceUniqueSourceLimit,
-                                    "component resource decode count overflowed",
+                            .map_err(|error| {
+                                component_raster_decode_error(
+                                    package,
+                                    &declaring_owner,
+                                    declaring_resource_name,
+                                    &path,
+                                    error,
                                 )
                             })?;
-                        source
-                    }
-                    ComponentResourceKind::Svg => {
-                        let (source, resolver_statistics) = ComponentResourceSource::parse_svg(
-                            source_id, &encoded,
-                        )
-                        .map_err(|error| {
-                            component_svg_parse_error(
-                                package,
-                                &declaring_owner,
-                                declaring_resource_name,
-                                &path,
-                                error,
+                            totals.source_decode_count =
+                                totals.source_decode_count.checked_add(1).ok_or_else(|| {
+                                    PackageLoadError::new(
+                                        PackageErrorKind::ComponentResourceUniqueSourceLimit,
+                                        "component resource decode count overflowed",
+                                    )
+                                })?;
+                            source
+                        }
+                        ComponentResourceKind::Svg => {
+                            let (source, resolver_statistics) = ComponentResourceSource::parse_svg(
+                                source_id, &encoded,
                             )
-                        })?;
-                        let statistics = source
-                            .svg()
-                            .expect("SVG parser produces an SVG resource source")
-                            .statistics();
-                        totals.source_parse_count =
-                            totals.source_parse_count.checked_add(1).ok_or_else(|| {
-                                PackageLoadError::new(
-                                    PackageErrorKind::ComponentResourceUniqueSourceLimit,
-                                    "component SVG parse count overflowed",
+                            .map_err(|error| {
+                                component_svg_parse_error(
+                                    package,
+                                    &declaring_owner,
+                                    declaring_resource_name,
+                                    &path,
+                                    error,
                                 )
                             })?;
-                        totals.svg_node_count = totals
-                            .svg_node_count
-                            .checked_add(statistics.node_count)
-                            .ok_or_else(|| {
-                                PackageLoadError::new(
-                                    PackageErrorKind::ComponentSvgNodeLimit,
-                                    "component SVG catalog node count overflowed",
-                                )
-                            })?;
-                        totals.svg_path_segment_count = totals
-                            .svg_path_segment_count
-                            .checked_add(statistics.path_segment_count)
-                            .ok_or_else(|| {
-                                PackageLoadError::new(
-                                    PackageErrorKind::ComponentSvgPathSegmentLimit,
-                                    "component SVG catalog path-segment count overflowed",
-                                )
-                            })?;
-                        totals.svg_resolver_statistics = totals
-                            .svg_resolver_statistics
-                            .checked_add(resolver_statistics)
-                            .ok_or_else(|| {
-                                PackageLoadError::new(
-                                    PackageErrorKind::ComponentSvgSubresourceForbidden,
-                                    "component SVG resolver diagnostics overflowed",
-                                )
-                            })?;
-                        source
-                    }
+                            totals.source_parse_count =
+                                totals.source_parse_count.checked_add(1).ok_or_else(|| {
+                                    PackageLoadError::new(
+                                        PackageErrorKind::ComponentResourceUniqueSourceLimit,
+                                        "component SVG parse count overflowed",
+                                    )
+                                })?;
+                            totals.svg_resolver_statistics = totals
+                                .svg_resolver_statistics
+                                .checked_add(resolver_statistics)
+                                .ok_or_else(|| {
+                                    PackageLoadError::new(
+                                        PackageErrorKind::ComponentSvgSubresourceForbidden,
+                                        "component SVG resolver diagnostics overflowed",
+                                    )
+                                })?;
+                            source
+                        }
+                    })
                 };
-                let source = Arc::new(source);
+                if let Some(svg) = source.svg() {
+                    let statistics = svg.statistics();
+                    totals.svg_node_count = totals
+                        .svg_node_count
+                        .checked_add(statistics.node_count)
+                        .ok_or_else(|| {
+                            PackageLoadError::new(
+                                PackageErrorKind::ComponentSvgNodeLimit,
+                                "component SVG catalog node count overflowed",
+                            )
+                        })?;
+                    totals.svg_path_segment_count = totals
+                        .svg_path_segment_count
+                        .checked_add(statistics.path_segment_count)
+                        .ok_or_else(|| {
+                            PackageLoadError::new(
+                                PackageErrorKind::ComponentSvgPathSegmentLimit,
+                                "component SVG catalog path-segment count overflowed",
+                            )
+                        })?;
+                }
                 let next_decoded = totals
                     .decoded_bytes
                     .checked_add(source.decoded_bytes())
@@ -3054,7 +3188,7 @@ impl<'a> GraphBuilder<'a> {
                             "component raster snapshot decoded-byte count overflowed",
                         )
                     })?;
-                if next_decoded > MAX_COMPONENT_RESOURCE_SNAPSHOT_DECODED_BYTES {
+                if next_decoded > decoded_limit {
                     return Err(PackageLoadError::new(
                         PackageErrorKind::ComponentResourceSnapshotDecodedByteLimit,
                         format!(
@@ -3086,6 +3220,9 @@ impl<'a> GraphBuilder<'a> {
                             "component resource encoded-byte count overflowed",
                         )
                     })?;
+                if let (Some(inputs), Some(relative)) = (&mut self.html_libraries, relative) {
+                    inputs.record(relative, encoded)?;
+                }
                 totals.decoded_bytes = next_decoded;
                 loaded.insert((kind, path), Arc::clone(&source));
                 sources.push(source);
@@ -3282,6 +3419,16 @@ impl<'a> GraphBuilder<'a> {
                 error.in_package(package.id().to_string()).at(logical)
             })?;
         self.budget.account(bytes.len())?;
+        if let Some(inputs) = &mut self.html_libraries {
+            inputs.record(
+                package
+                    .canonical_root()
+                    .strip_prefix(&self.composition_root)
+                    .expect("validated package root")
+                    .join(logical),
+                bytes.clone(),
+            )?;
+        }
         String::from_utf8(bytes).map_err(|_| {
             PackageLoadError::new(read_failure, "component file is not UTF-8")
                 .in_package(package.id().to_string())
@@ -3299,8 +3446,12 @@ impl<'a> GraphBuilder<'a> {
                 "package graph contains no root",
             )
         })?;
-        let components = self.load_component_catalog()?;
-        let component_resources = self.load_component_resource_catalog(&components)?;
+        let components = self.load_component_catalog(Vec::new())?;
+        let component_resources = self.load_component_resource_catalog(
+            &components,
+            MAX_COMPONENT_RESOURCE_SNAPSHOT_DECODED_BYTES,
+            None,
+        )?;
         let component_styles = self.load_component_style_catalog(&components)?;
         let root_package = Arc::clone(&self.ordered[root_index]);
         let mut capture = root_resources::Capture::new(

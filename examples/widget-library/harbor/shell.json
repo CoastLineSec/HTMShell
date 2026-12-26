@@ -1,0 +1,40 @@
+{
+  "version": 2,
+  "package": {
+    "id": "org.example.harbor",
+    "kind": "library",
+    "version": "1.0.0"
+  },
+  "dependencies": [
+    { "alias": "lights", "id": "org.example.beacons", "path": "beacons" }
+  ],
+  "components": [
+    {
+      "name": "station-mark",
+      "source": "widgets.html",
+      "styles": ["widgets.css"],
+      "inputs": [
+        { "name": "label", "type": "string", "default": "NIGHT FERRY" }
+      ]
+    },
+    {
+      "name": "route-sign",
+      "source": "widgets.html",
+      "styles": ["widgets.css"],
+      "slots": [
+        { "name": "destination", "required": false }
+      ],
+      "resources": [
+        { "name": "boat", "type": "svg", "source": "signal.svg" }
+      ]
+    },
+    {
+      "name": "time-window",
+      "source": "widgets.html",
+      "styles": ["widgets.css"],
+      "slots": [
+        { "name": "default", "required": true }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+.station, .sign, .window {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.station {
+  color: var(--harbor-accent, #7ef0d9);
+  font: bold 12px "DejaVu Sans", sans-serif;
+  letter-spacing: 2px;
+}
+
+.window { justify-content: center; }
+.tick {
+  width: 4px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--harbor-accent, #7ef0d9);
+}

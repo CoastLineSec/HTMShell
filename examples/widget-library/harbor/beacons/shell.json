@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "package": { "id": "org.example.beacons", "kind": "library" },
+  "dependencies": [],
+  "components": [
+    {
+      "name": "blue-light",
+      "source": "light.html",
+      "resources": [
+        { "name": "lamp", "type": "raster", "source": "mark.png" }
+      ]
+    }
+  ]
+}

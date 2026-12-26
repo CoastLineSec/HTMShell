@@ -251,9 +251,33 @@ impl fmt::Debug for StandaloneImages {
 }
 
 impl StandaloneImages {
+    pub(super) fn files(&self) -> impl Iterator<Item = (&Path, &[u8])> {
+        self.0
+            .iter()
+            .map(|(path, image)| (Path::new(path), image.encoded.as_slice()))
+    }
+
+    pub(super) fn remaining_decoded_bytes(&self) -> u64 {
+        // capture() has already checked the sum, including non-widget images.
+        MAX_COMPONENT_RESOURCE_SNAPSHOT_DECODED_BYTES
+            - self
+                .0
+                .values()
+                .map(|image| image.decoded.decoded_bytes())
+                .sum::<u64>()
+    }
+
     /// Definition-local associations share the captured source with ordinary
     /// images. Nothing is re-read or decoded during catalog construction.
-    pub(super) fn widget_catalog(&self, package: &ResolvedPackage) -> ComponentResourceCatalog {
+    pub(super) fn widget_catalog(
+        &self,
+        package: &ResolvedPackage,
+        dependencies: ComponentResourceCatalog,
+        previous: Option<&Self>,
+    ) -> ComponentResourceCatalog {
+        if self.0.is_empty() {
+            return dependencies;
+        }
         let mut sources = BTreeMap::new();
         let mut associations = Vec::new();
         for export in package.components() {
@@ -272,26 +296,41 @@ impl StandaloneImages {
             }
         }
         let mut totals = ComponentResourceValidationTotals {
-            source_count: sources.len(),
-            source_read_count: sources.len(),
-            association_count: associations.len(),
-            ..Default::default()
+            source_count: dependencies.totals().source_count + sources.len(),
+            source_read_count: dependencies.totals().source_read_count + sources.len(),
+            association_count: dependencies.totals().association_count + associations.len(),
+            ..dependencies.totals().clone()
         };
-        for image in sources.values() {
+        for (path, image) in &sources {
+            let reused = previous
+                .and_then(|old| old.0.get(*path))
+                .is_some_and(|old| Arc::ptr_eq(&old.decoded, image));
             totals.encoded_bytes += image.encoded_bytes();
             totals.decoded_bytes += image.decoded_bytes();
             match image.as_ref() {
-                ComponentResourceSource::Raster(_) => totals.source_decode_count += 1,
+                ComponentResourceSource::Raster(_) => {
+                    totals.source_decode_count += usize::from(!reused)
+                }
                 ComponentResourceSource::Svg(svg) => {
-                    totals.source_parse_count += 1;
+                    totals.source_parse_count += usize::from(!reused);
                     totals.svg_node_count += svg.statistics().node_count;
                     totals.svg_path_segment_count += svg.statistics().path_segment_count;
                 }
             }
         }
         ComponentResourceCatalog::new(
-            sources.into_values().collect(),
-            associations,
+            dependencies
+                .sources()
+                .iter()
+                .cloned()
+                .chain(sources.into_values())
+                .collect(),
+            dependencies
+                .associations()
+                .iter()
+                .cloned()
+                .chain(associations)
+                .collect(),
             Vec::new(),
             totals,
         )

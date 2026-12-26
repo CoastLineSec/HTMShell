@@ -184,6 +184,70 @@ fn standalone_stylesheets_follow_the_entry_not_the_working_directory() {
 }
 
 #[test]
+fn standalone_library_validation_reports_only_direct_aliases_and_matches_identity() {
+    let fixture = fixture();
+    let entry = fixture.0.join("desk");
+    let library = entry.join("widgets");
+    let dependency = library.join("icons");
+    fs::create_dir_all(&dependency).unwrap();
+    fs::write(entry.join("shell.json"), "not an entry manifest").unwrap();
+    fs::write(
+        entry.join("desktop.html"),
+        r#"<!doctype html><head>
+          <link rel="htm-library" href="widgets" data-htm-alias="ui" data-htm-package="test.widgets">
+        </head><header id="bar" data-htm-surface="panel">
+          <htm-use component="ui.time-chip"></htm-use>
+        </header>"#,
+    )
+    .unwrap();
+    let validate = || {
+        offline_command()
+            .current_dir(&fixture.0)
+            .args(["desk/desktop.html", "--validate-live"])
+            .output()
+            .unwrap()
+    };
+    let missing = validate();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("widgets"));
+    let manifest = r#"{"version":2,"package":{"kind":"library","id":"test.widgets"},
+        "dependencies":[{"alias":"icons","id":"test.icons","path":"icons"}],
+        "components":[{"name":"time-chip","source":"chip.html"}]}"#;
+    fs::write(
+        library.join("shell.json"),
+        manifest.replace("test.widgets", "test.other"),
+    )
+    .unwrap();
+    let wrong = validate();
+    assert!(!wrong.status.success());
+    let diagnostic = String::from_utf8_lossy(&wrong.stderr);
+    assert!(
+        diagnostic.contains("test.widgets") && diagnostic.contains("test.other"),
+        "{diagnostic}"
+    );
+    fs::write(library.join("shell.json"), manifest).unwrap();
+    fs::write(
+        library.join("chip.html"),
+        r#"<template data-htm-component="time-chip"><strong>Ready</strong></template>"#,
+    )
+    .unwrap();
+    fs::write(
+        dependency.join("shell.json"),
+        r#"{"version":2,"package":{"kind":"library","id":"test.icons"}}"#,
+    )
+    .unwrap();
+    let valid = validate();
+    assert!(valid.status.success(), "{valid:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&valid.stdout)
+            .lines()
+            .filter(|l| l.starts_with("library="))
+            .collect::<Vec<_>>(),
+        ["library=ui package=test.widgets"]
+    );
+}
+
+#[test]
 fn standalone_images_are_required_relative_to_the_entry_and_reported_once() {
     let fixture = fixture();
     let folder = fixture.0.join("shell");
