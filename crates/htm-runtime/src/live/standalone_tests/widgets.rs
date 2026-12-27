@@ -123,6 +123,105 @@ fn standalone_imported_images_and_clock_survive_removal_of_source_files() {
     imported_badge("cpu-imported", cpu);
 }
 
+const CALLER_IMAGES: &str = r#"<!doctype html><head>
+    <style>
+      body { margin:0; background:black; color:white }
+      header { display:flex; align-items:center; height:40px }
+      htm-resource { display:block; width:120px }
+      img { width:1px }
+    </style>
+    <template data-htm-component="image-tile">
+      <htm-input name="icon" type="resource-reference" resource-types="raster svg" required></htm-input>
+      <img src="input:icon" width="32" height="32" alt="">
+    </template>
+    <template data-htm-component="tile-pair">
+      <htm-input name="left" type="resource-reference" resource-types="raster svg" required></htm-input>
+      <htm-input name="right" type="resource-reference" resource-types="raster svg" required></htm-input>
+      <htm-use component="image-tile" input-icon="input:left"></htm-use>
+      <htm-use component="image-tile" input-icon="input:right"></htm-use>
+    </template>
+    <template data-htm-component="time-chip">
+      <htm-input name="mark" type="resource-reference" resource-types="raster svg" required></htm-input>
+      <htm-input name="star" type="resource-reference" resource-types="raster svg" required></htm-input>
+      <htm-use component="tile-pair" input-left="input:mark" input-right="input:star"></htm-use>
+      <slot></slot>
+    </template>
+</head><body>
+    <header id="bar" data-htm-surface="panel">
+      <htm-resource name="logo" src="icon.png"></htm-resource>
+      <htm-resource name="symbol" src="symbol.svg"></htm-resource>
+      <htm-use component="time-chip" input-mark="resource:logo" input-star="resource:symbol"></htm-use>
+      <htm-use component="time-chip" input-mark="resource:symbol" input-star="resource:logo">
+        <time id="now" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+      </htm-use>
+    </header>
+</body>"#;
+
+#[test]
+fn standalone_widget_caller_images_survive_forwarding_and_projected_clock_repaint() {
+    caller_images("cpu-widget-inputs", cpu);
+}
+
+pub(crate) fn caller_images(
+    name: &str,
+    mut paint: impl FnMut(&mut LiveDocument, LiveRenderRequest, u64, u64) -> Vec<u8>,
+) {
+    // Drop all files before even the first instantiation.
+    let entry = Files::new(name, CALLER_IMAGES).load();
+    let mut outputs = [(86, 120), (87, 150)].map(|(owner, scale)| {
+        let live = instantiate(&entry, LiveDocumentKind::Panel).unwrap();
+        for selector in ["htm-resource", "img[src]"] {
+            assert!(live.document.query_selector(selector).unwrap().is_none());
+        }
+        let [png, svg, svg_again, png_again] = live.component_resource_usages() else {
+            panic!("expected four independently forwarded image usages");
+        };
+        for (a, b) in [(png, png_again), (svg, svg_again)] {
+            assert_ne!(a.id(), b.id());
+            assert_ne!(a.input_value_id().unwrap(), b.input_value_id().unwrap());
+            assert!(Arc::ptr_eq(a.source(), b.source()));
+        }
+        let clock = live.element_identity("now").unwrap();
+        let request = LiveRenderRequest::new(480, 40, scale).unwrap();
+        (owner, live, clock, request, None::<Vec<u8>>)
+    });
+    let [first, second] = outputs
+        .each_ref()
+        .map(|(_, live, _, _, _)| live.component_resource_usages());
+    for (a, b) in first.iter().zip(second) {
+        assert_ne!(a.id(), b.id());
+        assert!(Arc::ptr_eq(a.source(), b.source()));
+    }
+    // Interleave both targets. Check each small icon independently, not only
+    // the whole-frame error budget, which might hide one missing image.
+    for second in 0..=12 {
+        let text = format!("10:22:{second:02}");
+        for (owner, live, clock, request, previous) in &mut outputs {
+            let change = live
+                .apply_clock_output(clock, &text, &format!("2026-12-25T{text}Z"), true)
+                .unwrap();
+            assert!(change.changed_text);
+            let pixels = paint(live, *request, *owner, 1);
+            for (x, color) in [(16, RED), (48, GREEN), (80, GREEN), (112, RED)] {
+                sample(*request, &pixels, x, 20, color);
+            }
+            if let Some(old) = previous {
+                let stride = request.buffer_width as usize * 4;
+                let start =
+                    (128 * request.scale_numerator / request.scale_denominator) as usize * 4;
+                assert!(
+                    old.chunks_exact(stride)
+                        .zip(pixels.chunks_exact(stride))
+                        .any(|(a, b)| a[start..] != b[start..]),
+                    "projected Clock failed to repaint at {text}"
+                );
+            }
+            *previous = Some(pixels);
+            assert_eq!(live.resource_request_count(), 0);
+        }
+    }
+}
+
 pub(crate) fn imported_badge(
     name: &str,
     mut paint: impl FnMut(&mut LiveDocument, LiveRenderRequest, u64, u64) -> Vec<u8>,

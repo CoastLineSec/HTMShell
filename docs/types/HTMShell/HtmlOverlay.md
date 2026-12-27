@@ -30,7 +30,9 @@ Put [local images](HtmlPanel.md#local-images) inside the card just as
 you would in a panel. Even images used only in a closed card must load
 successfully before the shell starts.
 The card can share [inline widgets](HtmlWidget.md) and
-[imported widgets](HtmlLibrary.md) with the panel.
+[imported widgets](HtmlLibrary.md) with the panel. To [pass an image](HtmlWidget.md#image-inputs)
+from the card, declare it with `htm-resource` inside the card.
+A panel's image names are not visible there.
 Place the Close button beside a widget, never inside one.
 
 ## Members

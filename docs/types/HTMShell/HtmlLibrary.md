@@ -45,10 +45,13 @@ absolute paths, escapes, URLs, queries, fragments or symbolic links.
 - A library can use its own definitions and its own direct imports.
   Its aliases are private. To use a nested dependency directly, link it
   yourself with its correct directory and ID.
-- [Literal inputs](HtmlWidget.md#literal-inputs) and slots work across
-  packages. The library manifest declares its inputs, slots, styles and
+- [Literal inputs](HtmlWidget.md#literal-inputs), [image inputs](HtmlWidget.md#image-inputs)
+  and slots work across packages. The library manifest declares its inputs, slots, styles and
   images. Its [component images](../HTMShell.Component/Resource.md) use
-  `resource:name`, not paths relative to the desktop.
+  `resource:name`, not paths relative to the desktop. For an image chosen
+  by the desktop, export a [resource-reference input](../HTMShell.Component/ResourceReferenceInput.md)
+  and use `<img src="input:icon" alt="">` for an input named `icon`.
+  The library cannot look up names declared on the surface.
 - Each use gets its own content and layout. Instances share immutable
   definitions and image resources. Styles stay scoped even when a widget
   has no stylesheet. Inherited properties and CSS variables still cross
@@ -66,7 +69,7 @@ These checks include nested widget uses.
 
 Keep buttons on the surface, outside widgets. Pass a surface-owned
 `clock-text` through a slot instead of defining a clock in the library.
-Widgets that declare resource-, state- or action-reference inputs are not
+Widgets that declare state- or action-reference inputs are not
 available to standalone HTML. Use a [manifest shell](../../guide/first-shell.md)
 to provide those inputs.
 

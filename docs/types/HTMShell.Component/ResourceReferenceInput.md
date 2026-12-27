@@ -4,6 +4,14 @@
 
 `HTMShell.Component.ResourceReferenceInput` passes one already validated raster or simple SVG resource from a caller to a component. The value is an immutable reference to neutral package data. It is not a path, URL, resource name, catalog, or permission to load another resource.
 
+For standalone HTML, see [image inputs](../HTMShell/HtmlWidget.md#image-inputs)
+and the [walkthrough](../../guide/widget-images.md). Use
+`<htm-resource name="star" src="assets/star.svg"></htm-resource>` in the
+surface instead of a JSON resources array. Inline templates use
+`resource-types="raster svg"` on `htm-input`. An imported library still
+declares its inputs in JSON. The same kind, assignment and forwarding
+rules apply.
+
 ## Declaration
 
 A schema version 2 component declares a required resource-reference input:

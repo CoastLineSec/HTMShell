@@ -83,8 +83,9 @@ Static content needs no built-ins. For live text, use
 with its own `id` and `data-htm-format`. Zone and enabled settings apply
 as usual. To open an overlay use an [explicit toggle button](HtmlOverlay.md#routing).
 The file can contain up to 64 clocks and 64 action buttons in total.
-[Inline](HtmlWidget.md) and [imported](HtmlLibrary.md) widgets can display literal inputs and accept
-clocks in their slots. Keep buttons outside widgets. Other built-ins
+[Inline](HtmlWidget.md) and [imported](HtmlLibrary.md) widgets can display
+literal inputs and [images chosen by the panel](HtmlWidget.md#image-inputs)
+and accept clocks in their slots. Keep buttons outside widgets. Other built-ins
 at the root, scripts, event handlers, hyperlinks, ordinary buttons and
 form controls are not supported. Use a [manifest](ShellManifest.md) for
 other actions.
@@ -150,8 +151,10 @@ sources.
   The [raster decoding and SVG complexity limits](../HTMShell.Component/Resource.md#limits)
   apply without requiring a resource catalog.
 
-Each distinct path is read once per configuration. Displays share the
-decoded image, and a reload can reuse it when its bytes haven't changed.
+These limits also cover files named by `htm-resource`, which does not
+itself create an `img`. Each distinct path is read once per configuration.
+Displays share the decoded image, and a reload can reuse it when its
+bytes haven't changed.
 Each use has its own layout, and each surface receives only the images
 it references. Use
 [ordinary root paths](../../guide/packages.md#ordinary-root-files) in a manifest

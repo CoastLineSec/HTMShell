@@ -81,6 +81,54 @@ Use `state-text` for any literal, `state-token` for a token or Boolean, and
 no slots or child elements inside it. There is no placeholder substitution,
 literal forwarding, CSS binding or implicit access to another instance.
 
+## Image inputs
+
+If the caller supplies the entire `img`, use a [slot](#slots-and-ownership).
+To let the widget create its own `img` with artwork chosen by the caller,
+declare a **required** image input:
+
+```html
+<template data-htm-component="panel-icon">
+  <htm-input name="icon" type="resource-reference" resource-types="raster svg" required></htm-input>
+  <img src="input:icon" width="24" height="24" alt="">
+</template>
+```
+
+In the panel or card:
+
+```html
+<htm-resource name="star" src="assets/star.svg"></htm-resource>
+<htm-use component="panel-icon" input-icon="resource:star"></htm-use>
+```
+
+- Put empty `htm-resource` declarations directly inside the surface, before
+  its content. Use explicit closing tags. Whitespace and comments between
+  declarations are fine. They create no boxes or elements for selectors.
+- Only `name` and `src` are allowed. Both are required. Use a unique
+  [resource name](../HTMShell.Component/Resource.md#declaration) per surface
+  and a [local image path](HtmlPanel.md#local-images) relative to the HTML file.
+  The file extension determines the expected kind. The file must be valid
+  even when unused. No input, rendered image or frame is created just by
+  declaring it.
+- On a `resource-reference` input, list `raster`, `svg` or both in
+  `resource-types`, separated by spaces. Do not repeat a kind. The order
+  doesn't matter. Write `required` and supply the input on every use.
+  There are no defaults. Omit `resource-types` on literal inputs.
+- A surface passes `resource:name` only to an image input. A widget cannot
+  look up a surface name or read the path. An image inside the receiving
+  definition or its slot fallback uses `src="input:icon"`. No CSS URLs,
+  ordinary attribute substitution or direct root `img` references to
+  `resource:` or `input:` are available.
+- An inline or imported widget can pass a received image on to a child:
+  `<htm-use component="panel-icon" input-icon="input:badge"></htm-use>`.
+  Every kind the parent's `badge` accepts must also be accepted by the
+  child's `icon`. A parent accepting raster and SVG cannot forward to a
+  raster-only child, even if every caller currently passes a PNG.
+
+The original owner keeps the source. Each final widget owns its own
+image element, layout and styling. See the [walkthrough](../../guide/widget-images.md)
+and [resource reference](../HTMShell.Component/ResourceReferenceInput.md).
+
 ## Slots and ownership
 
 - Each `slot` declares its insertion point. Use one unnamed slot for
@@ -118,8 +166,10 @@ Put shared stylesheet links in the document head, not in a template.
 Use `<img src="assets/icon.svg" width="24" height="24" alt="">` in
 markup or fallback. The [local image rules](HtmlPanel.md#local-images)
 apply even to unused definitions. Paths start at the HTML directory.
-Matching uses share the image source, not the image box. Do not use
-inline SVG, CSS URLs or a package's `resource:` references here.
+Matching uses share the image source, not the image box. For a widget's
+own artwork use the relative path, not a package's `resource:` name.
+For a caller's artwork use a slot or an [image input](#image-inputs).
+Do not use inline SVG or CSS URLs.
 
 ## Limits and editing
 
@@ -130,8 +180,12 @@ The file may define up to 256 widgets. Each definition allows 64 inputs,
 32 slots, 16 scoped stylesheets, 32 distinct local images and 10,000
 source nodes. Nest widgets up to 32 levels deep with up to 4,096 instances
 per prepared document. The file can contain 64 scoped stylesheets of up
-to 1 MiB each and 4,096 widget-image pairs. Using one image in two
-definitions counts as two pairs, even though the file is read only once.
+to 1 MiB each. Each surface can declare up to 32 named images. Surface
+declarations and widget-owned images share the limit of 4,096 image
+associations. Using one file in two declarations counts as two associations,
+even though the file is read only once. Each assignment and forwarding
+step counts toward the limit of 16,384 resource references per prepared
+surface. Image inputs count toward the same 64 inputs as literal values.
 The [shared entry limits](HtmlPanel.md#content) still apply, including
 50,000 expanded nodes across all surfaces.
 
@@ -145,5 +199,6 @@ can still require a restart.
 To share a widget, export it as a [manifest component](../HTMShell.Component/README.md)
 and [import its library](HtmlLibrary.md) in each desktop. The library manifest
 owns input, slot, stylesheet and image declarations; do not put this
-standalone declaration syntax in packaged templates. Reference inputs
-and interactive components require a manifest on the consuming side too.
+standalone declaration syntax in packaged templates. State and action
+references and interactive components require a manifest on the consuming
+side too.

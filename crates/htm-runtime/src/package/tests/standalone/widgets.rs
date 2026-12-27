@@ -144,7 +144,7 @@ fn rejected(definitions: &str, content: &str) -> String {
         .html_diagnostic()
 }
 
-fn instantiate(shell: &ValidatedManifest) -> crate::component::InstantiatedDocument {
+pub(super) fn instantiate(shell: &ValidatedManifest) -> crate::component::InstantiatedDocument {
     shell
         .snapshot()
         .instantiate_document(
@@ -249,6 +249,211 @@ fn inline_widget_invalid_calls_report_both_sites_including_nested_uses() {
     assert!(
         err.contains("5:3: htm-use `test-chip` (defined at 3:1)"),
         "{err}"
+    );
+}
+
+#[test]
+fn inline_image_inputs_use_exact_kind_sets_and_no_defaults() {
+    let definition = |attrs: &str| {
+        widget(&format!(
+            "<htm-input name=icon type=resource-reference {attrs}></htm-input><img src=input:icon alt=''>"
+        ))
+    };
+    for allowed in ["raster", "svg", "raster svg", "  svg\n raster\t"] {
+        let head = definition(&format!("resource-types='{allowed}' required"));
+        let shell = read(&entry(&head, "")).unwrap();
+        assert!(instantiate(&shell).resource_usages.is_empty());
+        assert_eq!(
+            read(&entry(&head, USE)).unwrap_err().kind(),
+            PackageErrorKind::ComponentResourceReferenceAssignmentMissing
+        );
+    }
+    for invalid in [
+        "required",
+        "resource-types='' required",
+        "resource-types='  ' required",
+        "resource-types='svg svg' required",
+        "resource-types='raster svg raster' required",
+        "resource-types='raster,svg' required",
+        "resource-types='SVG' required",
+        "resource-types='font' required",
+        "resource-types=svg",
+        "resource-types=svg default=resource:mark",
+        "resource-types=svg required default=''",
+        "resource-types=svg required=false",
+        "resource-types=svg required=true",
+        "resource-types=svg required value-type=string",
+    ] {
+        let error = rejected(&definition(invalid), "");
+        assert!(
+            error.contains("icon") && error.contains("test-chip"),
+            "{invalid}: {error}"
+        );
+    }
+    let literal = "<htm-input name=icon resource-types=svg required></htm-input>";
+    assert!(rejected(&widget(literal), "").contains("resource-types"));
+}
+
+#[test]
+fn inline_image_recovery_cannot_substitute_a_different_input() {
+    let head = widget(
+        "<htm-input name=first type=resource-reference resource-types=svg required></htm-input>\
+         <htm-input name=second type=resource-reference resource-types=svg required></htm-input>\
+         <table><tr><td><img src=input:first></td><td><img src=input:second></td></tr></table>",
+    );
+    read(&entry(&head, "")).unwrap();
+    // A direct image outside a table cell gets moved before the table by
+    // HTML recovery. It must not claim the first input's declaration site.
+    let moved = head.replace(
+        "</td><td><img src=input:second></td></tr>",
+        "</td></tr><img src=input:second>",
+    );
+    let error = rejected(&moved, "");
+    assert!(error.contains("recovery moved a widget image"), "{error}");
+}
+
+#[test]
+fn inline_image_forwarding_checks_the_contract_even_without_an_instance() {
+    let leaf = widget(
+        "<htm-input name=icon type=resource-reference resource-types=svg required></htm-input>\
+         <img src=input:icon alt=''>",
+    );
+    let wrapper = |contract: &str, source: &str| {
+        format!(
+            "{leaf}\n<template data-htm-component=outer-chip>\n\
+         <htm-input name=mark {contract} required></htm-input>\n\
+         <htm-use component=test-chip input-icon=input:{source}></htm-use></template>"
+        )
+    };
+    let svg = "type=resource-reference resource-types=svg";
+    read(&entry(&wrapper(svg, "mark"), "")).unwrap();
+    for (definition, kind) in [
+        (
+            wrapper("type=string", "mark"),
+            PackageErrorKind::ComponentResourceReferenceForwardingSourceWrongType,
+        ),
+        (
+            wrapper(svg, "other"),
+            PackageErrorKind::ComponentResourceReferenceForwardingSourceUnknown,
+        ),
+        (
+            wrapper(
+                "type=resource-reference resource-types='svg raster'",
+                "mark",
+            ),
+            PackageErrorKind::ComponentResourceReferenceForwardingKindsIncompatible,
+        ),
+    ] {
+        let error = read(&entry(&definition, "")).unwrap_err();
+        assert_eq!(error.kind(), kind, "{error}");
+        let message = error.html_diagnostic();
+        assert!(
+            message.contains("6:1: htm-use") && message.contains("test-chip"),
+            "{message}"
+        );
+    }
+    for (invalid, kind) in [
+        (
+            "input:other",
+            PackageErrorKind::ComponentResourceReferenceConsumerUnknown,
+        ),
+        (
+            "input:icon?x",
+            PackageErrorKind::ComponentResourceReferenceConsumerMalformed,
+        ),
+    ] {
+        let error = read(&entry(&leaf.replace("input:icon", invalid), "")).unwrap_err();
+        assert_eq!(error.kind(), kind, "{error}");
+    }
+}
+
+fn image_fixture() -> Fixture {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.root.join("mark.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+             <circle cx="8" cy="8" r="6"/>
+           </svg>"#,
+    )
+    .unwrap();
+    fixture
+}
+
+#[test]
+fn inline_widgets_cannot_assign_a_generated_local_image_name() {
+    let fixture = image_fixture();
+    let path = fixture.root.join("desktop.html");
+    let head = "<template data-htm-component=outer-chip>\
+                <img src=mark.svg alt=''>\
+                <htm-use component=test-chip input-icon=resource:image-0></htm-use></template>\
+                <template data-htm-component=test-chip>\
+                <htm-input name=icon type=resource-reference resource-types=svg required></htm-input>\
+                <img src=input:icon alt=''></template>";
+    fs::write(&path, entry(head, "")).unwrap();
+    let error = ValidatedManifest::load_html(&path).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        PackageErrorKind::ComponentResourceReferenceDirectResourceUnknown,
+        "{error}"
+    );
+}
+
+#[test]
+fn inline_image_forwarding_preserves_the_caller_in_fallback_and_projection() {
+    let fixture = image_fixture();
+    let path = fixture.root.join("desktop.html");
+    let head = r#"
+        <template data-htm-component="display-chip">
+          <htm-input name="icon" type="resource-reference" resource-types="raster svg" required></htm-input>
+          <slot><img src="input:icon" alt="fallback"></slot>
+        </template>
+        <template data-htm-component="test-chip">
+          <htm-input name="mark" type="resource-reference" resource-types="svg" required></htm-input>
+          <htm-use component="display-chip" input-icon="input:mark"></htm-use>
+          <htm-use component="display-chip" input-icon="input:mark">
+            <img src="input:mark" alt="projection">
+          </htm-use>
+        </template>"#;
+    let body = "<htm-resource name=badge src=mark.svg></htm-resource>\
+                <htm-use component=test-chip input-mark=resource:badge></htm-use>";
+    fs::write(&path, entry(head, body)).unwrap();
+    let shell = ValidatedManifest::load_html(&path).unwrap();
+    let stats = shell
+        .surface("bar")
+        .unwrap()
+        .prepared_document()
+        .unwrap()
+        .stats();
+    assert_eq!(stats.resource_reference_values, 3);
+    assert_eq!(stats.state_consumer_bindings, 0);
+    assert_eq!(stats.action_event_bindings, 0);
+    let doc = instantiate(&shell);
+    let [fallback, projection] = doc.resource_usages.as_slice() else {
+        panic!("expected one fallback and one projected image");
+    };
+    assert!(Arc::ptr_eq(fallback.source(), projection.source()));
+    assert_eq!(
+        fallback.instance().definition().name().as_str(),
+        "display-chip"
+    );
+    assert_eq!(
+        projection.instance().definition().name().as_str(),
+        "test-chip"
+    );
+    assert_ne!(fallback.input_value_id(), projection.input_value_id());
+    for usage in &doc.resource_usages {
+        assert!(matches!(
+            usage.origin(),
+            crate::ResourceOriginAssociation::Surface(_)
+        ));
+        assert_eq!(usage.origin().name().as_str(), "badge");
+    }
+    // Assigned content is still test-chip's markup; it cannot see icon.
+    let changed = head.replace("input:mark\" alt", "input:icon\" alt");
+    let error = read(&entry(&changed, "")).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        PackageErrorKind::ComponentResourceReferenceConsumerUnknown
     );
 }
 

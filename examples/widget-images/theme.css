@@ -1,0 +1,61 @@
+:root {
+  --accent: #a9d9ff;
+  --ring: #46628a;
+  --gold: #ffce8a;
+  --sky: linear-gradient(110deg, #151d38, #10132b 56%, #302039);
+}
+
+html, body { height: 100%; margin: 0; }
+body { font-family: "DejaVu Sans", sans-serif; color: #fcf8ff; }
+time { font-size: 21px; font-weight: bold; letter-spacing: 1px; }
+.panel, .brand, .heading { display: flex; align-items: center; }
+.panel {
+  box-sizing: border-box;
+  height: 100%;
+  justify-content: center;
+  background: var(--sky);
+}
+#bar { gap: 24px; border-bottom: 1px solid #3b4166; }
+.brand { gap: 8px; color: var(--gold); font-weight: bold; letter-spacing: 3px; }
+
+#status {
+  gap: 10px;
+  font-size: 14px;
+  color: #dbd9ef;
+  border-top: 1px solid #3b4166;
+}
+.horizon {
+  width: 164px;
+  height: 2px;
+  background: linear-gradient(to right, var(--accent), #544d8f, var(--gold));
+}
+
+button {
+  width: 98px;
+  height: 36px;
+  border: 0;
+  border-radius: 18px;
+  font: bold 15px "DejaVu Sans", sans-serif;
+  background: #c6bafa;
+  color: #15102c;
+}
+button:hover { background: var(--gold); }
+button:focus { outline: 3px solid var(--accent); }
+
+#details {
+  box-sizing: border-box;
+  width: 364px;
+  max-width: 94%;
+  margin: 112px auto 0;
+  padding: 22px;
+  border-radius: 24px;
+  border: 1px solid #5b5887;
+  background: var(--sky);
+}
+.heading {
+  justify-content: space-between;
+  font-weight: bold;
+  font-size: 19px;
+  margin-bottom: 20px;
+}
+.utc { margin-top: 10px; --accent: var(--gold); --ring: #885b42; }

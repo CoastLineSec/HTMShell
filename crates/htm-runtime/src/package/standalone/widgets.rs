@@ -15,11 +15,22 @@ fn attr<'a>(e: &'a ElementData, name: &str) -> Option<&'a str> {
     e.attr(blitz_dom::LocalName::from(name))
 }
 
+fn typed_image_src(e: &ElementData) -> Option<&str> {
+    attr(e, "src").filter(|src| src.starts_with("input:"))
+}
+
+struct AuthoredTag {
+    kind: &'static str,
+    start: usize,
+    // Unlike local images, these are not tracked by the file request ledger.
+    input_src: Option<Box<str>>,
+}
+
 #[derive(Default)]
 pub(super) struct Markup {
     // Track directives rather than trying to reimplement HTML's element stack.
     open: Vec<(&'static str, usize)>,
-    tags: Vec<(&'static str, usize)>,
+    tags: Vec<AuthoredTag>,
     definitions: BTreeMap<ComponentName, usize>,
 }
 
@@ -38,7 +49,21 @@ impl Markup {
         let name = tag.name.as_ref();
         let Some(kind) = directive(name) else {
             if name == "style" && self.in_template() {
-                self.tags.push(("style", start));
+                self.tags.push(AuthoredTag {
+                    kind: "style",
+                    start,
+                    input_src: None,
+                });
+            }
+            if name == "img"
+                && self.in_template()
+                && let Some(src) = tag_attr(tag, "src").filter(|src| src.starts_with("input:"))
+            {
+                self.tags.push(AuthoredTag {
+                    kind: "img",
+                    start,
+                    input_src: Some(src.into()),
+                });
             }
             if name == "button" && !self.open.is_empty() {
                 return Err(invalid("keep interactive buttons outside passive widgets"));
@@ -87,7 +112,11 @@ impl Markup {
             }
             _ => {}
         }
-        self.tags.push((kind, start));
+        self.tags.push(AuthoredTag {
+            kind,
+            start,
+            input_src: None,
+        });
         self.open.push((kind, start));
         Ok(())
     }
@@ -201,12 +230,26 @@ impl Markup {
             let node = document.get_node(id).expect("parsed node");
             if let Some(e) = node.element_data() {
                 let tag = e.name.local.as_ref();
-                if directive(tag).is_some() || (definition && tag == "style") {
-                    let Some(&(_, start)) = tags.next().filter(|(kind, _)| *kind == tag) else {
+                let input_src = if definition && tag == "img" {
+                    typed_image_src(e)
+                } else {
+                    None
+                };
+                if directive(tag).is_some() || (definition && tag == "style") || input_src.is_some()
+                {
+                    let Some(authored) = tags.next().filter(|item| item.kind == tag) else {
                         return Err(invalid(
                             "HTML recovery moved a widget declaration; check the nesting",
                         ));
                     };
+                    let start = authored.start;
+                    if authored.input_src.as_deref() != input_src {
+                        return Err(located(
+                            source,
+                            start,
+                            invalid("HTML recovery moved a widget image; check the nesting"),
+                        ));
+                    }
                     let span = source
                         .get(previous..start)
                         .ok_or_else(|| invalid("invalid widget source range"))?;
@@ -278,7 +321,7 @@ impl Markup {
                     .map(|child| (*child, definition, button, projected)),
             );
         }
-        if let Some((kind, start)) = tags.next() {
+        if let Some(AuthoredTag { kind, start, .. }) = tags.next() {
             return Err(located(
                 source,
                 *start,
@@ -336,24 +379,34 @@ struct Entry<'a> {
 }
 
 fn input(e: &ElementData) -> Result<ComponentInputDeclaration, PackageLoadError> {
-    if e.attrs().iter().any(|a| {
-        !matches!(
-            a.name.local.as_ref(),
-            "name" | "type" | "required" | "default"
-        )
-    }) {
-        return Err(invalid(
-            "htm-input accepts only name, type and either required or default",
-        ));
-    }
     let name = ComponentInputName::parse(
         attr(e, "name").ok_or_else(|| invalid("htm-input needs a name"))?,
     )?;
     let ty = ComponentInputType::parse(attr(e, "type").unwrap_or("string"))?;
+    for attribute in e.attrs() {
+        let key = attribute.name.local.as_ref();
+        if !matches!(
+            key,
+            "name" | "type" | "required" | "default" | "resource-types"
+        ) {
+            return Err(invalid(format!(
+                "remove unsupported `{key}` on input `{name}`"
+            )));
+        }
+    }
+    if ty == ComponentInputType::ResourceReference {
+        return declare_image_input(e, name);
+    }
     if !ty.is_literal() {
-        return Err(invalid(
-            "standalone widget inputs accept literal types only",
-        ));
+        return Err(invalid(format!(
+            "input `{name}`: standalone widgets accept literals or resource-reference, not `{}`",
+            ty.as_str()
+        )));
+    }
+    if attr(e, "resource-types").is_some() {
+        return Err(invalid(format!(
+            "remove resource-types on input `{name}`; only resource-reference inputs accept it"
+        )));
     }
     let default = match (attr(e, "required"), attr(e, "default")) {
         (Some(""), None) => None,
@@ -370,6 +423,50 @@ fn input(e: &ElementData) -> Result<ComponentInputDeclaration, PackageLoadError>
         default.is_none(),
         default,
         None,
+        None,
+    ))
+}
+
+fn declare_image_input(
+    e: &ElementData,
+    name: ComponentInputName,
+) -> Result<ComponentInputDeclaration, PackageLoadError> {
+    if attr(e, "required") != Some("") || attr(e, "default").is_some() {
+        return Err(invalid(format!(
+            "image input `{name}` needs bare required and cannot have a default"
+        )));
+    }
+    let mut kinds = BTreeSet::new();
+    for word in attr(e, "resource-types")
+        .unwrap_or_default()
+        .split_ascii_whitespace()
+    {
+        let kind = match word {
+            "raster" => ComponentResourceKind::Raster,
+            "svg" => ComponentResourceKind::Svg,
+            _ => {
+                return Err(invalid(format!(
+                    "image input `{name}`: unsupported resource type `{word}`; use raster or svg"
+                )));
+            }
+        };
+        if !kinds.insert(kind) {
+            return Err(invalid(format!(
+                "image input `{name}`: list `{word}` only once in resource-types"
+            )));
+        }
+    }
+    if kinds.is_empty() {
+        return Err(invalid(format!(
+            "image input `{name}` needs resource-types=\"raster\", \"svg\" or \"raster svg\""
+        )));
+    }
+    Ok(ComponentInputDeclaration::new(
+        name,
+        ComponentInputType::ResourceReference,
+        true,
+        None,
+        Some(ComponentResourceKindSet::new(kinds)),
         None,
     ))
 }
@@ -460,6 +557,11 @@ impl Widgets {
                         ));
                     }
                     "img" => {
+                        // A typed input belongs to the caller, not this definition's
+                        // local files. normalize_definition checks the name and type.
+                        if typed_image_src(e).is_some() {
+                            continue;
+                        }
                         let path = images.claim(e)?;
                         if !resources
                             .iter()

@@ -127,6 +127,10 @@ The sailboat belongs to Harbor. The blue light beside each station name
 comes from Harbor's own dependency, `beacons`. You do not need to import
 it separately to use the station mark.
 
+Want the desktop to choose the artwork instead? See
+[Orbit](widget-images.md#follow-an-icon-through-orbit), which passes a
+local image through an inline widget into a library.
+
 ## Repair a library without restarting
 
 In your copy, keep Details open. Rename `harbor/signal.svg` to
@@ -142,7 +146,8 @@ On a first launch there is no working copy to retain. If validation fails:
 | Library not found | Check that `harbor/shell.json` exists beside the HTML at the specified path. Don't point `href` at a ZIP file or a symlink. |
 | Package ID mismatch | Verify you have the intended library, then compare its `package.id` with the link. Renaming a directory does not change the ID. |
 | Unknown component | Use the alias from your own link and an export name from that library. Harbor's private `lights` alias is not available in your desktop. |
-| Interactive or reference input required | Pick a passive export. Keep the buttons on the surface, or use a [manifest shell](first-shell.md) for components that require grants. |
+| Image input required | Declare the image in the panel or card and [pass it by name](widget-images.md#pass-one-image). |
+| Widget requires native state or actions | Pick a passive export and keep buttons on the surface, or use a [manifest shell](first-shell.md). |
 
 ## Share your own widgets
 

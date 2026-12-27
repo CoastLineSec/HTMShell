@@ -1,0 +1,10 @@
+.dial {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--ring, #445277);
+  background: #101631;
+}

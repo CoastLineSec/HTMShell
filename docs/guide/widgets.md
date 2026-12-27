@@ -128,6 +128,7 @@ the last good images. Restore the file and try a different image at the
 same path without saving the HTML. Click **Close** and stop with Ctrl+C.
 
 For the complete rules, see [inline widgets](../types/HTMShell/HtmlWidget.md).
+To give each copy its own icon, [use a slot or an image input](widget-images.md).
 To share definitions between files, [import a local library](widget-libraries.md).
 To give a component a native state source or action, use
 [package components](components.md) in a manifest shell.

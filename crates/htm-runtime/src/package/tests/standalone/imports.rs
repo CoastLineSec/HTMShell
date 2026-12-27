@@ -190,7 +190,7 @@ fn standalone_library_rejects_reachable_controls_including_fallback_and_projecti
 }
 
 #[test]
-fn standalone_library_mixed_exports_do_not_grant_references() {
+fn standalone_library_mixed_exports_accept_only_caller_granted_images() {
     // Use a real mixed v2 library, unchanged. Its passive badge owns its
     // stylesheet and both images; it doesn't need access to caller resources.
     let fixture = Fixture::new();
@@ -220,12 +220,46 @@ fn standalone_library_mixed_exports_do_not_grant_references() {
     assert_eq!(stats.referenced_definitions, 1);
     assert_eq!(stats.state_consumer_bindings, 0);
     assert_eq!(stats.action_event_bindings, 0);
+    // The badge owns a raster called badge-icon. Neither the desktop nor
+    // an inline caller can borrow that name from the library.
+    let icon = "<htm-use component=ui.resource-image input-icon=resource:badge-icon></htm-use>";
+    let inline = format!("{link}<template data-htm-component=unused-chip>{icon}</template>");
+    for (head, body) in [(&link, icon), (&inline, "")] {
+        let error = load(&fixture, head, body).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            PackageErrorKind::ComponentResourceReferenceDirectResourceUnknown,
+            "{error}"
+        );
+    }
+    // Giving our own SVG the same name must not affect the badge.
+    fs::copy(
+        original.join("assets/badge-symbol.svg"),
+        fixture.root.join("caller.svg"),
+    )
+    .unwrap();
+    let grant = "<htm-resource name=badge-icon src=caller.svg></htm-resource>";
+    let shell = load(&fixture, &link, &format!("{grant}{badge}{icon}")).unwrap();
+    let instance = widgets::instantiate(&shell);
+    let mut sources = instance
+        .resource_usages
+        .iter()
+        .filter(|usage| usage.origin().name().as_str() == "badge-icon");
+    let own = sources.next().unwrap();
+    assert!(matches!(
+        own.origin(),
+        crate::ResourceOriginAssociation::Component(_)
+    ));
+    assert_eq!(own.source().kind(), ComponentResourceKind::Raster);
+    let passed = sources.next().unwrap();
+    assert!(matches!(
+        passed.origin(),
+        crate::ResourceOriginAssociation::Surface(_)
+    ));
+    assert_eq!(passed.source().kind(), ComponentResourceKind::Svg);
+    assert!(sources.next().is_none());
+
     for (export, assignment, family) in [
-        (
-            "resource-image",
-            "input-icon=resource:badge-icon",
-            "resource-reference",
-        ),
         (
             "state-forwarder",
             "input-time=state:clock",
@@ -255,7 +289,7 @@ fn standalone_library_mixed_exports_do_not_grant_references() {
 }
 
 #[test]
-fn standalone_library_nested_imports_keep_their_aliases_and_literal_only_contract() {
+fn standalone_library_nested_imports_keep_private_aliases_and_own_image_grants() {
     let fixture = Fixture::new();
     fixture.write_library(
         "widgets",
@@ -314,14 +348,19 @@ fn standalone_library_nested_imports_keep_their_aliases_and_literal_only_contrac
     let private = USE.replace("ui.test-chip", "private.leaf-chip");
     let error = load(&fixture, LINK, &private).unwrap_err();
     assert_eq!(error.kind(), PackageErrorKind::ComponentAliasUnknown);
-    let error = load(&fixture, LINK, &USE.replace("test-chip", "icon-chip")).unwrap_err();
+    let shell = load(&fixture, LINK, &USE.replace("test-chip", "icon-chip")).unwrap();
+    let instance = widgets::instantiate(&shell);
+    assert_eq!(instance.instances.len(), 2);
+    assert_eq!(instance.resource_usages.len(), 1);
+    let usage = &instance.resource_usages[0];
+    assert!(usage.input_value_id().is_some());
+    assert_eq!(usage.origin().name().as_str(), "symbol");
+    let crate::ResourceOriginAssociation::Component(origin) = usage.origin() else {
+        panic!("the library's own image became a surface grant");
+    };
+    assert_eq!(origin.definition().name().as_str(), "icon-chip");
     assert_eq!(
-        error.kind(),
-        PackageErrorKind::ComponentFeatureNotSupported,
-        "{error}"
-    );
-    assert!(
-        error.html_diagnostic().contains("resource-reference"),
-        "{error}"
+        origin.definition().package_id().as_str(),
+        "org.example.widgets"
     );
 }

@@ -1,0 +1,21 @@
+{
+  "version": 2,
+  "package": { "id": "org.example.dials", "kind": "library" },
+  "components": [
+    {
+      "name": "dial-icon",
+      "source": "widgets.html",
+      "inputs": [
+        { "name": "art", "type": "resource-reference", "resourceTypes": ["raster", "svg"], "required": true }
+      ]
+    },
+    {
+      "name": "dial-frame",
+      "source": "widgets.html",
+      "styles": ["widgets.css"],
+      "inputs": [
+        { "name": "image", "type": "resource-reference", "resourceTypes": ["raster", "svg"], "required": true }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <title>One icon</title>
+  <template data-htm-component="icon-label">
+    <htm-input name="icon" type="resource-reference" resource-types="raster svg" required></htm-input>
+    <span style="display: flex; align-items: center; gap: 8px">
+      <img src="input:icon" width="24" height="24" alt="">
+      <slot></slot>
+    </span>
+  </template>
+</head>
+<body style="margin: 0">
+  <header id="bar" data-htm-surface="panel" style="background: #161930; color: white; padding: 8px">
+    <htm-resource name="star" src="assets/star.svg"></htm-resource>
+    <htm-use component="icon-label" input-icon="resource:star">Favorites</htm-use>
+  </header>
+</body>
+</html>

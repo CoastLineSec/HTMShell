@@ -174,6 +174,19 @@ cargo run -p htmshell-live --release --locked -- \
 Look for `library=ui package=org.example.harbor` in the first command's
 output. The second also watches the nested library in `harbor/beacons`.
 
+To [pass images to widgets](widget-images.md), validate the one-icon
+example or run Orbit:
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  examples/widget-images/minimal.html --validate-live
+cargo run -p htmshell-live --release --locked -- \
+  examples/widget-images/desktop.html --watch
+```
+
+Open **Details**. The local clock has a blue ring and UTC has a gold star.
+Replace `assets/orb.png` in a copy to change the rings without editing the library.
+
 For a short check, standalone HTML also supports
 [automatic exit](#automatic-exit-checks) after initial frames, output
 events, scale changes or Clock updates. The action option requires

@@ -3180,12 +3180,14 @@ impl<'a> RootSurfaceAssignmentContext<'a> {
     /// surface. Retain html, head (including CSS) and body in each document.
     pub(crate) const fn standalone(
         owner: &'a SurfaceResourceOwner,
+        resources: &'a [ComponentResourceDeclaration],
         body_child: Option<usize>,
         sites: &'a WidgetSites,
     ) -> Self {
         Self {
             sites: Some(sites),
             resource_owner: Some(owner),
+            resources,
             body_child,
             ..Self::headless()
         }
@@ -3570,7 +3572,7 @@ fn normalize_component_node(
                         "component image requires `src=\"resource:<name>\"` or `src=\"input:<name>\"`",
                     )
                 })?;
-                if inline {
+                if inline && !reference.starts_with("input:") {
                     // Paths have already passed standalone admission. Keep the
                     // authored src for selectors; resolve only this owner's file.
                     let path = reference.strip_prefix("./").unwrap_or(reference);
@@ -3990,15 +3992,15 @@ fn normalize_root_node(
             let children = slots
                 .iter()
                 .filter(|child| {
-                    // Definitions and library imports are metadata. Only
-                    // actual stylesheet links reach the link loader below.
-                    !(tag == "head"
-                        && owner.schema_source() == PackageSchemaSource::StandaloneHtml
+                    // Standalone metadata must not affect layout, selectors,
+                    // projected children or element ordinals.
+                    !(owner.schema_source() == PackageSchemaSource::StandaloneHtml
+                        && (tag == "head" || element_attr(element, "data-htm-surface").is_some())
                         && document
                             .get_node(**child)
                             .and_then(|n| n.element_data())
                             .is_some_and(|el| {
-                                el.name.local.as_ref() == TEMPLATE_ELEMENT
+                                matches!(el.name.local.as_ref(), TEMPLATE_ELEMENT | "htm-resource")
                                     || (el.name.local.as_ref() == "link"
                                         && element_attr(el, "data-htm-alias").is_some())
                             }))
@@ -5520,11 +5522,17 @@ fn resolve_nodes(
                     "component template",
                     Some(owner),
                     None,
-                    context
-                        .resource_declarations
-                        .get(owner)
-                        .map(Arc::as_ref)
-                        .unwrap_or(&[]),
+                    if package.schema_source() == PackageSchemaSource::StandaloneHtml {
+                        // Inline img paths have private generated names. Only
+                        // a received input may be delegated by this widget.
+                        &[]
+                    } else {
+                        context
+                            .resource_declarations
+                            .get(owner)
+                            .map(Arc::as_ref)
+                            .unwrap_or(&[])
+                    },
                     context
                         .input_declarations
                         .get(owner)
@@ -5617,17 +5625,18 @@ fn resolve_nodes(
         .collect()
 }
 
-/// A standalone caller has only literals, even if an inline caller also
-/// owns local images. Those are not grants to the callee.
+/// A passive widget may receive literals and static images, not services.
 pub(crate) fn validate_widget_inputs(
     target: &ComponentDefinitionKey,
     declarations: &[ComponentInputDeclaration],
 ) -> Result<(), PackageLoadError> {
-    if let Some(input) = declarations.iter().find(|d| !d.input_type().is_literal()) {
+    if let Some(input) = declarations.iter().find(|d| {
+        !d.input_type().is_literal() && d.input_type() != ComponentInputType::ResourceReference
+    }) {
         return Err(PackageLoadError::new(
             PackageErrorKind::ComponentFeatureNotSupported,
             format!(
-                "standalone widgets accept literal inputs only; `{target}` requires {} input `{}`. Choose a passive export or use a manifest",
+                "standalone widgets accept literals and image references only; `{target}` requires {} input `{}`. Choose a passive export or use a manifest",
                 input.input_type().as_str(), input.name()
             ),
         ).in_package(target.package_id().to_string()));

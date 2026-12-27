@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Orbit</title>
+  <link rel="htm-library" href="dials" data-htm-alias="ui" data-htm-package="org.example.dials">
+  <link rel="stylesheet" href="theme.css">
+
+  <template data-htm-component="time-chip">
+    <htm-input name="icon" type="resource-reference" resource-types="raster svg" required></htm-input>
+    <htm-input name="zone" default="LOCAL"></htm-input>
+    <style>
+      .chip {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        background: #232947;
+        border-radius: 24px;
+        padding: 5px 18px 5px 5px;
+      }
+      .zone {
+        margin-right: auto;
+        color: var(--accent);
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 2px;
+      }
+    </style>
+    <div class="chip">
+      <htm-use component="ui.dial-frame" input-image="input:icon"></htm-use>
+      <span class="zone" data-htm-element="state-text" data-htm-bind="input.zone"></span>
+      <slot data-htm-required></slot>
+    </div>
+  </template>
+</head>
+<body>
+  <header id="bar" class="panel" data-htm-surface="panel" data-htm-thickness="64">
+    <htm-resource name="mark" src="assets/star.svg"></htm-resource>
+    <htm-resource name="local" src="assets/orb.png"></htm-resource>
+    <div class="brand">
+      <htm-use component="ui.dial-icon" input-art="resource:mark"></htm-use>
+      <span>ORBIT</span>
+    </div>
+    <htm-use component="time-chip" input-icon="resource:local">
+      <time id="bar-time" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+    </htm-use>
+    <button id="open-details" type="button" data-htm-element="action-button"
+            data-htm-action="overlay.toggle" data-htm-target="details">Details</button>
+  </header>
+
+  <footer id="status" class="panel" data-htm-surface="panel" data-htm-edge="bottom"
+          data-htm-thickness="40">
+    <htm-resource name="mark" src="assets/orb.png"></htm-resource>
+    <htm-resource name="universal" src="assets/star.svg"></htm-resource>
+    <htm-use component="ui.dial-icon" input-art="resource:mark"></htm-use>
+    <span>Local time</span>
+    <span class="horizon"></span>
+    <span>Universal time</span>
+    <htm-use component="ui.dial-icon" input-art="resource:universal"></htm-use>
+  </footer>
+
+  <aside id="details" data-htm-surface="overlay" data-htm-keyboard-interactivity="on-demand">
+    <htm-resource name="local" src="assets/orb.png"></htm-resource>
+    <htm-resource name="universal" src="assets/star.svg"></htm-resource>
+    <div class="heading">
+      <span>World clocks</span>
+      <button id="close-details" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.close">Close</button>
+    </div>
+    <htm-use component="time-chip" input-icon="resource:local">
+      <time id="local-time" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+    </htm-use>
+    <div class="utc">
+      <htm-use component="time-chip" input-icon="resource:universal" input-zone="UTC">
+        <time id="utc-time" data-htm-element="clock-text"
+              data-htm-time-zone="UTC" data-htm-format="%H:%M:%S"></time>
+      </htm-use>
+    </div>
+  </aside>
+</body>
+</html>

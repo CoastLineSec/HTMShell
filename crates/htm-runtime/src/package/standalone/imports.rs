@@ -177,10 +177,10 @@ fn check_markup(nodes: &[ComponentTemplateNode]) -> Result<(), PackageLoadError>
                 }
                 continue;
             }
-            ComponentTemplateNode::ResourceImage { attributes, .. } => attributes,
-            ComponentTemplateNode::ActionConsumer { .. }
-            | ComponentTemplateNode::InputResourceImage { .. } => {
-                return Err(invalid("pass only literals to standalone widgets"));
+            ComponentTemplateNode::ResourceImage { attributes, .. }
+            | ComponentTemplateNode::InputResourceImage { attributes, .. } => attributes,
+            ComponentTemplateNode::ActionConsumer { .. } => {
+                return Err(invalid("keep controls outside passive widgets"));
             }
             ComponentTemplateNode::Element {
                 name,

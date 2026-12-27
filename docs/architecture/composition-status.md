@@ -30,6 +30,9 @@ An incompatible edit leaves the running documents and their controls in place.
 
 Standalone HTML can reuse [passive widgets](../guide/widgets.md) within one
 document or [import them](../guide/widget-libraries.md) from schema 2 libraries.
+Both forms accept [images chosen by the panel or card](../guide/widget-images.md).
+The surface owns the named source; the final widget owns the `img` and
+its layout. Forwarding a reference does not authorize loading other files.
 Only schema 2 packages export components. Neither entry point enables
 dynamic input rebinding. Replacement preserves compatible
 host state, not document identities. See [the edit and recovery walkthrough](../guide/reload-a-shell.md).

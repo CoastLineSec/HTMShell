@@ -56,6 +56,10 @@ and clocks. The desktop needs no manifest.
 htmshell-live examples/widget-library/desktop.html --watch
 ```
 
+To [pick the artwork for a widget](docs/guide/widget-images.md), try
+[Orbit](examples/widget-images/desktop.html). The desktop supplies a PNG
+and a simple SVG to a shared clock design. Only the library needs a manifest.
+
 See [running from source](docs/guide/running-from-source.md#run-a-single-html-file)
 if you haven't installed the executable.
 

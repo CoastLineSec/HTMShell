@@ -24,7 +24,12 @@ fn image_error(message: impl Into<String>) -> PackageLoadError {
 }
 
 impl Requests {
-    pub(super) fn inspect(&mut self, tag: &Tag, start: usize) -> Result<(), PackageLoadError> {
+    pub(super) fn inspect(
+        &mut self,
+        tag: &Tag,
+        start: usize,
+        widget: bool,
+    ) -> Result<(), PackageLoadError> {
         if self.count == super::super::root_resources::MAX_REQUESTS {
             return Err(image_error(
                 "at most 16384 img elements are allowed per HTML entry",
@@ -51,6 +56,23 @@ impl Requests {
                 _ => {}
             }
         }
+        self.count += 1;
+        if widget && tag_attr(tag, "src").is_some_and(|s| s.starts_with("input:")) {
+            // The typed component consumer resolves this, never the URL loader.
+            return Ok(());
+        }
+        let path = self.register(tag, start)?;
+        self.files.get_mut(path).expect("registered path").unclaimed += 1;
+        Ok(())
+    }
+
+    /// A declaration and an ordinary image use the same normalized file,
+    /// but only the latter needs to be claimed by an img in the parsed DOM.
+    pub(super) fn register<'a>(
+        &mut self,
+        tag: &'a Tag,
+        start: usize,
+    ) -> Result<&'a str, PackageLoadError> {
         let path = tag_attr(tag, "src")
             .and_then(|value| local_path(value, MAX_COMPONENT_RESOURCE_PATH_BYTES))
             .filter(|path| path.split('/').count() <= MAX_COMPONENT_RESOURCE_PATH_COMPONENTS)
@@ -68,21 +90,17 @@ impl Requests {
                 ));
             }
         };
-        self.count += 1;
-        self.files
-            .entry(path.to_owned())
-            .or_insert(Request {
-                start,
-                kind,
-                unclaimed: 0,
-            })
-            .unclaimed += 1;
+        self.files.entry(path.to_owned()).or_insert(Request {
+            start,
+            kind,
+            unclaimed: 0,
+        });
         if self.files.len() > MAX_COMPONENT_RESOURCE_SOURCES_PER_PACKAGE {
             return Err(image_error(
                 "at most 256 distinct local images are allowed per HTML entry",
             ));
         }
-        Ok(())
+        Ok(path)
     }
 
     // Reconcile against the recovered DOM, which can reorder or discard tags.
@@ -272,11 +290,12 @@ impl StandaloneImages {
     pub(super) fn widget_catalog(
         &self,
         package: &ResolvedPackage,
+        roots: &[SurfaceRoot],
         dependencies: ComponentResourceCatalog,
         previous: Option<&Self>,
-    ) -> ComponentResourceCatalog {
+    ) -> Result<ComponentResourceCatalog, PackageLoadError> {
         if self.0.is_empty() {
-            return dependencies;
+            return Ok(dependencies);
         }
         let mut sources = BTreeMap::new();
         let mut associations = Vec::new();
@@ -295,10 +314,30 @@ impl StandaloneImages {
                 ));
             }
         }
+        let mut surface_associations = Vec::new();
+        for root in roots {
+            let owner =
+                SurfaceResourceOwner::new(package.id().clone(), root.declaration.id.clone());
+            for (ordinal, declaration) in root.declaration.grants.resources.iter().enumerate() {
+                let path = declaration.source().as_str();
+                let image = &self.0[path].decoded;
+                sources.entry(path).or_insert_with(|| Arc::clone(image));
+                surface_associations.push(SurfaceResourceAssociation::new(
+                    owner.clone(),
+                    declaration.name().clone(),
+                    Arc::clone(image),
+                    ordinal as u16,
+                ));
+            }
+        }
+        let local_count = associations.len().checked_add(surface_associations.len())
+            .filter(|&count| count <= MAX_COMPONENT_RESOURCE_ASSOCIATIONS_PER_PACKAGE)
+            .ok_or_else(|| PackageLoadError::new(PackageErrorKind::ComponentResourceAssociationLimit,
+                format!("widgets and surfaces share a limit of {MAX_COMPONENT_RESOURCE_ASSOCIATIONS_PER_PACKAGE} image associations per entry")))?;
         let mut totals = ComponentResourceValidationTotals {
             source_count: dependencies.totals().source_count + sources.len(),
             source_read_count: dependencies.totals().source_read_count + sources.len(),
-            association_count: dependencies.totals().association_count + associations.len(),
+            association_count: dependencies.totals().association_count + local_count,
             ..dependencies.totals().clone()
         };
         for (path, image) in &sources {
@@ -318,7 +357,7 @@ impl StandaloneImages {
                 }
             }
         }
-        ComponentResourceCatalog::new(
+        Ok(ComponentResourceCatalog::new(
             dependencies
                 .sources()
                 .iter()
@@ -331,9 +370,9 @@ impl StandaloneImages {
                 .cloned()
                 .chain(associations)
                 .collect(),
-            Vec::new(),
+            surface_associations,
             totals,
-        )
+        ))
     }
 
     pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {

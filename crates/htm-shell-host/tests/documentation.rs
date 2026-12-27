@@ -568,6 +568,120 @@ fn widget_surface(entry: &ValidatedManifest, id: &str, width: u32) -> LiveDocume
         .unwrap()
 }
 
+#[test]
+fn image_walkthrough_slot_and_reference_show_the_same_favorite() {
+    let root = workspace_root();
+    let guide = fs::read_to_string(root.join("docs/guide/widget-images.md")).unwrap();
+    let html = snippet(&guide, "Pass one image", "html");
+    let source = root.join("examples/widget-images");
+    assert_eq!(
+        html,
+        fs::read_to_string(source.join("minimal.html"))
+            .unwrap()
+            .trim()
+    );
+    let scratch = Scratch::new("widget-image");
+    fs::create_dir(scratch.0.join("assets")).unwrap();
+    let star = "assets/star.svg";
+    fs::copy(source.join(star), scratch.0.join(star)).unwrap();
+    let paint = |contents: &str, usages| {
+        let path = scratch.0.join("minimal.html");
+        fs::write(&path, contents).unwrap();
+        let entry = ValidatedManifest::load_html(path).unwrap();
+        let mut doc = widget_surface(&entry, "bar", 360);
+        assert_eq!(doc.component_resource_usages().len(), usages);
+        let frame = doc.render().unwrap();
+        assert!(frame.input_regions.is_empty());
+        assert!(
+            frame
+                .premultiplied_rgba
+                .as_chunks::<4>()
+                .0
+                .contains(&[255, 207, 132, 255])
+        );
+        frame.premultiplied_rgba
+    };
+    let mut snippets = guide
+        .split("## Pass one image")
+        .next()
+        .unwrap()
+        .split("```html\n")
+        .skip(1)
+        .map(|s| s.split_once("\n```").unwrap().0);
+    let mut slotted = html.to_owned();
+    let template =
+        html.find("<template").unwrap()..html.find("</template>").unwrap() + "</template>".len();
+    slotted.replace_range(template, snippets.next().unwrap());
+    let content = slotted.find("<htm-resource").unwrap()
+        ..slotted.find("</htm-use>").unwrap() + "</htm-use>".len();
+    slotted.replace_range(content, snippets.next().unwrap());
+    assert!(paint(&slotted, 0) == paint(html, 1));
+}
+
+#[test]
+fn orbit_keeps_caller_icons_through_two_forwards_and_image_only_recovery() {
+    let scratch = Scratch::new("widget-orbit");
+    let source = workspace_root().join("examples/widget-images");
+    let files = [
+        "desktop.html",
+        "theme.css",
+        "dials/shell.json",
+        "dials/widgets.html",
+        "dials/widgets.css",
+        "assets/star.svg",
+        "assets/orb.png",
+    ];
+    for file in files {
+        let dst = scratch.0.join(file);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::copy(source.join(file), dst).unwrap();
+    }
+    let original = ValidatedManifest::load_html(scratch.0.join("desktop.html")).unwrap();
+    assert_eq!(original.watch_inputs(), files.map(PathBuf::from).into());
+    let check = |entry: &ValidatedManifest, pink| {
+        for (id, clocks, buttons, values) in
+            [("bar", 1, 1, 4), ("status", 0, 0, 2), ("details", 2, 1, 6)]
+        {
+            let mut doc = widget_surface(entry, id, 640);
+            assert_eq!(
+                entry
+                    .surface(id)
+                    .unwrap()
+                    .prepared_document()
+                    .unwrap()
+                    .stats()
+                    .resource_reference_values,
+                values
+            );
+            assert_eq!(doc.component_resource_usages().len(), 2);
+            assert_eq!(doc.clock_declarations().len(), clocks);
+            let frame = doc.render().unwrap();
+            assert_eq!(frame.input_regions.len(), buttons);
+            let pixels = frame.premultiplied_rgba.as_chunks::<4>().0;
+            assert!(pixels.contains(&[124, 196, 255, 255]), "{id}: PNG");
+            assert_eq!(pixels.contains(&[255, 66, 220, 255]), pink, "{id}: SVG");
+        }
+    };
+    check(&original, false);
+    let svg = scratch.0.join("assets/star.svg");
+    fs::write(
+        &svg,
+        fs::read_to_string(&svg)
+            .unwrap()
+            .replace("#ffcf84", "#ff42dc"),
+    )
+    .unwrap();
+    let pink = original.prepare_replacement().unwrap();
+    check(&pink, true);
+    let png = scratch.0.join("assets/orb.png");
+    let backup = scratch.0.join("assets/backup.png");
+    fs::rename(&png, &backup).unwrap();
+    assert!(pink.prepare_replacement().is_err());
+    check(&pink, true);
+    fs::rename(backup, png).unwrap();
+    check(&pink.prepare_replacement().unwrap(), true);
+}
+
 const HARBOR_FILES: [&str; 7] = [
     "harbor/shell.json",
     "harbor/widgets.html",

@@ -1,6 +1,7 @@
 //! Standalone HTML admission. Read only the entry and declared local dependencies.
 //! It produces the same surface templates and prepared documents as a package.
 
+mod grants;
 mod images;
 mod imports;
 mod libraries;
@@ -198,7 +199,9 @@ fn load(
             .map_err(retry_all)?;
     }
     let old_images = previous.and_then(|entry| entry.manifest.surfaces.first()?.entry_images());
-    let component_resources = images.widget_catalog(&package, resources, old_images);
+    let component_resources = images
+        .widget_catalog(&package, &roots, resources, old_images)
+        .map_err(retry_all)?;
     let sites = std::mem::take(&mut widgets.sites);
     let component_styles = widgets.styles(styles);
     let mut surfaces = Vec::with_capacity(roots.len());
@@ -217,6 +220,7 @@ fn load(
             id,
             preset,
             outputs,
+            grants,
         } = declaration;
         let owner = SurfaceResourceOwner::new(package_id.clone(), id.clone());
         let mut prepared = prepare_parsed_root_document(
@@ -226,8 +230,14 @@ fn load(
             &components,
             &component_resources,
             |_| Ok(Arc::clone(&sheets)),
-            RootSurfaceAssignmentContext::standalone(&owner, project.then_some(child), &sites),
+            RootSurfaceAssignmentContext::standalone(
+                &owner,
+                &grants.resources,
+                project.then_some(child),
+                &sites,
+            ),
         )
+        .map_err(|e| grants.annotate(&source, &id, e))
         .map_err(retry_all)?;
         imports::validate_passive(&components, &package, &prepared).map_err(retry_all)?;
         let reachable = prepared.referenced_definition_keys();
@@ -272,7 +282,7 @@ fn load(
                 package_id.clone(),
                 id.clone(),
             ),
-            resources: Arc::default(),
+            resources: grants.resources.into(),
             state_references: Arc::default(),
             action_references: Arc::default(),
             document: name.into(),
@@ -344,6 +354,7 @@ fn local_path(value: &str, max_bytes: usize) -> Option<&str> {
 
 #[derive(Default)]
 struct Declarations {
+    prelude: grants::Prelude,
     widgets: widgets::Markup,
     imports: imports::Imports,
     ids: BTreeMap<String, Range<usize>>,
@@ -357,6 +368,7 @@ struct Declarations {
 
 struct SurfaceDeclaration {
     id: String,
+    grants: grants::Grants,
     preset: SurfacePreset,
     outputs: OutputScope,
 }
@@ -471,6 +483,12 @@ impl Declarations {
         source: &str,
     ) -> Result<(), PackageLoadError> {
         let name = tag.name.as_ref();
+        if self
+            .prelude
+            .inspect(tag, span.start, self.surfaces.last_mut(), &mut self.images)?
+        {
+            return Ok(());
+        }
         if tag.kind == TagKind::EndTag {
             return self.widgets.end(name);
         }
@@ -557,7 +575,7 @@ impl Declarations {
             self.styles.push(span.clone());
         }
         if name == "img" {
-            self.images.inspect(tag, span.start)?;
+            self.images.inspect(tag, span.start, widget)?;
         }
         for attribute in &tag.attrs {
             let key = attribute.name.local.as_ref();
@@ -665,6 +683,7 @@ impl Declarations {
             };
             self.surfaces.push(SurfaceDeclaration {
                 id: id.to_owned(),
+                grants: grants::Grants::default(),
                 outputs,
                 preset: SurfacePreset::Overlay(OverlayTemplate {
                     initially_open: false,
@@ -725,6 +744,7 @@ impl Declarations {
         }
         self.surfaces.push(SurfaceDeclaration {
             id: id.to_owned(),
+            grants: grants::Grants::default(),
             outputs,
             preset: SurfacePreset::Panel(PanelTemplate {
                 edge,
@@ -813,6 +833,12 @@ impl Declarations {
         source: &str,
     ) -> Result<Vec<SurfaceRoot>, PackageLoadError> {
         let mut roots = self.surface_roots(document, source)?;
+        self.prelude.finish(source)?;
+        for root in &roots {
+            root.declaration
+                .grants
+                .check(document, root.child, source)?;
+        }
         let overlay = roots
             .iter()
             .position(|root| matches!(root.declaration.preset, SurfacePreset::Overlay(_)));
