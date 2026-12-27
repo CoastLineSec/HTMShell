@@ -20,7 +20,7 @@ An incompatible edit leaves the running documents and their controls in place.
 
 | Entry point | What it checks | What happens when you edit a file |
 | --- | --- | --- |
-| [Standalone HTML](../guide/single-file.md) with `--validate-live` | Checks surface declarations, output names, edge conflicts, clocks, button routes, [inline widgets](../types/HTMShell/HtmlWidget.md), [library imports](../types/HTMShell/HtmlLibrary.md), [linked stylesheets](../types/HTMShell/HtmlPanel.md#linked-stylesheets) and [local images](../types/HTMShell/HtmlPanel.md#local-images) without testing connected displays | Run it again. No file watching or rendering. |
+| [Standalone HTML](../guide/single-file.md) with `--validate-live` | Checks surface declarations, output names, edge conflicts, clocks, [reading keys and formats](../types/HTMShell/HtmlReading.md), button routes, [inline widgets](../types/HTMShell/HtmlWidget.md), [library imports](../types/HTMShell/HtmlLibrary.md), [linked stylesheets](../types/HTMShell/HtmlPanel.md#linked-stylesheets) and [local images](../types/HTMShell/HtmlPanel.md#local-images) without testing connected displays or devices | Run it again. No file watching or rendering. |
 | Standalone HTML, live | Creates panels on [matching outputs](../guide/surfaces.md#outputs-and-scaling). An optional [card](../guide/single-file.md#open-a-details-card) starts closed. | With `--watch`, edit HTML, linked CSS, local images or imported libraries. A rejected edit keeps the previous configuration on every output. Restart to change output selection or button routes. |
 | Headless package | Renders the root `index.html` where present | Run it again. It does not host a panel or overlay. |
 | Manifest with `--validate-only` | Validates the local package graph and prepared roots | Run it again. It does not check all required live controls. |
@@ -33,6 +33,9 @@ document or [import them](../guide/widget-libraries.md) from schema 2 libraries.
 Both forms accept [images chosen by the panel or card](../guide/widget-images.md).
 The surface owns the named source; the final widget owns the `img` and
 its layout. Forwarding a reference does not authorize loading other files.
+The surface can also supply a [native reading](../guide/native-readings.md)
+through a slot. This does not grant the widget access to the service.
+For live value changes see [input safety](../types/HTMShell/HtmlOverlay.md#layout-with-changing-readings).
 Only schema 2 packages export components. Neither entry point enables
 dynamic input rebinding. Replacement preserves compatible
 host state, not document identities. See [the edit and recovery walkthrough](../guide/reload-a-shell.md).

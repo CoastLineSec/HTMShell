@@ -545,7 +545,6 @@ impl CpuRenderSession {
         self.recovery_pending |= recoverable;
     }
 
-    #[cfg(any(test, feature = "gpu-renderer"))]
     pub(crate) fn request_full_repaint(&mut self) {
         self.full_repaint_pending = true;
     }

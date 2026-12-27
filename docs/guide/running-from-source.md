@@ -187,6 +187,19 @@ cargo run -p htmshell-live --release --locked -- \
 Open **Details**. The local clock has a blue ring and UTC has a gold star.
 Replace `assets/orb.png` in a copy to change the rings without editing the library.
 
+For [native readings without a manifest](native-readings.md), validate a
+battery indicator or run Tide:
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  examples/native-readings/battery.html --validate-live
+cargo run -p htmshell-live --release --locked -- \
+  examples/native-readings/desktop.html --watch
+```
+
+Try `audio.html` or `profile.html` in that folder for one service at a time.
+Missing hardware or services don't prevent the panel from opening.
+
 For a short check, standalone HTML also supports
 [automatic exit](#automatic-exit-checks) after initial frames, output
 events, scale changes or Clock updates. The action option requires

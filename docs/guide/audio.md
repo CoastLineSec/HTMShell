@@ -2,6 +2,9 @@
 
 ## Overview
 
+Just want a readout? [Show speaker and microphone levels](native-readings.md#speaker-and-microphone)
+in one HTML file. The lists, controls and peak monitors below require a manifest.
+
 HTMShell presents PipeWire nodes, default audio relationships, volume, mute
 state, ordered channels, the read-only routing graph, preferred-default
 controls, and explicit scalar peak monitoring. One native process connection

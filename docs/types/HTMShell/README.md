@@ -7,6 +7,7 @@ dependencies are documented by [`HTMShell.Package`](../HTMShell.Package/README.m
 ## Types
 
 - [`HtmlPanel`](HtmlPanel.md): One or two panels with embedded CSS, [local stylesheets](HtmlPanel.md#linked-stylesheets) and [images](HtmlPanel.md#local-images).
+- [`HtmlReading`](HtmlReading.md): Read-only native data for panels and cards, with exact keys, elements and numeric formats.
 - [`HtmlOverlay`](HtmlOverlay.md): An optional card opened by a button in the same file.
 - [`HtmlWidget`](HtmlWidget.md): Inline templates with literal and image inputs, slots and scoped styles.
 - [`HtmlLibrary`](HtmlLibrary.md): Import passive widgets from a local library.

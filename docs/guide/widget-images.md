@@ -137,7 +137,7 @@ A failed first launch has no previous desktop to keep.
 | --- | --- |
 | Decide how an image or other HTML looks at the place you use it | A [named slot](widgets.md#supply-both-slots). |
 | Supply just the image and let the widget size, style or forward it | A [resource-reference input](../types/HTMShell/HtmlWidget.md#image-inputs). |
-| Show a live reading directly on a surface | A [clock](clock.md) in standalone HTML, or a [native binding](native-state.md) such as battery charge in a manifest shell. |
+| Show a live reading directly on a surface or in a slot | A [clock](clock.md) or a [native reading](native-readings.md) such as battery charge, even without a manifest. |
 | Pass a changing native value to a component without giving it access to the whole service | A [state-reference input](../types/HTMShell.Component/StateReferenceInput.md) in a version 2 manifest shell. |
 
 A clock in a slot is still your own `time` element. It doesn't give the

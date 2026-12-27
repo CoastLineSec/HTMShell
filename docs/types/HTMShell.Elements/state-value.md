@@ -6,6 +6,9 @@
 
 ## Usage
 
+This works in both [standalone HTML](../HTMShell/HtmlReading.md)
+and manifest shells:
+
 ```html
 <data id="battery-energy"
       data-htm-element="state-value"

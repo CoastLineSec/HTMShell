@@ -2992,6 +2992,43 @@ fn profile_request_decision(
 }
 
 impl PowerService {
+    /// Exercise the normal version fence and projection path without opening
+    /// the system bus. None means service loss; false means no battery.
+    #[cfg(test)]
+    pub(crate) fn set_modeled_charge(&mut self, present: Option<bool>, percentage: Option<u8>) {
+        assert!(self.transport.is_none());
+        self.core.upower_subscribers = self.core.upower_subscribers.max(1);
+        if self.core.connection_generation == 0
+            || (present.is_some() && !self.core.raw_upower.available)
+        {
+            self.core.next_connection_generation();
+        }
+        let connection_generation = self.core.connection_generation;
+        let event = match present {
+            Some(is_present) => PowerTransportEvent::UPowerSnapshot {
+                connection_generation,
+                snapshot: RawUPowerSnapshot {
+                    available: true,
+                    source_generation: 1,
+                    display: Some(RawDeviceProperties {
+                        device_type: Some(2),
+                        power_supply: Some(true),
+                        is_present: Some(is_present),
+                        state: Some(2),
+                        percentage: percentage.map(f64::from),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            },
+            None => PowerTransportEvent::UPowerUnavailable {
+                connection_generation,
+                source_generation: 1,
+            },
+        };
+        self.core.apply_event(event);
+    }
+
     /// Discard the old documents' unsent intent. A Set already on the bus
     /// must keep its pending guard until the reply or timeout so a fresh
     /// request cannot overtake it or consume its acknowledgement.

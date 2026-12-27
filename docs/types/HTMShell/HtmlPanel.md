@@ -78,15 +78,18 @@ All three exclude `@import`, `url()`, `image-set()` and `@font-face`.
 System font families and CSS gradients work without external assets.
 Use [local images](#local-images) in HTML, not CSS URLs.
 
-Static content needs no built-ins. For live text, use
+Static content needs no built-ins. For live battery, power profile or
+audio readings use [`state-text`, `state-value` or `state-token`](HtmlReading.md).
+For a custom clock use
 [`clock-text`](../HTMShell.Elements/clock-text.md) on a child `time`
 with its own `id` and `data-htm-format`. Zone and enabled settings apply
 as usual. To open an overlay use an [explicit toggle button](HtmlOverlay.md#routing).
 The file can contain up to 64 clocks and 64 action buttons in total.
 [Inline](HtmlWidget.md) and [imported](HtmlLibrary.md) widgets can display
 literal inputs and [images chosen by the panel](HtmlWidget.md#image-inputs)
-and accept clocks in their slots. Keep buttons outside widgets. Other built-ins
-at the root, scripts, event handlers, hyperlinks, ordinary buttons and
+and accept surface-owned clocks and readings in their slots. Keep buttons
+outside widgets. Other built-ins at the root, scripts, event handlers,
+hyperlinks, ordinary buttons and
 form controls are not supported. Use a [manifest](ShellManifest.md) for
 other actions.
 
@@ -199,8 +202,9 @@ independently in each instance:
   height. For instance, on a 36-pixel panel `50vh` is 18 logical pixels.
   Use CSS dimensions directly; do not multiply by display scale.
 
-The surfaces share a Clock timer, not a frame schedule. A clock change
-doesn't repaint a different panel whose contents didn't change.
+The surfaces share a Clock timer and [service connections](../../guide/native-state.md),
+not a frame schedule. A clock or volume change doesn't repaint a different
+panel whose contents didn't change.
 
 ## Validation and editing
 
@@ -211,7 +215,7 @@ Each [direct library import](HtmlLibrary.md) appears as `library=alias package=i
 Ordinary CSS errors can still be ignored by the CSS parser.
 
 Use `--watch` instead for changes to widgets, library files, linked or embedded CSS,
-images, content and clock declarations.
+images, content, reading keys, formats and clock declarations.
 The host prepares all replacements before switching. An invalid edit in
 any surface leaves the last working configuration active on every output.
 If you add a valid path to a missing stylesheet or image during a watch

@@ -2,6 +2,10 @@
 
 HTMShell reads UPower and Power Profiles through one event-driven system bus connection. Both services are optional.
 
+Try the [standalone HTML examples](native-readings.md) to read charge and
+profile without a manifest. A manifest is needed for device lists and
+profile switching.
+
 ## Aggregate state
 
 The aggregate display device provides the `battery.*` keys. `upower.on_battery` distinguishes battery power, external power, and an unavailable service.

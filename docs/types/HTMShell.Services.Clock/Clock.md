@@ -6,10 +6,10 @@
 
 ## Fixed binding
 
-`clock.time` is a convenience text binding for manifest shells. It is local,
-always enabled while subscribed, formatted as zero-padded `HH:mm`, and
-updated at minute boundaries. In a [single HTML file](../../guide/single-file.md),
-use `clock-text` with `data-htm-format="%H:%M"` instead.
+`clock.time` is a convenience text binding for
+[standalone HTML](../HTMShell/HtmlReading.md#clock) and manifest shells.
+It is local, always enabled while subscribed, formatted as zero-padded
+`HH:mm`, and updated at minute boundaries.
 
 ```html
 <span id="clock"

@@ -29,6 +29,7 @@ If you know Quickshell, [compare common tasks and limits](from-quickshell.md).
 ## Connect native data
 
 - [Native state](native-state.md): shared services and update behavior.
+- [Show native readings in one HTML file](native-readings.md): battery, speaker, microphone and power profile.
 - [Clocks and dates](clock.md): formats, time zones and pause controls.
 - [Power state](power.md): battery, devices and power profiles.
 - [PipeWire audio](audio.md): nodes, links, volume, mute, channels and peak monitors.

@@ -1,6 +1,8 @@
 # `HTMShell.State`
 
-The `HTMShell.State` module lists non-service state available to built-in bindings.
+The `HTMShell.State` module lists non-service state available in manifest
+shells. In standalone HTML use [service readings](../HTMShell/HtmlReading.md)
+instead.
 
 ## State groups
 

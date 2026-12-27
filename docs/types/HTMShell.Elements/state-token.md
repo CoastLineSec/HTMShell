@@ -6,6 +6,9 @@
 
 ## Usage
 
+In [standalone HTML](../HTMShell/HtmlReading.md) use a token key such as
+`power_profile.current`. This example uses a manifest-only key:
+
 ```html
 <span id="overlay-indicator"
       class="status-dot"

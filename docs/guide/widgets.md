@@ -83,7 +83,9 @@ Here's how the second copy supplies both slots:
 The `span` goes to `<slot name="interval">`. The `time` goes to the
 unnamed slot. Each clock belongs to the panel and keeps its own unique
 ID and format. Keep the actual `time` declarations at the use sites,
-not in the template.
+not in the template. You can supply a [battery or audio reading](native-readings.md)
+the same way. The widget receives the rendered content, not access to
+the service.
 
 The two wrappers set different `--accent` and `--tint` values. These
 inherit all the way to `zone-index`. Style the wrapper, not `htm-use`:

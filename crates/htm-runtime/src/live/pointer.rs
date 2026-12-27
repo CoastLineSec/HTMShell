@@ -33,8 +33,9 @@ impl LiveDocument {
         }
         // The native input mask is empty for this profile. Do not retain a
         // pointer or apply hover when a host replays a position on reload.
-        if self.markup == MarkupProfile::Standalone
-            && self.builtins.action_candidates().next().is_none()
+        if self.panel_input_suspended()
+            || (self.markup == MarkupProfile::Standalone
+                && self.builtins.action_candidates().next().is_none())
         {
             return Ok(false);
         }

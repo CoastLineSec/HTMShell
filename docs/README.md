@@ -16,6 +16,7 @@ Follow the [step-by-step guide](guide/README.md) or go directly to a topic:
 - [Add a second panel with a shared theme](guide/single-file.md#add-a-bottom-panel)
 - [Show a panel on one display](guide/single-file.md#choose-one-display)
 - [Open a Details card in the same file](guide/single-file.md#open-a-details-card)
+- [Show battery, audio and power readings in HTML](guide/native-readings.md)
 - [Link a local stylesheet without a manifest](guide/single-file.md#link-a-local-stylesheet)
 - [Show a local image in a panel or card](guide/single-file.md#show-a-local-image)
 - [Reuse a widget in one HTML file](guide/widgets.md)
@@ -40,6 +41,7 @@ Browse the [full type reference](types/README.md) or start with a module:
 
 - [`HTMShell`](types/HTMShell/README.md)
   - [Inline widgets](types/HTMShell/HtmlWidget.md)
+  - [Standalone reading keys and formats](types/HTMShell/HtmlReading.md)
   - [Widget library imports](types/HTMShell/HtmlLibrary.md)
 - [`HTMShell.Package`](types/HTMShell.Package/README.md)
 - [`HTMShell.Component`](types/HTMShell.Component/README.md)

@@ -959,6 +959,28 @@ enum GpuFrameAttempt {
 }
 
 impl ShellSurfaceState {
+    // A changed reading may move a control even while a frame is in flight.
+    // Check this document's resolved layout, not an output-wide layout pass.
+    // Retained cards are checked on configure, at their actual viewport.
+    fn check_reading_input(&mut self, dismiss: &mut Vec<u64>) {
+        if self.mapped
+            && self.desired_mapped
+            && let Some(runtime) = &mut self.runtime
+            && let Err(error) = runtime.reconcile_reading_input()
+        {
+            let action = if self.kind == SurfaceKind::Overlay {
+                dismiss.push(self.owner);
+                "closed overlay"
+            } else {
+                "suspended panel input"
+            };
+            eprintln!(
+                "htmshell-live: {action} #{} on output {} after a reading changed: {error}",
+                self.template_id, self.output_key.global_name
+            );
+        }
+    }
+
     // Layer, anchors, requested height and exclusive zone. Both horizontal
     // edges span the output; height and reservation are always logical pixels.
     fn layer_placement(&self) -> (Layer, Anchor, u32, i32) {
@@ -2495,9 +2517,22 @@ impl State {
         self.fanout_pipewire_snapshot(&snapshot, &demand);
     }
 
-    fn fanout_pipewire_snapshot(&mut self, snapshot: &PipeWireSnapshot, demand: &PipeWireDemand) {
+    fn pipewire_version(snapshot: &PipeWireSnapshot) -> StateValueVersion {
+        StateValueVersion {
+            incarnation: StateProviderIncarnation {
+                connection_epoch: snapshot.connection_generation,
+                source_generation: 0,
+            },
+            semantic_sequence: snapshot.sequence,
+        }
+    }
+
+    fn pipewire_projections(
+        snapshot: &PipeWireSnapshot,
+        demand: &PipeWireDemand,
+        peak_projections: &htm_runtime::PipeWirePeakProjectionSet,
+    ) -> crate::pipewire::PipeWireProjections {
         let mut projections = snapshot.public_projections(demand);
-        let peak_projections = self.pipewire.peak_projections();
         for repeat in projections
             .repeats
             .iter_mut()
@@ -2553,6 +2588,27 @@ impl State {
                 *value = Some(can_monitor);
             }
         }
+        projections
+    }
+
+    // Drop roles only after releasing the mutable borrow of the document set.
+    // This is a safety dismissal, not an authored action or a service failure.
+    fn dismiss_unsafe_cards(&mut self, owners: Vec<u64>) {
+        for owner in owners {
+            if let Err(error) = self.unmap_manifest_overlay(owner) {
+                self.fail(format!("could not dismiss unreachable card: {error}"));
+            }
+        }
+    }
+
+    fn fanout_pipewire_snapshot(&mut self, snapshot: &PipeWireSnapshot, demand: &PipeWireDemand) {
+        let mut dismiss = Vec::new();
+        let peak_projections = self.pipewire.peak_projections();
+        let projections = Self::pipewire_projections(snapshot, demand, &peak_projections);
+        let versions = [(
+            StateProviderIdentity::PipeWire,
+            Self::pipewire_version(snapshot),
+        )];
         for surface in &mut self.surfaces {
             let Some(runtime) = surface.runtime.as_mut() else {
                 continue;
@@ -2560,16 +2616,6 @@ impl State {
             if runtime.pipewire_demand().is_empty() {
                 continue;
             }
-            let versions = [(
-                StateProviderIdentity::PipeWire,
-                StateValueVersion {
-                    incarnation: StateProviderIncarnation {
-                        connection_epoch: snapshot.connection_generation,
-                        source_generation: 0,
-                    },
-                    semantic_sequence: snapshot.sequence,
-                },
-            )];
             let resolves_before = runtime.measurements().resolve_count;
             let result = runtime
                 .apply_provider_batch(ProviderUpdateBatch {
@@ -2585,6 +2631,7 @@ impl State {
                 .map(|update| update.changed_elements);
             match result {
                 Ok(changed) if changed > 0 && surface.desired_mapped => {
+                    surface.check_reading_input(&mut dismiss);
                     surface
                         .pending_binding_mutation_started
                         .get_or_insert_with(Instant::now);
@@ -2604,6 +2651,7 @@ impl State {
                 }
             }
         }
+        self.dismiss_unsafe_cards(dismiss);
     }
 
     fn handle_battery_bus_ready(&mut self) {
@@ -2624,8 +2672,32 @@ impl State {
         }
     }
 
+    fn power_versions(
+        &self,
+        snapshot: &PowerSnapshot,
+    ) -> [(StateProviderIdentity, StateValueVersion); 2] {
+        let version = |source_generation| StateValueVersion {
+            incarnation: StateProviderIncarnation {
+                connection_epoch: self.battery.connection_generation(),
+                source_generation,
+            },
+            semantic_sequence: snapshot.sequence,
+        };
+        [
+            (
+                StateProviderIdentity::UPower,
+                version(snapshot.upower_source_generation),
+            ),
+            (
+                StateProviderIdentity::PowerProfiles,
+                version(snapshot.profiles.source_generation),
+            ),
+        ]
+    }
+
     fn fanout_battery_snapshot(&mut self, snapshot: &PowerSnapshot) {
-        let connection_epoch = self.battery.connection_generation();
+        let mut dismiss = Vec::new();
+        let versions = self.power_versions(snapshot);
         let started = Instant::now();
         let projection_started = Instant::now();
         let projections = snapshot.projections();
@@ -2650,28 +2722,6 @@ impl State {
             if !subscribes {
                 continue;
             }
-            let versions = [
-                (
-                    StateProviderIdentity::UPower,
-                    StateValueVersion {
-                        incarnation: StateProviderIncarnation {
-                            connection_epoch,
-                            source_generation: snapshot.upower_source_generation,
-                        },
-                        semantic_sequence: snapshot.sequence,
-                    },
-                ),
-                (
-                    StateProviderIdentity::PowerProfiles,
-                    StateValueVersion {
-                        incarnation: StateProviderIncarnation {
-                            connection_epoch,
-                            source_generation: snapshot.profiles.source_generation,
-                        },
-                        semantic_sequence: snapshot.sequence,
-                    },
-                ),
-            ];
             let resolves_before = runtime.measurements().resolve_count;
             let result = runtime.apply_provider_batch(ProviderUpdateBatch {
                 versions: &versions,
@@ -2689,6 +2739,7 @@ impl State {
                     let changed = update.changed_elements;
                     elements = elements.saturating_add(changed);
                     if changed > 0 {
+                        surface.check_reading_input(&mut dismiss);
                         if surface.desired_mapped {
                             surface
                                 .pending_binding_mutation_started
@@ -2718,6 +2769,7 @@ impl State {
                 }
             }
         }
+        self.dismiss_unsafe_cards(dismiss);
         self.battery.record_fanout(PowerFanoutMetrics {
             documents,
             elements,
@@ -2745,6 +2797,16 @@ impl State {
                 });
         }
         outputs
+    }
+
+    fn clock_version(generation: u64, sequence: u64) -> StateValueVersion {
+        StateValueVersion {
+            incarnation: StateProviderIncarnation {
+                connection_epoch: generation,
+                source_generation: 0,
+            },
+            semantic_sequence: sequence,
+        }
     }
 
     fn fanout_clock_update(&mut self, update: &ClockUpdate) {
@@ -2781,13 +2843,7 @@ impl State {
             }
             let versions = [(
                 StateProviderIdentity::Clock,
-                StateValueVersion {
-                    incarnation: StateProviderIncarnation {
-                        connection_epoch: clock_provider_generation,
-                        source_generation: 0,
-                    },
-                    semantic_sequence: update.sequence,
-                },
+                Self::clock_version(clock_provider_generation, update.sequence),
             )];
             #[cfg(feature = "gpu-renderer")]
             let diagnostic_updates_before =
@@ -2834,6 +2890,7 @@ impl State {
             }
         }
         failures = failures.saturating_add(outputs.values().map(Vec::len).sum::<usize>());
+        let mut dismiss = Vec::new();
         for owner in changed_documents {
             let Some(surface) = self
                 .surfaces
@@ -2843,6 +2900,7 @@ impl State {
                 continue;
             };
             if surface.desired_mapped {
+                surface.check_reading_input(&mut dismiss);
                 surface
                     .pending_binding_mutation_started
                     .get_or_insert_with(Instant::now);
@@ -2859,6 +2917,7 @@ impl State {
                 closed_frames_suppressed = closed_frames_suppressed.saturating_add(1);
             }
         }
+        self.dismiss_unsafe_cards(dismiss);
         self.clock.record_fanout(
             visited.len(),
             elements,
@@ -2917,7 +2976,10 @@ impl State {
                     // role behind. The next open gets a fresh configure.
                     let s = &self.surfaces[index];
                     if options.manifest.is_standalone()
-                        && !options.has_exit_condition()
+                        && (!options.has_exit_condition()
+                            || s.runtime
+                                .as_ref()
+                                .is_some_and(LiveDocument::has_interactive_readings))
                         && s.kind == SurfaceKind::Overlay
                         && s.runtime
                             .as_ref()
@@ -3538,7 +3600,14 @@ impl State {
         {
             let runtime = surface_state.runtime.as_mut().expect("initialized above");
             let resized = runtime.set_viewport(logical_width, logical_height)?;
-            if resized || !was_mapped {
+            if runtime.has_interactive_readings() && surface_state.kind == SurfaceKind::Panel {
+                if let Err(error) = runtime.reconcile_reading_input() {
+                    eprintln!(
+                        "htmshell-live: suspended panel input #{}: {error}",
+                        surface_state.template_id
+                    );
+                }
+            } else if resized || !was_mapped || runtime.has_interactive_readings() {
                 runtime.validate_standalone_input()?;
             }
             if resized {

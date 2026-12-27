@@ -162,6 +162,24 @@ fn standalone_library_and_inline_names_are_distinct_and_links_are_metadata() {
 }
 
 #[test]
+fn standalone_library_slot_can_receive_a_reading_but_not_discover_one() {
+    let reading = "<data id=charge data-htm-element=state-value data-htm-bind=battery.percentage data-htm-format=percent></data>";
+    let caller = format!("<htm-use component=ui.other-chip>{reading}</htm-use>");
+    let shell = load(&fixture("ready", "<slot></slot>"), LINK, &caller).unwrap();
+    let mut bar = live(&shell, "bar");
+    let key = crate::StateBindingKey::BatteryPercentage;
+    assert_eq!(bar.value_binding_target_count(key), 1);
+    bar.apply_bound_values(&[(key, crate::NumericValue::Integer(87))])
+        .unwrap();
+    assert_eq!(bar.element_text("charge").unwrap(), "87%");
+
+    let owned = reading.replace("id=charge ", "");
+    assert!(load(&fixture(&owned, "<slot></slot>"), LINK, USE).is_err());
+    let fallback = format!("<slot>{owned}</slot>");
+    assert!(load(&fixture("ready", &fallback), LINK, &caller).is_err());
+}
+
+#[test]
 fn standalone_library_rejects_reachable_controls_including_fallback_and_projection() {
     let button = "<button type=button>no</button>";
     let nested = "<htm-use component=other-chip></htm-use>";

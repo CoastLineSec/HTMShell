@@ -701,6 +701,9 @@ pub struct LiveDocument {
     viewport: ViewportSpec,
     document_identity: ExperimentalDocumentIdentity,
     markup: MarkupProfile,
+    // A live reading can temporarily invalidate a panel's input mask. Keep
+    // the readings visible, but don't accept clicks until the layout recovers.
+    reading_panel_mask: Option<Vec<LogicalRect>>,
     primary_action_node: Option<ExperimentalNodeIdentity>,
     builtins: BuiltInElementIndex,
     repeats: BTreeMap<String, LiveRepeat>,
@@ -1616,6 +1619,7 @@ impl LiveDocument {
             viewport,
             document_identity,
             markup,
+            reading_panel_mask: None,
             primary_action_node,
             builtins,
             repeats,
@@ -1968,6 +1972,11 @@ impl LiveDocument {
     ) -> Result<(LogicalRect, Vec<LogicalRect>, Option<LogicalRect>), RuntimeError> {
         let selector = self.markup.region_selector(self.kind);
         let input_regions = match (self.markup, self.kind) {
+            (MarkupProfile::Standalone, LiveDocumentKind::Panel)
+                if self.panel_input_suspended() =>
+            {
+                Vec::new()
+            }
             (MarkupProfile::Standalone, _) => self.standalone_input_regions()?,
             (_, LiveDocumentKind::Panel) => vec![self.bounds_for(selector)?],
             (_, LiveDocumentKind::SingleOverlay | LiveDocumentKind::TransientOverlay) => {

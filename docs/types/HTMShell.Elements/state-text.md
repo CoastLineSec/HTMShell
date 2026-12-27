@@ -6,6 +6,9 @@
 
 ## Usage
 
+In [standalone HTML](../HTMShell/HtmlReading.md) use a text key such as
+`battery.status`. This example uses a manifest-only key:
+
 ```html
 <span id="overlay-status"
       data-htm-element="state-text"

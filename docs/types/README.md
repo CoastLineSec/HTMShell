@@ -15,6 +15,7 @@ HTML entry, manifest and surface types.
 
 - [`HtmlPanel`](HTMShell/HtmlPanel.md)
 - [`HtmlOverlay`](HTMShell/HtmlOverlay.md)
+- [`HtmlReading`](HTMShell/HtmlReading.md)
 - [`HtmlWidget`](HTMShell/HtmlWidget.md)
 - [`HtmlLibrary`](HTMShell/HtmlLibrary.md)
 - [`ShellManifest`](HTMShell/ShellManifest.md)

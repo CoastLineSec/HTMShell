@@ -68,7 +68,8 @@ inside an unused inline template, projected content or slot fallback.
 These checks include nested widget uses.
 
 Keep buttons on the surface, outside widgets. Pass a surface-owned
-`clock-text` through a slot instead of defining a clock in the library.
+`clock-text` or [native reading](HtmlReading.md) through a slot instead
+of defining it in the library.
 Widgets that declare state- or action-reference inputs are not
 available to standalone HTML. Use a [manifest shell](../../guide/first-shell.md)
 to provide those inputs.

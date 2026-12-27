@@ -54,6 +54,9 @@ use htm_shell_host::{
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "documentation/readings.rs"]
+mod readings;
+
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")

@@ -4,6 +4,7 @@ mod grants;
 mod images;
 mod imports;
 mod libraries;
+mod readings;
 mod stylesheets;
 mod widgets;
 
@@ -31,6 +32,17 @@ fn read(html: &str) -> Result<ValidatedManifest, PackageLoadError> {
     let path = fixture.root.join("desktop.html");
     fs::write(&path, html).unwrap();
     ValidatedManifest::load_html(path)
+}
+
+fn live(shell: &ValidatedManifest, surface: &str) -> crate::LiveDocument {
+    let config = shell.surface(surface).unwrap();
+    let kind = if config.overlay().is_some() {
+        crate::LiveDocumentKind::TransientOverlay
+    } else {
+        crate::LiveDocumentKind::Panel
+    };
+    crate::LiveDocument::load_surface_snapshot(Arc::clone(shell.snapshot()), config, kind, 800, 40)
+        .unwrap()
 }
 
 #[test]

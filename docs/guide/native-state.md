@@ -1,6 +1,11 @@
 # Native state
 
-Native sources publish typed values. Manifest shells use [`state-text`](../types/HTMShell.Elements/state-text.md) and [`state-token`](../types/HTMShell.Elements/state-token.md) to present them. In [standalone HTML](single-file.md), the only live data source is the clock, presented with `clock-text`.
+In [standalone HTML](native-readings.md) and manifest shells, use
+[`state-text`](../types/HTMShell.Elements/state-text.md) for a label,
+[`state-value`](../types/HTMShell.Elements/state-value.md) for a number
+or [`state-token`](../types/HTMShell.Elements/state-token.md) for CSS.
+Standalone HTML reads [specific process-wide keys](../types/HTMShell/HtmlReading.md).
+A manifest adds output and surface state, device lists and controls.
 
 ## Clock
 

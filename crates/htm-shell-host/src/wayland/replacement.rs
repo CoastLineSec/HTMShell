@@ -20,6 +20,83 @@ struct StagedDocument {
     generation: u64,
     path: PathBuf,
     runtime: LiveDocument,
+    viewport: Option<(u32, u32)>,
+    scale: u32,
+}
+
+// Compare provider identity and semantic sequence, not clock text or the
+// contents of a device list. Only the active event-loop state is sampled.
+#[derive(PartialEq, Eq)]
+struct ProviderStamp {
+    clock: StateValueVersion,
+    power: [(StateProviderIdentity, StateValueVersion); 2],
+    audio: StateValueVersion,
+}
+
+impl ProviderStamp {
+    fn capture(state: &State) -> Self {
+        let clock = state.clock.summary();
+        Self {
+            clock: State::clock_version(clock.generation, clock.sequence),
+            power: state.power_versions(state.battery.current_snapshot()),
+            audio: State::pipewire_version(state.pipewire.snapshot()),
+        }
+    }
+}
+
+// One set of passive projections per replacement. Ordinary provider fanout
+// after publication will hydrate any service that starts with the new demand.
+#[derive(Default)]
+struct Readings {
+    versions: Vec<(StateProviderIdentity, StateValueVersion)>,
+    text: Vec<(StateBindingKey, String)>,
+    tokens: Vec<(StateBindingKey, StateToken)>,
+    values: Vec<(StateBindingKey, htm_runtime::NumericValue)>,
+}
+
+impl Readings {
+    fn new(
+        state: &State,
+        stamp: &ProviderStamp,
+        clock: &ClockService,
+        update: Option<&ClockUpdate>,
+        power: bool,
+        demand: &PipeWireDemand,
+    ) -> Self {
+        let mut readings = Self::default();
+        if let Some(update) = update {
+            readings.versions.push((
+                StateProviderIdentity::Clock,
+                State::clock_version(clock.summary().generation, update.sequence),
+            ));
+            if let Some(time) = &update.legacy {
+                readings
+                    .text
+                    .push((StateBindingKey::ClockTime, time.display_text.clone()));
+            }
+        }
+        if power {
+            let projections = state.battery.current_snapshot().projections();
+            readings.versions.extend(stamp.power);
+            readings.text.extend(projections.text);
+            readings.tokens.extend(projections.tokens);
+            readings.values.extend(projections.values);
+        }
+        if !demand.is_empty() {
+            let projections = State::pipewire_projections(
+                state.pipewire.snapshot(),
+                demand,
+                &state.pipewire.peak_projections(),
+            );
+            readings
+                .versions
+                .push((StateProviderIdentity::PipeWire, stamp.audio));
+            readings.text.extend(projections.text);
+            readings.tokens.extend(projections.tokens);
+            readings.values.extend(projections.values);
+        }
+        readings
+    }
 }
 
 pub(super) struct Replacement {
@@ -31,6 +108,35 @@ pub(super) struct Replacement {
     upower: usize,
     profiles: usize,
     pipewire: PipeWireDemand,
+    stamp: Option<ProviderStamp>,
+}
+
+impl Replacement {
+    fn sample_expired(&mut self, state: &State) -> Result<bool, ShellHostError> {
+        let Some(stamp) = &self.stamp else {
+            return Ok(false);
+        };
+        if *stamp != ProviderStamp::capture(state)
+            || self
+                .documents
+                .iter()
+                .zip(&state.surfaces)
+                .any(|(doc, surface)| {
+                    doc.viewport != known_viewport(surface, true)
+                        || doc.scale != surface.scale_state.effective_numerator()
+                })
+        {
+            return Ok(true);
+        }
+        // The *staged* timer is nonblocking. A wakeup with no semantic
+        // change rearms it normally; a changed value invalidates the layout.
+        Ok(self.clock.poll_fd().is_some()
+            && self
+                .clock
+                .handle_ready()
+                .map_err(|error| ShellHostError::Clock(error.to_string()))?
+                .is_some())
+    }
 }
 
 impl State {
@@ -76,7 +182,8 @@ impl State {
             generation = generation
                 .checked_add(1)
                 .ok_or_else(|| ShellHostError::Manifest("document generation exhausted".into()))?;
-            let (width, height) = known_viewport(surface, manifest.is_standalone())
+            let viewport = known_viewport(surface, manifest.is_standalone());
+            let (width, height) = viewport
                 .unwrap_or_else(|| (1, surface.panel.as_ref().map_or(1, |panel| panel.thickness)));
             let mut runtime = LiveDocument::load_surface_snapshot(
                 Arc::clone(manifest.snapshot()),
@@ -100,6 +207,8 @@ impl State {
                 generation,
                 path: template.document().to_path_buf(),
                 runtime,
+                viewport,
+                scale: surface.scale_state.effective_numerator(),
             });
         }
 
@@ -119,17 +228,41 @@ impl State {
                 demand.clock_declarations,
             )
             .map_err(|error| ShellHostError::Clock(error.to_string()))?;
-        // Validate the actual layout, including the first formatted Clock
-        // values, while the replacement is still completely disposable.
+        // Apply all direct readings together before pointer replay or layout
+        // checks. No provider connections, subscriptions or active DOM edits.
+        let stamp = manifest
+            .is_standalone()
+            .then(|| ProviderStamp::capture(self));
+        let readings = stamp.as_ref().map(|stamp| {
+            Readings::new(
+                self,
+                stamp,
+                &clock,
+                update.as_ref(),
+                demand.upower_subscribers > 0 || demand.profile_subscribers > 0,
+                &pipewire,
+            )
+        });
         let mut outputs = update
             .as_ref()
-            .filter(|_| manifest.is_standalone() && self.options.needs_input())
+            .filter(|_| manifest.is_standalone())
             .map(Self::clock_outputs_by_document)
             .unwrap_or_default();
         for (doc, surface) in documents.iter_mut().zip(&self.surfaces) {
             let runtime = &mut doc.runtime;
-            if let Some(clocks) = outputs.remove(&runtime.document_identity().serial) {
+            if let Some(readings) = &readings
+                && !readings.versions.is_empty()
+                && (runtime.measurements().binding_count != 0
+                    || outputs.contains_key(&runtime.document_identity().serial))
+            {
+                let clocks = outputs
+                    .remove(&runtime.document_identity().serial)
+                    .unwrap_or_default();
                 runtime.apply_provider_batch(ProviderUpdateBatch {
+                    versions: &readings.versions,
+                    text: &readings.text,
+                    tokens: &readings.tokens,
+                    values: &readings.values,
                     clocks: &clocks,
                     ..Default::default()
                 })?;
@@ -146,7 +279,7 @@ impl State {
             {
                 runtime.pointer_move(x, y)?;
             }
-            if manifest.is_standalone() && known_viewport(surface, true).is_some() {
+            if manifest.is_standalone() && doc.viewport.is_some() {
                 runtime.validate_standalone_input()?;
             }
         }
@@ -159,18 +292,17 @@ impl State {
             upower: demand.upower_subscribers,
             profiles: demand.profile_subscribers,
             pipewire,
+            stamp,
         })
     }
 
     /// Synchronous event-loop boundary. No dispatch, waits or fallible admission
-    /// after the generation check. Provider events use normal live containment.
-    pub(super) fn commit_replacement(&mut self, next: Replacement) -> Result<(), ShellHostError> {
-        let SessionOptions::Manifest(options) = &mut self.options else {
-            return Err(ShellHostError::Manifest(
-                "replacement requires a manifest".into(),
-            ));
-        };
-        if !Arc::ptr_eq(&next.base, options.manifest.snapshot())
+    /// after ownership changes. Provider events use normal live containment.
+    pub(super) fn commit_replacement(
+        &mut self,
+        mut next: Replacement,
+    ) -> Result<(), ShellHostError> {
+        if !Arc::ptr_eq(&next.base, self.active_manifest()?.snapshot())
             || next.documents.len() != self.surfaces.len()
             || next
                 .documents
@@ -190,6 +322,19 @@ impl State {
             ));
         }
 
+        // One bounded retry from the same immutable files. Never spin on a
+        // fast Clock or swap a layout validated against expired readings.
+        if next.sample_expired(self)? {
+            next = self.stage_replacement(next.manifest)?;
+            if next.sample_expired(self)? {
+                return Err(ShellHostError::Manifest(
+                    "native readings changed again during layout; previous desktop retained, save again to retry".into(),
+                ));
+            }
+        }
+        let SessionOptions::Manifest(options) = &mut self.options else {
+            unreachable!("active_manifest checked above");
+        };
         options.manifest = next.manifest;
         for (surface, doc) in self.surfaces.iter_mut().zip(next.documents) {
             #[cfg(feature = "gpu-renderer")]

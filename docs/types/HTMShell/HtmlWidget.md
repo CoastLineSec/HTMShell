@@ -145,8 +145,9 @@ and [resource reference](../HTMShell.Component/ResourceReferenceInput.md).
   slots inside fallback.
 - Assigned content keeps the caller's styling, resources and input
   scope. Fallback belongs to the definition. A surface can supply a
-  [clock](../HTMShell.Elements/clock-text.md) with its own unique ID.
-  Do not declare clocks, IDs or native controls inside a definition.
+  [clock](../HTMShell.Elements/clock-text.md) or [reading](HtmlReading.md)
+  with its own unique ID. Do not declare clocks, readings, IDs or native
+  controls inside a definition.
   Keep buttons outside widgets, including their assigned content.
   Do not put a widget in a button label.
 

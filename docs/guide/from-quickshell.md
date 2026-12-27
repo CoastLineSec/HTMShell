@@ -1,7 +1,8 @@
 # Building a shell if you know Quickshell
 
-Start with [one HTML file](single-file.md) for a clock bar and optional card
-or the [manifest walkthrough](first-shell.md) for native services and more actions.
+Start with [one HTML file](single-file.md) for a clock bar, native readings
+and an optional card, or the [manifest walkthrough](first-shell.md)
+for device lists and more actions.
 The table maps tasks from the
 [Quickshell 0.3.2 guide](https://quickshell.org/docs/v0.3.2/guide/introduction/) and
 [type index](https://quickshell.org/docs/v0.3.2/) to HTMShell. It compares
@@ -20,6 +21,7 @@ For placement, see [grid, flex and window geometry](layout.md).
 | A shared widget palette | [Theming walkthrough](components.md#give-one-button-two-palettes), [themed buttons](../../examples/themed-buttons/shell.json) | Inherit CSS custom properties from the caller. Component and caller selectors keep separate scopes. |
 | Live text and buttons | [State and actions](state-and-actions.md), [built-in example](../../examples/built-in-panel/shell.json) | Pick a supported binding and a separate action. A component needs explicit authorization from the surface. There is no general expression or script language. |
 | A [clock](https://quickshell.org/docs/v0.3.2/types/Quickshell/SystemClock/) | [Clocks and dates](clock.md), [formatted example](../../examples/formatted-clock/shell.json) | Format a root `clock-text` and choose a time zone. The format determines update frequency. A passed Clock string is already formatted. |
+| A read-only status bar | [Native readings](native-readings.md), [Tide](../../examples/native-readings/desktop.html) | Use a [fixed key and format](../types/HTMShell/HtmlReading.md) to display the battery, power profile and default audio devices directly in HTML. No service objects or device controls. |
 | Battery and [power profiles](https://quickshell.org/docs/v0.3.2/types/Quickshell.Services.UPower/) | [Power state](power.md), [power example](../../examples/power/shell.json) | Use the aggregate battery for one indicator, device rows for a list, and typed profile buttons for changes. Expect unavailable state on some systems. |
 | A [PipeWire](https://quickshell.org/docs/v0.3.2/types/Quickshell.Services.Pipewire/) mixer | [Audio guide](audio.md), [basic controls](../../examples/audio-basic/shell.json), [inspector](../../examples/audio-inspector/shell.json) | Bind defaults, nodes, streams, channels, links and peaks through defined projections. Volume and mute have typed controls. Viewing links does not grant routing writes. |
 | [Repeated instances](https://quickshell.org/docs/v0.3.2/types/Quickshell/Variants/) | [Repeat reference](../types/HTMShell.Elements/repeat.md), [device rows](../../examples/upower-device-rows/shell.json), [channel rows](../../examples/pipewire-channel-rows/shell.json) | Root templates use specific keyed collections. Reusable component rows support only UPower devices and PipeWire channels, not arbitrary lists. |

@@ -15,7 +15,7 @@ pub use model::PipeWireAudioChannelPosition;
 use model::PipeWireAvailability;
 use model::PipeWireDelta;
 pub(crate) use model::PipeWireSnapshot;
-pub(crate) use public::PipeWireDemand;
+pub(crate) use public::{PipeWireDemand, PipeWireProjections};
 pub use public::{PipeWireNodeDirection, PipeWireNodeType};
 use reconcile::PipeWireReconciler;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -2372,6 +2372,49 @@ mod tests {
             ])
             .unwrap();
         source
+    }
+
+    // Host layout and replacement tests use the real snapshot reconciler
+    // with an existing (modeled) subscriber, never the user's graph.
+    impl PipeWireSource {
+        pub(crate) fn modeled_default_sink(description: &str, ratio: f32, muted: bool) -> Self {
+            let mut source = source_with_writable_defaults();
+            source.update_modeled_sink(description, ratio, muted);
+            source
+        }
+
+        pub(crate) fn update_modeled_sink(&mut self, description: &str, ratio: f32, muted: bool) {
+            self.reconciler
+                .apply([
+                    PipeWireDelta::NodeInfo(model::RawNodeInfo {
+                        raw_id: 42,
+                        state: model::PipeWireNodeState::Running,
+                        raw_state: pipewire::sys::pw_node_state_PW_NODE_STATE_RUNNING,
+                        state_error: None,
+                        input_ports: 2,
+                        output_ports: 0,
+                        properties: Some(BTreeMap::from([
+                            ("node.name".into(), "test-sink".into()),
+                            ("media.class".into(), "Audio/Sink".into()),
+                            ("node.description".into(), description.into()),
+                        ])),
+                    }),
+                    PipeWireDelta::NodeAudioInfo(RawNodeAudioInfo {
+                        raw_id: 42,
+                        channel_volumes: Some(vec![ratio.powi(3); 2]),
+                        channel_positions: Some(vec![3, 4]),
+                        muted: Some(muted),
+                    }),
+                    PipeWireDelta::MetadataProperty {
+                        raw_id: 80,
+                        subject: 0,
+                        key: Some("default.audio.sink".into()),
+                        type_name: Some("Spa:String:JSON".into()),
+                        value: Some(r#"{"name":"test-sink"}"#.into()),
+                    },
+                ])
+                .unwrap();
+        }
     }
 
     fn preferred_node_target() -> PreferredTarget {

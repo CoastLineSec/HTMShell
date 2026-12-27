@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Tide</title>
+  <style>
+    :root {
+      --foam: #e9fff8;
+      --mint: #81ead0;
+      --sand: #ffd3a5;
+      --muted: #a5c3c6;
+      --line: #355461;
+      --sea: linear-gradient(112deg, #102f38, #0d202e 66%, #24243c);
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--foam); font: 15px "DejaVu Sans", sans-serif; }
+    .rail, .row, .clock { display: flex; align-items: center; gap: 10px; }
+    .rail, .row { justify-content: space-between; }
+    .label { color: var(--muted); font-size: 11px; font-weight: bold; letter-spacing: 1px; }
+    button {
+      flex-shrink: 0;
+      width: 96px;
+      height: 36px;
+      border: none;
+      border-radius: 18px;
+      background: var(--mint);
+      color: #102733;
+      font: bold 14px "DejaVu Sans", sans-serif;
+    }
+    button:hover { background: var(--sand); }
+    button:focus { outline: 3px solid #fff2cf; }
+
+    /* Keep the clock and Details in place as the readings change. */
+    #bar { height: 100vh; background: var(--sea); border-bottom: 1px solid var(--line); }
+    .rail { height: 100%; width: 640px; max-width: 96%; margin: 0 auto; }
+    .clock { flex-shrink: 0; }
+    .sun {
+      width: 30px; height: 30px; border-radius: 50%;
+      background: linear-gradient(#ffceb0, #ff9e85 54%, #102f38 54%, #102f38 62%, #81ead0 62%, #1999af);
+    }
+    time { font-size: 21px; font-weight: bold; letter-spacing: 1px; }
+    .stat { width: 82px; min-width: 0; overflow: hidden; }
+    .stat data { display: block; margin-top: 2px; font-size: 17px; font-weight: bold; }
+    /* The same readings are always available in Details. */
+    @media (max-width: 560px) {
+      .stat { display: none; }
+    }
+    [data-htm-state="muted"], [data-htm-state="empty"] { color: var(--sand); }
+    data:not([value]), [data-htm-state="unavailable"] { color: var(--muted); }
+
+    /* Only the readings scroll. Close is always in the header. */
+    #details {
+      display: flex;
+      flex-direction: column;
+      width: 440px;
+      max-width: 94%;
+      max-height: calc(100vh - 56px);
+      margin: 28px auto 0;
+      padding: 20px;
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      background: var(--sea);
+    }
+    .heading { flex-shrink: 0; margin-bottom: 18px; }
+    .heading strong { font-size: 19px; }
+    #close-details { width: 88px; color: var(--foam); background: #334857; }
+    #close-details:hover { background: #456170; }
+    .readings { min-height: 0; overflow: auto; }
+    .device {
+      padding: 14px 16px;
+      margin-bottom: 10px;
+      border-radius: 15px;
+      background: #1d3745;
+    }
+    .device data { margin-left: auto; font-weight: bold; font-size: 19px; }
+    .device .row { flex-wrap: wrap; justify-content: flex-start; }
+    .device .mute { color: var(--mint); font-size: 13px; }
+    [data-htm-state="muted"] .mute { color: var(--sand); }
+    [data-htm-state="unavailable"] .mute { color: var(--muted); }
+    .device p { margin: 7px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+    .power { padding: 12px 4px 4px; flex-wrap: wrap; }
+    .power data { font-weight: bold; color: var(--mint); }
+    .power data:not([value]) { color: var(--muted); }
+    #profile { color: var(--sand); }
+  </style>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="64">
+    <div class="rail">
+      <div class="clock">
+        <div class="sun"></div>
+        <time id="local" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+      </div>
+      <div class="stat" id="output" data-htm-element="state-token" data-htm-bind="pipewire.default_sink.mute_state">
+        <span class="label">SOUND</span>
+        <data id="volume" data-htm-element="state-value"
+              data-htm-bind="pipewire.default_sink.volume" data-htm-format="percent"></data>
+      </div>
+      <div class="stat" id="input" data-htm-element="state-token" data-htm-bind="pipewire.default_source.mute_state">
+        <span class="label">MIC</span>
+        <data id="gain" data-htm-element="state-value"
+              data-htm-bind="pipewire.default_source.volume" data-htm-format="percent"></data>
+      </div>
+      <div class="stat">
+        <span class="label">BATTERY</span>
+        <data id="charge" data-htm-element="state-value"
+              data-htm-bind="battery.percentage" data-htm-format="percent"></data>
+      </div>
+      <button id="open-details" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.toggle" data-htm-target="details">Details</button>
+    </div>
+  </header>
+
+  <aside id="details" data-htm-surface="overlay" data-htm-keyboard-interactivity="on-demand">
+    <div class="row heading">
+      <strong>Sound &amp; power</strong>
+      <button id="close-details" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.close">Close</button>
+    </div>
+
+    <div class="readings">
+      <div class="device" id="speaker" data-htm-element="state-token" data-htm-bind="pipewire.default_sink.mute_state">
+        <div class="row">
+          <strong>Speaker</strong>
+          <data id="speaker-volume" data-htm-element="state-value"
+                data-htm-bind="pipewire.default_sink.volume" data-htm-format="percent"></data>
+          <span id="speaker-mute" class="mute" data-htm-element="state-text" data-htm-bind="pipewire.default_sink.mute_state"></span>
+        </div>
+        <p id="speaker-name" data-htm-element="state-text" data-htm-bind="pipewire.default_sink.description"></p>
+      </div>
+
+      <div class="device" id="microphone" data-htm-element="state-token" data-htm-bind="pipewire.default_source.mute_state">
+        <div class="row">
+          <strong>Microphone</strong>
+          <data id="mic-volume" data-htm-element="state-value"
+                data-htm-bind="pipewire.default_source.volume" data-htm-format="percent"></data>
+          <span id="mic-mute" class="mute" data-htm-element="state-text" data-htm-bind="pipewire.default_source.mute_state"></span>
+        </div>
+        <p id="mic-name" data-htm-element="state-text" data-htm-bind="pipewire.default_source.description"></p>
+      </div>
+
+      <div class="row power" id="battery" data-htm-element="state-token" data-htm-bind="battery.status">
+        <span class="label">BATTERY</span>
+        <span id="battery-status" data-htm-element="state-text" data-htm-bind="battery.status"></span>
+        <data id="battery-level" data-htm-element="state-value"
+              data-htm-bind="battery.percentage" data-htm-format="percent"></data>
+      </div>
+      <div class="row power">
+        <span class="label">POWER PROFILE</span>
+        <span id="profile" data-htm-element="state-text" data-htm-bind="power_profile.current"></span>
+      </div>
+    </div>
+  </aside>
+</body>
+</html>

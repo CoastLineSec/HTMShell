@@ -13,6 +13,7 @@ pub(super) use libraries::LibraryInputs;
 pub(crate) use widgets::CallSite as WidgetCallSite;
 
 use super::*;
+use crate::builtin::{BuiltInElementKind, StateBindingKey, allowed_behavior_attributes};
 use crate::component::{parse_checked_html, prepare_parsed_root_document};
 use blitz_dom::node::NodeData;
 use blitz_html::HtmlDocument;
@@ -362,6 +363,7 @@ struct Declarations {
     styles: Vec<Range<usize>>,
     links: Vec<stylesheets::Link>,
     images: images::Requests,
+    readings: BTreeMap<String, (BuiltInElementKind, StateBindingKey)>,
     clocks: BTreeSet<String>,
     buttons: BTreeSet<String>,
 }
@@ -453,6 +455,7 @@ impl Declarations {
         let mut entries: Vec<_> = self
             .clocks
             .iter()
+            .chain(self.readings.keys())
             .chain(&self.buttons)
             .map(|id| (self.ids[id].start, id))
             .collect();
@@ -531,23 +534,30 @@ impl Declarations {
             Some(_) => return Err(invalid("data-htm-surface must be panel or overlay")),
         };
         let builtin = attr(ELEMENT);
+        let reading = builtin.and_then(BuiltInElementKind::parse).filter(|kind| {
+            matches!(
+                kind,
+                BuiltInElementKind::StateText
+                    | BuiltInElementKind::StateToken
+                    | BuiltInElementKind::StateValue
+            )
+        });
         if widget {
             if surface.is_some() || attr("id").is_some() {
                 return Err(invalid(
                     "keep IDs and native surfaces outside widget definitions",
                 ));
             }
-            if !matches!(
-                builtin,
-                None | Some("state-text" | "state-token" | "state-value")
-            ) {
+            if builtin.is_some() && reading.is_none() {
                 return Err(invalid(
-                    "only literal input displays are allowed in passive widgets; project a surface Clock through a slot",
+                    "only literal input displays are allowed in passive widgets; project a surface reading through a slot",
                 ));
             }
-        } else if !matches!(builtin, None | Some("clock-text" | "action-button")) {
+        } else if reading.is_none()
+            && !matches!(builtin, None | Some("clock-text" | "action-button"))
+        {
             return Err(invalid(
-                "use data-htm-element=\"clock-text\" or \"action-button\"; other built-ins require a manifest",
+                "use clock-text, state-text, state-token, state-value or an overlay action-button; other built-ins require a manifest",
             ));
         }
         let id = attr("id");
@@ -599,6 +609,9 @@ impl Declarations {
                     ELEMENT | "data-htm-format" | "data-htm-time-zone" | "data-htm-enabled"
                 ),
                 (None, Some("action-button")) => matches!(key, ELEMENT | ACTION | TARGET),
+                (None, _) if !widget => {
+                    reading.is_some_and(|kind| allowed_behavior_attributes(kind).contains(&key))
+                }
                 _ => false,
             };
             if !supported {
@@ -611,7 +624,26 @@ impl Declarations {
         if let Some(role) = surface {
             return self.declare_surface(tag, role, source);
         }
-        if builtin == Some("action-button") {
+        if let Some(kind) = reading.filter(|_| !widget) {
+            let id = id.ok_or_else(|| invalid(format!("{} needs a unique id", kind.as_str())))?;
+            let binding = attr("data-htm-bind")
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "{} #{id} needs data-htm-bind naming a native reading",
+                        kind.as_str()
+                    ))
+                })?;
+            let key = binding.parse::<StateBindingKey>().map_err(|_| {
+                invalid(format!("unknown native reading `{binding}` on #{id}; use a supported Clock, battery, power profile or PipeWire key"))
+            })?;
+            if !key.standalone_readable() {
+                return Err(invalid(format!(
+                    "`{binding}` on #{id} requires a manifest; standalone HTML supports only approved process readings"
+                )));
+            }
+            self.readings.insert(id.to_owned(), (kind, key));
+        } else if builtin == Some("action-button") {
             if name != "button" || attr("type") != Some("button") {
                 return Err(invalid(
                     "use <button type=\"button\" data-htm-element=\"action-button\"> for an overlay control",
@@ -858,16 +890,32 @@ impl Declarations {
                     || element.has_attr(blitz_dom::LocalName::from("inert"));
                 // The tree builder can clone a formatting element while
                 // repairing crossed tags, even with unique authored IDs.
-                if let Some(id) = element.attr(blitz_dom::local_name!("id"))
-                    && !recovered_ids.insert(id)
-                {
-                    return Err(located(
-                        source,
-                        self.ids[id].start,
-                        invalid(format!(
-                            "HTML recovery duplicated id `{id}`; check for misnested tags"
-                        )),
-                    ));
+                if let Some(id) = element.attr(blitz_dom::local_name!("id")) {
+                    if !recovered_ids.insert(id) {
+                        return Err(located(
+                            source,
+                            self.ids[id].start,
+                            invalid(format!(
+                                "HTML recovery duplicated id `{id}`; check for misnested tags"
+                            )),
+                        ));
+                    }
+                    if let Some((kind, key)) = self.readings.remove(id)
+                        && (owner.is_none()
+                            || element.attr(blitz_dom::LocalName::from(ELEMENT))
+                                != Some(kind.as_str())
+                            || element.attr(blitz_dom::LocalName::from("data-htm-bind"))
+                                != Some(key.as_str()))
+                    {
+                        return Err(located(
+                            source,
+                            self.ids[id].start,
+                            invalid(format!(
+                                "place {} #{id} inside its surface and check for misnested tags",
+                                kind.as_str()
+                            )),
+                        ));
+                    }
                 }
                 match element.name.local.as_ref() {
                     "head" => head = true,
@@ -966,6 +1014,13 @@ impl Declarations {
                     .rev()
                     .map(|s| (*s, head, owner, unavailable)),
             );
+        }
+        if let Some((id, (kind, _))) = self.readings.first_key_value() {
+            return Err(located(
+                source,
+                self.ids[id].start,
+                invalid(format!("place {} #{id} inside a surface", kind.as_str())),
+            ));
         }
         if let Some(id) = self.clocks.first() {
             return Err(located(

@@ -3,6 +3,7 @@ use super::*;
 mod images;
 mod libraries;
 mod linked_css;
+mod native;
 mod resource_inputs;
 mod widgets;
 

@@ -4,6 +4,7 @@ For standalone HTML panels and cards, try the [one-file recovery walkthrough](si
 [edit a linked stylesheet](single-file.md#link-a-local-stylesheet),
 [replace a local image](single-file.md#show-a-local-image),
 [edit a shared widget](widgets.md#edit-both-instances-together),
+[correct a reading's format](native-readings.md#edit-a-reading),
 [replace an icon across widgets](widget-images.md#change-just-the-image) or
 [repair an imported library](widget-libraries.md#repair-a-library-without-restarting).
 The steps below cover manifest packages.

@@ -70,7 +70,7 @@ impl BuiltInElementKind {
         }
     }
 
-    fn parse(value: &str) -> Option<Self> {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
             "state-text" => Some(Self::StateText),
             "action-button" => Some(Self::ActionButton),
@@ -370,6 +370,17 @@ impl StateBindingKey {
     }
 
     pub const fn scope(self) -> StateBindingScope {
+        self.source_policy().0
+    }
+
+    pub(crate) const fn standalone_readable(self) -> bool {
+        matches!(self.source_policy(), (StateBindingScope::Process, true))
+    }
+
+    // Assign both scope and standalone access explicitly for each new key.
+    // Process scope alone does not authorize a reading. The consumer still
+    // has to pass the ordinary projection and source-specific format checks.
+    const fn source_policy(self) -> (StateBindingScope, bool) {
         match self {
             Self::ClockTime
             | Self::UPowerAvailability
@@ -450,13 +461,13 @@ impl StateBindingKey {
             | Self::PipeWireConfiguredSourceMuteState
             | Self::PipeWireConfiguredSourceCanSetVolume
             | Self::PipeWireConfiguredSourceCanSetMute
-            | Self::PipeWireConfiguredSourceCanClear => StateBindingScope::Process,
+            | Self::PipeWireConfiguredSourceCanClear => (StateBindingScope::Process, true),
             Self::OutputLabel
             | Self::OverlayStatus
             | Self::OverlayActivationCount
-            | Self::ShellLastAction => StateBindingScope::Output,
+            | Self::ShellLastAction => (StateBindingScope::Output, false),
             Self::OutputScale | Self::SurfaceTemplateId | Self::SurfaceScaleProfile => {
-                StateBindingScope::Surface
+                (StateBindingScope::Surface, false)
             }
         }
     }
@@ -2210,7 +2221,7 @@ impl BuiltInElementIndex {
                     let format = parse_value_format(
                         element.attr(LocalName::from(FORMAT_ATTRIBUTE)),
                         binding.allowed_value_formats(),
-                        &context,
+                        &format!("{context} binding `{required}`"),
                     )?;
                     (
                         Some(binding),
@@ -3103,7 +3114,7 @@ fn definition(kind: BuiltInElementKind) -> &'static BuiltInElementDefinition {
     }
 }
 
-fn allowed_behavior_attributes(kind: BuiltInElementKind) -> &'static [&'static str] {
+pub(crate) fn allowed_behavior_attributes(kind: BuiltInElementKind) -> &'static [&'static str] {
     match kind {
         BuiltInElementKind::StateText => &[ELEMENT_ATTRIBUTE, BIND_ATTRIBUTE],
         BuiltInElementKind::ActionButton => &[
@@ -5194,6 +5205,13 @@ fn parse_value_format(
     allowed: &'static [StateValueFormat],
     context: &str,
 ) -> Result<StateValueFormat, RuntimeError> {
+    let choices = || {
+        allowed
+            .iter()
+            .map(|format| format.as_str())
+            .collect::<Vec<_>>()
+            .join(" or ")
+    };
     let format = match value {
         None => StateValueFormat::Raw,
         Some("") => {
@@ -5203,15 +5221,19 @@ fn parse_value_format(
             ));
         }
         Some(value) => value.parse::<StateValueFormat>().map_err(|()| {
-            invalid_declaration(context, format!("unsupported numeric format `{value}`"))
+            invalid_declaration(
+                context,
+                format!("unsupported numeric format `{value}`; use {}", choices()),
+            )
         })?,
     };
     if !allowed.contains(&format) {
         return Err(invalid_declaration(
             context,
             format!(
-                "numeric format `{}` is invalid for this binding",
-                format.as_str()
+                "numeric format `{}` is invalid for this binding; use {}",
+                format.as_str(),
+                choices()
             ),
         ));
     }

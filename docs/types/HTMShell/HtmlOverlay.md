@@ -93,12 +93,32 @@ off an enabled button; even `disabled="false"` disables it.
   when the compositor grants focus. The default is pointer-only. Neither
   mode grabs exclusive focus.
 
+### Layout with changing readings
+
+Keep Close in a header, with variable content like long device names in
+a separate scrolling area. [Tide](../../../examples/native-readings/desktop.html)
+uses this layout. Check CSS for unavailable values and longer labels,
+including rules that match `data-htm-state`.
+
+- If a [reading](HtmlReading.md) makes Close unreachable, the card closes
+  on that display. Reopen it once the layout works again. A change on one
+  display doesn't dismiss a valid card on another.
+- A panel with direct readings and enabled toggles must keep at least one
+  opener reachable. If a live change blocks all of them or makes the input
+  shape invalid, the panel lets clicks through. Readings continue to update.
+  Input can return when the layout is valid again.
+- In watch mode the shell checks a proposed edit with current readings
+  at known viewport sizes. A layout that fails these checks rejects the
+  edit everywhere. A later service update is not a file edit: it doesn't
+  roll back your configuration.
+
 ## Lifecycle
 
 Opening or closing affects only the source display. Closing removes the
 native role but keeps the document. Its [clocks](../HTMShell.Services.Clock/Clock.md)
-can keep updating without requesting frames, rendering or presenting while
-closed. Reopening creates a new native role with current content. Removing
+and readings can keep their service demand and update without requesting
+frames, rendering or presenting while closed. Reopening creates a new
+native role with current content. Removing
 the display discards its instances; a returning display starts closed.
 
 With [`--watch`](../../guide/single-file.md#edit-and-recover), compatible

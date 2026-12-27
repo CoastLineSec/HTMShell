@@ -2,6 +2,8 @@
 use super::output_selection::{announce_name, remove};
 use super::*;
 
+mod readings;
+
 const DETAILS: &str = include_str!("../../../../../../examples/single-file/details.html");
 
 pub(in crate::wayland::tests) fn start() -> (TestPackage, LayerEventFixture, State) {

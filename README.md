@@ -60,6 +60,13 @@ To [pick the artwork for a widget](docs/guide/widget-images.md), try
 [Orbit](examples/widget-images/desktop.html). The desktop supplies a PNG
 and a simple SVG to a shared clock design. Only the library needs a manifest.
 
+To [display native readings](docs/guide/native-readings.md), start with
+[battery charge](examples/native-readings/battery.html) or
+[speaker and microphone volume](examples/native-readings/audio.html).
+[Tide](examples/native-readings/desktop.html) combines them with a clock
+and a Details card for mute status, device names and the power profile.
+Each example is a single HTML file.
+
 See [running from source](docs/guide/running-from-source.md#run-a-single-html-file)
 if you haven't installed the executable.
 

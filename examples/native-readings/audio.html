@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Audio</title>
+  <style>
+    body { margin: 0; font: 15px sans-serif; }
+    header, div { display: flex; align-items: center; gap: 8px; }
+    header {
+      justify-content: center; gap: 24px; height: 100vh;
+      color: white; background: #102b33;
+    }
+    data { font-weight: bold; }
+    [data-htm-state="muted"] { color: #ffd3a5; }
+    [data-htm-state="unavailable"] { color: #b3c5c7; }
+  </style>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel">
+    <div id="output" data-htm-element="state-token" data-htm-bind="pipewire.default_sink.mute_state">
+      Speaker
+      <data id="speaker" data-htm-element="state-value"
+            data-htm-bind="pipewire.default_sink.volume" data-htm-format="percent"></data>
+      <span id="speaker-mute" data-htm-element="state-text" data-htm-bind="pipewire.default_sink.mute_state"></span>
+    </div>
+    <div id="input" data-htm-element="state-token" data-htm-bind="pipewire.default_source.mute_state">
+      Microphone
+      <data id="mic" data-htm-element="state-value"
+            data-htm-bind="pipewire.default_source.volume" data-htm-format="percent"></data>
+      <span id="mic-mute" data-htm-element="state-text" data-htm-bind="pipewire.default_source.mute_state"></span>
+    </div>
+  </header>
+</body>
+</html>

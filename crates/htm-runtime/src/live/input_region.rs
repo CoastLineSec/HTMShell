@@ -20,6 +20,47 @@ pub(super) enum Clip {
 }
 
 impl LiveDocument {
+    /// Only standalone roots with direct readings and controls need the
+    /// extra live reachability check. No provider lookup or layout resolve.
+    pub fn has_interactive_readings(&self) -> bool {
+        self.markup == MarkupProfile::Standalone
+            && self.measurements.binding_count != 0
+            && self.measurements.action_count != 0
+    }
+
+    pub(super) fn panel_input_suspended(&self) -> bool {
+        self.reading_panel_mask.as_ref().is_some_and(Vec::is_empty)
+    }
+
+    /// Live only. A candidate must instead pass validate_standalone_input
+    /// strictly. Report a panel failure once per outage; cards must unmap.
+    pub fn reconcile_reading_input(&mut self) -> Result<(), RuntimeError> {
+        if !self.has_interactive_readings() {
+            return Ok(());
+        }
+        if self.kind != LiveDocumentKind::Panel {
+            return self.validate_standalone_input();
+        }
+        let (mask, result) = match self.standalone_input_regions() {
+            Ok(regions) => (regions, Ok(())),
+            Err(error) => (Vec::new(), Err(error)),
+        };
+        if self.reading_panel_mask.as_ref() == Some(&mask) {
+            return Ok(());
+        }
+        // A pointer-events change alone has no pixels in the scene diff.
+        // The native mask is submitted with a frame, so explicitly request
+        // one only when the set of reachable buttons changes.
+        if self.reading_panel_mask.is_some() {
+            self.render_session.request_full_repaint();
+        }
+        self.reading_panel_mask = Some(mask);
+        if result.is_err() {
+            self.pointer_leave();
+        }
+        result
+    }
+
     /// Validate a staged standalone document at its actual logical viewport,
     /// not at the temporary size used while waiting for Wayland configure.
     /// This is read-only; a closed card needs no frame or renderer to check it.
@@ -51,6 +92,7 @@ impl LiveDocument {
     pub(super) fn standalone_input_regions(&self) -> Result<Vec<LogicalRect>, RuntimeError> {
         let card = self.standalone_card()?;
         let mut regions = Vec::new();
+        let needs_opener = card.is_none() && self.has_interactive_readings();
         for id in self.builtins.action_candidates() {
             let Some(target) = self
                 .builtins
@@ -80,12 +122,28 @@ impl LiveDocument {
                 }
             } else {
                 self.validate_opener_shape(slot, id)?;
+                if needs_opener {
+                    let center = rect(&bounds).center();
+                    let path = crate::hit::control_hit_path(
+                        &self.document,
+                        center.x as f32,
+                        center.y as f32,
+                    );
+                    if !self.control_is_hit(slot, &path) {
+                        continue;
+                    }
+                }
                 // Separate regions, never a bounding union across button gaps.
                 regions.push(bounds);
             }
         }
         if card.is_some() {
             return Err(unreachable_close());
+        }
+        if needs_opener && regions.is_empty() {
+            return Err(RuntimeError::InvalidMutationTarget(
+                "keep an enabled overlay.toggle button visible and unobstructed when readings change".into(),
+            ));
         }
         Ok(regions)
     }

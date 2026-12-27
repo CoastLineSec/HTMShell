@@ -8,8 +8,9 @@ and [open a Details card](single-file.md#open-a-details-card) in that
 file. If you prefer a separate theme, [link a local stylesheet](single-file.md#link-a-local-stylesheet).
 You can also [use local images](single-file.md#show-a-local-image),
 [reuse widgets in the same file](widgets.md) or
-[import a local library](widget-libraries.md). Choose a manifest for other
-services or more controls.
+[import a local library](widget-libraries.md). To show battery or audio
+levels, [add native readings](native-readings.md) directly in the HTML.
+Choose a manifest for device lists, volume controls or power profile buttons.
 
 An HTMShell package is a local directory with a manifest, HTML documents,
 CSS and optional assets:

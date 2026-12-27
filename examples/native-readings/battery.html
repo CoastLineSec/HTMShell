@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Battery</title>
+  <style>
+    body { margin: 0; font: 15px sans-serif; }
+    header {
+      display: flex; align-items: center; justify-content: center;
+      gap: 10px; height: 100vh; color: white; background: #102b33;
+    }
+    data { color: #81ead0; }
+    data:not([value]) { color: #ffd3a5; }
+  </style>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel">
+    <span id="status" data-htm-element="state-text" data-htm-bind="battery.status"></span>
+    <data id="charge" data-htm-element="state-value"
+          data-htm-bind="battery.percentage" data-htm-format="percent"></data>
+  </header>
+</body>
+</html>

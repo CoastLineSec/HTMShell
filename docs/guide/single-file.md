@@ -51,6 +51,10 @@ native [clock](clock.md). CSS controls the content, not the amount of
 desktop space reserved. See the [panel attributes](../types/HTMShell/HtmlPanel.md)
 to move the bar or change its height.
 
+For a battery level, volume or power profile next to the clock,
+[add a native reading](native-readings.md). These are read-only and
+don't take pointer input.
+
 ## Edit and recover
 
 Check the file without opening any windows, then launch it in watch mode:
@@ -73,12 +77,14 @@ Watch mode follows the HTML file, [linked stylesheets](#link-a-local-stylesheet)
 and [local images](#show-a-local-image),
 including saves that replace a file by rename. Keep the HTML directory in
 place. Normal launches don't watch for changes. Validation checks the
-surface declarations, clocks, button targets, widgets, stylesheet links and images,
+surface declarations, clocks, reading keys and formats, button targets,
+widgets, stylesheet links and images,
 not whether every CSS property will paint as expected.
 
 | Edit | How to apply it |
 | --- | --- |
 | Change CSS, add or remove a stylesheet link, edit text, clock format or time zone | Save with `--watch` running. |
+| Add or remove a reading, change its key or choose a compatible number format | Save with `--watch` running. Live value changes don't need watch mode. |
 | Add or remove an `img`, change its path or replace the image file | Save with `--watch` running. No HTML edit is needed to replace the file. |
 | Change an [inline widget](widgets.md), its inputs or its scoped styles | Save with `--watch` running. All uses must still be valid. |
 | Edit an [imported library](widget-libraries.md) | Save with `--watch` running. Nested library files are watched too. |
@@ -235,6 +241,8 @@ Copy any one of these files anywhere, then run its filename as above:
 - [Meridian Details](../../examples/single-file/details.html) pairs a
   centered local clock with a **Details** button on the right. Open it
   to see a second clock in UTC.
+- [Tide](../../examples/native-readings/desktop.html) shows power and
+  volume levels on the bar. Open **Details** to identify the devices.
 
 ## Link a local stylesheet
 
@@ -320,9 +328,9 @@ If validation fails, check the path, file type and
 To reuse markup within this file, [define an inline widget](widgets.md).
 To let each panel pick a widget's icon, [use a slot or an image input](widget-images.md).
 To share it between desktops, [import a local widget library](widget-libraries.md).
-Neither requires a desktop manifest.
+None of these requires a desktop manifest.
 
-For other services or more actions, start with the
+For device lists, controls or more actions, start with the
 [manifest walkthrough](first-shell.md). A
 manifest defines one panel and one overlay, not two panels. Copy
 the `time` element into its panel, keeping its ID unique. You can keep
