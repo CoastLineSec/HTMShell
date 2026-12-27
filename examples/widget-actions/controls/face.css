@@ -1,0 +1,14 @@
+button {
+  display: flex; align-items: center; justify-content: center;
+  gap: var(--icon-gap, 8px);
+  box-sizing: border-box; width: var(--tile-width, 166px); height: 40px;
+  padding: 0; border: 1px solid var(--tile-line, #46516a); border-radius: 14px;
+  background: var(--tile, #243049); color: #f1f6ff;
+  font: 13px "DejaVu Sans", sans-serif;
+}
+.caption { display: var(--caption, block); }
+data { color: var(--level, #bde8ff); font-size: 14px; font-weight: bold; }
+data:not([value]) { color: #ccd3e0; }
+button:hover { border-color: var(--level, white); }
+button:active { background: #30435e; }
+button:focus { outline: 2px solid #ffce73; }

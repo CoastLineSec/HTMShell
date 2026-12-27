@@ -46,7 +46,7 @@ use crate::stylesheet::{ComponentCssErrorKind, prepare_component_author_styleshe
 mod diagnostics;
 pub(crate) mod root_resources;
 mod standalone;
-pub(crate) use standalone::{StandaloneImages, WidgetCallSite};
+pub(crate) use standalone::{Controls as StandaloneControls, StandaloneImages, WidgetCallSite};
 
 pub const PACKAGE_MANIFEST_FILE: &str = "shell.json";
 pub const MAX_PACKAGE_ID_BYTES: usize = 255;
@@ -769,6 +769,11 @@ impl SurfaceTemplate {
     /// Bind this validated route to an instance on the same output only.
     pub fn standalone_overlay_target(&self) -> Option<&str> {
         self.standalone_controls()?.overlay_target()
+    }
+
+    /// A final, enabled control, not just a grant or a forwarded input.
+    pub fn has_standalone_controls(&self) -> bool {
+        self.standalone_controls().is_some_and(|c| c.enabled)
     }
 
     pub fn id(&self) -> &str {
@@ -1650,9 +1655,12 @@ impl ValidatedManifest {
                     surface.id()
                 )));
             }
-            if new.standalone_controls() != surface.standalone_controls() {
+            if let Some((current, replacement)) =
+                surface.standalone_controls().zip(new.standalone_controls())
+                && !current.compatible_with(replacement)
+            {
                 return Err(incompatible(format!(
-                    "restart to change action-button IDs or overlay routes on surface #{}",
+                    "restart to change action-button IDs, widget control paths, grants or overlay routes on surface #{}",
                     surface.id()
                 )));
             }
@@ -2811,7 +2819,13 @@ impl<'a> GraphBuilder<'a> {
                     })?;
                 totals.source_read_count = totals.source_read_count.saturating_add(1);
                 totals.source_parse_count = totals.source_parse_count.saturating_add(1);
-                let parsed = parse_component_source(&html, package.id(), &source, expected)?;
+                let parsed = parse_component_source(
+                    &html,
+                    package.id(),
+                    &source,
+                    expected,
+                    self.html_libraries.is_some(),
+                )?;
                 parsed_by_source.insert(source, parsed);
             }
             for export in package.components() {

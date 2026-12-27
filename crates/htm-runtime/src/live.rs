@@ -247,6 +247,12 @@ pub enum LiveDocumentKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LiveAction {
     SingleOverlayActivate,
+    /// Standalone button activation. A named card toggles on the invoking
+    /// output; no target means close the invoking card itself.
+    StandaloneOverlay {
+        control: ElementInstanceId,
+        target: Option<Arc<str>>,
+    },
     ToggleOverlay,
     CloseOverlay,
     ActivateOverlay,
@@ -2240,8 +2246,45 @@ impl LiveDocument {
         self.kind
     }
 
+    /// Return the simple action kind for single-document callers. Native
+    /// hosts must use take_routed_action to retain the exact card and binding.
     pub fn take_action(&mut self) -> Option<LiveAction> {
+        self.take_routed_action().map(|action| match action {
+            LiveAction::StandaloneOverlay {
+                target: Some(_), ..
+            } => LiveAction::ToggleOverlay,
+            LiveAction::StandaloneOverlay { target: None, .. } => LiveAction::CloseOverlay,
+            action => action,
+        })
+    }
+
+    pub fn take_routed_action(&mut self) -> Option<LiveAction> {
         self.pending_action.take()
+    }
+
+    /// Recheck an activation against the current document, not just the
+    /// surface owner (which may survive an atomic replacement).
+    pub fn authorizes_overlay_control(
+        &self,
+        control: &ElementInstanceId,
+        card: Option<&str>,
+    ) -> bool {
+        self.markup == MarkupProfile::Standalone
+            && control.document_generation == self.document_identity
+            && self
+                .builtins
+                .action_target(&control.html_id, &self.document, &self.identities)
+                .is_ok_and(|target| {
+                    target.is_some_and(|target| {
+                        target.id == *control
+                            && target.overlay_target.as_deref() == card
+                            && matches!(
+                                (target.action, card),
+                                (ShellAction::OverlayToggle, Some(_))
+                                    | (ShellAction::OverlayClose, None)
+                            )
+                    })
+                })
     }
 
     pub fn apply_pipewire_control_state(
@@ -5695,7 +5738,8 @@ impl LiveDocument {
         self.resolve_layout(time);
         let scrolled = self.clamp_scrolled_nodes();
         let blurred = self.reconcile_keyboard_focus();
-        if scrolled || blurred {
+        let cancelled = self.reconcile_overlay_press();
+        if scrolled || blurred || cancelled {
             // A shorter list can expose a different hover target and move
             // hoisted paint children. A hidden or disabled button loses focus.
             // Allow one follow-up for style changes, not a layout loop.

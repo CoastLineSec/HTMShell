@@ -86,10 +86,10 @@ not whether every CSS property will paint as expected.
 | Change CSS, add or remove a stylesheet link, edit text, clock format or time zone | Save with `--watch` running. |
 | Add or remove a reading, change its key or choose a compatible number format | Save with `--watch` running. Live value changes don't need watch mode. |
 | Add or remove an `img`, change its path or replace the image file | Save with `--watch` running. No HTML edit is needed to replace the file. |
-| Change an [inline widget](widgets.md), its inputs or its scoped styles | Save with `--watch` running. All uses must still be valid. |
+| Change an [inline widget](widgets.md), its label, reading or scoped styles | Save with `--watch` running. All uses must still be valid. |
 | Edit an [imported library](widget-libraries.md) | Save with `--watch` running. Nested library files are watched too. |
 | Add, remove or rename a surface, change its output, edge, thickness, space reservation or keyboard policy | Stop and restart the shell. A watch run keeps the previous configuration. |
-| Add, remove, rename or retarget an overlay control | Stop and restart the shell. Changing the text on a button is fine with `--watch`. |
+| Add, remove, rename or retarget an overlay control, or change a [widget button's authorization](widget-actions.md) | Stop and restart the shell. Changing the text on a button is fine with `--watch`. |
 
 ## Add a bottom panel
 
@@ -328,10 +328,11 @@ If validation fails, check the path, file type and
 To reuse markup within this file, [define an inline widget](widgets.md).
 To let each panel pick a widget's icon, [use a slot or an image input](widget-images.md).
 To let each copy follow a different reading, [pass a state input](widget-readings.md).
+To give a widget a working Details or Close button, [pass an overlay action](widget-actions.md).
 To share it between desktops, [import a local widget library](widget-libraries.md).
 None of these requires a desktop manifest.
 
-For device lists, controls or more actions, start with the
+For device lists, device controls or more actions, start with the
 [manifest walkthrough](first-shell.md). A
 manifest defines one panel and one overlay, not two panels. Copy
 the `time` element into its panel, keeping its ID unique. You can keep

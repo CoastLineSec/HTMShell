@@ -1,0 +1,15 @@
+<!doctype html>
+<template data-htm-component="level-button">
+  <htm-use component="button-face" input-icon="input:icon"
+           input-level="input:level" input-press="input:press">
+    <span data-htm-element="state-text" data-htm-bind="input.label"></span>
+  </htm-use>
+</template>
+
+<template data-htm-component="button-face">
+  <button type="button" data-htm-element="action-button" data-htm-action="input:press">
+    <img src="input:icon" width="22" height="22" alt="">
+    <span class="caption"><slot></slot></span>
+    <data data-htm-element="state-value" data-htm-bind="input.level" data-htm-format="percent"></data>
+  </button>
+</template>

@@ -116,7 +116,7 @@ impl Imports {
 /// the narrower standalone contract only where a library is actually used.
 /// Follow the definition graph, not just expanded nodes: an inactive slot
 /// fallback and a call in an unused inline definition must be safe too.
-pub(super) fn validate_passive(
+pub(super) fn validate_widgets(
     catalog: &ComponentCatalog,
     entry: &ResolvedPackage,
     prepared: &PreparedDocument,
@@ -148,9 +148,9 @@ pub(super) fn validate_passive(
             continue; // Its own markup was already checked by HTML admission.
         }
         validate_widget_inputs(key, definition.inputs())?;
-        check_markup(definition.nodes()).map_err(|mut error| {
+        check_markup(definition.nodes(), Content::Ordinary).map_err(|mut error| {
             error.message = bounded_message(format!(
-                "library widget `{key}` must be passive: {}",
+                "library widget `{key}`: content other than authorized action-buttons must be passive: {}",
                 error.message
             ));
             error
@@ -161,26 +161,58 @@ pub(super) fn validate_passive(
     Ok(())
 }
 
-fn check_markup(nodes: &[ComponentTemplateNode]) -> Result<(), PackageLoadError> {
+#[derive(Clone, Copy)]
+enum Content {
+    Ordinary,
+    Projection,
+    ButtonLabel,
+}
+
+fn check_markup(nodes: &[ComponentTemplateNode], content: Content) -> Result<(), PackageLoadError> {
     for node in nodes {
         let attributes = match node {
             ComponentTemplateNode::Text { .. } | ComponentTemplateNode::Comment { .. } => continue,
             ComponentTemplateNode::Slot { fallback, .. } => {
-                check_markup(fallback)?;
+                check_markup(fallback, content)?;
                 continue;
             }
             ComponentTemplateNode::Host { projections, .. } => {
+                if matches!(content, Content::ButtonLabel) {
+                    return Err(invalid("keep widgets outside button labels"));
+                }
                 // The callee is visited via definition.dependencies(). The
                 // projections are still authored by this library.
                 for projection in projections.iter() {
-                    check_markup(projection.assigned())?;
+                    check_markup(projection.assigned(), Content::Projection)?;
                 }
                 continue;
             }
             ComponentTemplateNode::ResourceImage { attributes, .. }
             | ComponentTemplateNode::InputResourceImage { attributes, .. } => attributes,
-            ComponentTemplateNode::ActionConsumer { .. } => {
-                return Err(invalid("keep controls outside passive widgets"));
+            ComponentTemplateNode::ActionConsumer {
+                attributes,
+                children,
+                enabled_input,
+                ..
+            } => {
+                if !matches!(content, Content::Ordinary) {
+                    return Err(invalid(
+                        "keep controls outside projected content and button labels",
+                    ));
+                }
+                if enabled_input.is_some() {
+                    return Err(invalid(
+                        "standalone widget buttons cannot bind enabled state",
+                    ));
+                }
+                if !attributes
+                    .iter()
+                    .any(|a| a.name.local.as_ref() == "type" && a.value.as_str() == "button")
+                {
+                    return Err(invalid("use type=\"button\" on a widget action-button"));
+                }
+                check_markup(children, Content::ButtonLabel)?;
+                attributes
             }
             ComponentTemplateNode::Element {
                 name,
@@ -203,7 +235,7 @@ fn check_markup(nodes: &[ComponentTemplateNode]) -> Result<(), PackageLoadError>
                     return Err(invalid(format!("unsupported <{tag}> inside a widget")));
                 }
                 validate_static_tag(tag)?;
-                check_markup(children)?;
+                check_markup(children, content)?;
                 attributes
             }
         };

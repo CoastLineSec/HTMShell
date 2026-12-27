@@ -20,12 +20,14 @@ pub(super) enum Clip {
 }
 
 impl LiveDocument {
-    /// Only standalone roots with readings and controls need the
-    /// extra live reachability check. No provider lookup or layout resolve.
+    /// Standalone controls may change reachability on hover even without
+    /// native readings. No provider lookup or layout resolve.
+    pub fn has_standalone_controls(&self) -> bool {
+        self.markup == MarkupProfile::Standalone && self.measurements.action_count != 0
+    }
+
     pub fn has_interactive_readings(&self) -> bool {
-        self.markup == MarkupProfile::Standalone
-            && self.measurements.binding_count != 0
-            && self.measurements.action_count != 0
+        self.has_standalone_controls() && self.measurements.binding_count != 0
     }
 
     pub(super) fn panel_input_suspended(&self) -> bool {
@@ -35,7 +37,7 @@ impl LiveDocument {
     /// Live only. A candidate must instead pass validate_standalone_input
     /// strictly. Report a panel failure once per outage; cards must unmap.
     pub fn reconcile_reading_input(&mut self) -> Result<(), RuntimeError> {
-        if !self.has_interactive_readings() {
+        if !self.has_standalone_controls() {
             return Ok(());
         }
         if self.kind != LiveDocumentKind::Panel {
@@ -92,7 +94,7 @@ impl LiveDocument {
     pub(super) fn standalone_input_regions(&self) -> Result<Vec<LogicalRect>, RuntimeError> {
         let card = self.standalone_card()?;
         let mut regions = Vec::new();
-        let check_openers = card.is_none() && self.has_interactive_readings();
+        let check_openers = card.is_none();
         let mut needs_opener = false;
         for id in self.builtins.action_candidates() {
             let Some(target) = self
@@ -102,6 +104,17 @@ impl LiveDocument {
                 continue;
             };
             let slot = target.node.slot;
+            if !matches!(
+                (
+                    card.is_some(),
+                    target.action,
+                    target.overlay_target.as_deref()
+                ),
+                (true, crate::ShellAction::OverlayClose, None)
+                    | (false, crate::ShellAction::OverlayToggle, Some(_))
+            ) {
+                continue;
+            }
             // Match the file's enabled-toggle rule. action_target skips
             // disabled buttons. Hidden/inert markup cannot open the card
             // either, but losing an enabled opener to CSS is a layout error.
@@ -115,7 +128,7 @@ impl LiveDocument {
                 continue;
             };
             if let Some(card) = &card {
-                // The only admitted card action is self-close. Use the real
+                // Only the authorized self-close can dismiss. Use the real
                 // hit path, not a positive layout size: a covering sibling
                 // or a clip can make a button impossible to reach.
                 let visible = rect(card).intersect(rect(&bounds));

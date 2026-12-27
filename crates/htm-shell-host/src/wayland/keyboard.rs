@@ -192,7 +192,7 @@ impl State {
         }
         let action = match command {
             Command::Close => Some(LiveAction::CloseOverlay),
-            Command::Activate => runtime.take_action(),
+            Command::Activate => runtime.take_routed_action(),
             Command::Traverse { .. } => None,
         };
         if let Some(action) = action {

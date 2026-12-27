@@ -1,4 +1,4 @@
-//! Nonvisual surface-local image and reading declarations. Require the same owner and
+//! Nonvisual surface-local image, reading and action declarations. Require the same owner and
 //! order in the authored tokens and in the HTML parser's recovered tree.
 use super::*;
 
@@ -32,7 +32,7 @@ impl Prelude {
             *self = Self::Start;
             return Ok(true);
         }
-        if !matches!(name, "htm-resource" | "htm-state") {
+        if !matches!(name, "htm-resource" | "htm-state" | "htm-action") {
             *self = if tag.kind == TagKind::StartTag && tag_attr(tag, SURFACE).is_some() {
                 Self::Start
             } else {
@@ -48,6 +48,13 @@ impl Prelude {
         if name == "htm-state" {
             surface.grants.push_reading(tag, &surface.id, start)?;
             *self = Self::Open("htm-state", start);
+            return Ok(true);
+        }
+        if name == "htm-action" {
+            surface
+                .grants
+                .push_action(tag, &surface.id, &surface.preset, start)?;
+            *self = Self::Open("htm-action", start);
             return Ok(true);
         }
         if tag.kind != TagKind::StartTag
@@ -109,6 +116,14 @@ pub(super) struct Grants {
     pub resources: Vec<ComponentResourceDeclaration>,
     starts: Vec<usize>,
     readings: Vec<Reading>,
+    actions: Vec<Action>,
+}
+
+struct Action {
+    start: usize,
+    name: ComponentInputName,
+    source: crate::ShellAction,
+    target: ComponentActionTarget,
 }
 
 struct Reading {
@@ -120,6 +135,169 @@ struct Reading {
 }
 
 impl Grants {
+    fn push_action(
+        &mut self,
+        tag: &Tag,
+        id: &str,
+        preset: &SurfacePreset,
+        start: usize,
+    ) -> Result<(), PackageLoadError> {
+        use crate::ShellAction::{OverlayClose, OverlayToggle};
+        let target = tag_attr(tag, "target");
+        let malformed = PackageErrorKind::InvalidSurfaceActionReferenceDeclaration;
+        if tag.kind != TagKind::StartTag
+            || tag.self_closing
+            || tag.had_duplicate_attributes
+            || tag.attrs.len() != 2 + usize::from(target.is_some())
+            || tag_attr(tag, "name").is_none()
+            || tag_attr(tag, "source").is_none()
+        {
+            return Err(PackageLoadError::new(
+                malformed,
+                format!(
+                    "surface #{id}: use an empty <htm-action> with name, source and (for overlay.toggle only) target; close it with </htm-action>"
+                ),
+            ));
+        }
+        if self.actions.len() == MAX_SURFACE_ACTION_REFERENCES {
+            return Err(PackageLoadError::new(
+                PackageErrorKind::SurfaceActionReferenceAliasLimit,
+                format!(
+                    "surface #{id} allows at most {MAX_SURFACE_ACTION_REFERENCES} htm-action declarations"
+                ),
+            ));
+        }
+        let name =
+            ComponentInputName::parse(tag_attr(tag, "name").unwrap_or_default()).map_err(|e| {
+                PackageLoadError::new(
+                    malformed,
+                    format!("surface #{id}: invalid htm-action name: {e}"),
+                )
+            })?;
+        let fail = |kind, detail: &str| {
+            PackageLoadError::new(
+                kind,
+                format!("surface #{id}, htm-action `{name}`: {detail}"),
+            )
+        };
+        if self.actions.iter().any(|a| a.name == name) {
+            return Err(fail(
+                PackageErrorKind::DuplicateSurfaceActionReferenceAlias,
+                "give each htm-action on this surface a unique name",
+            ));
+        }
+        let raw = tag_attr(tag, "source").unwrap_or_default();
+        let source = raw.parse::<crate::ShellAction>().map_err(|()| {
+            fail(
+                PackageErrorKind::SurfaceActionSourceUnknown,
+                &format!("unknown source `{raw}`; use overlay.toggle or overlay.close"),
+            )
+        })?;
+        let target = match (source, preset) {
+            (OverlayToggle, SurfacePreset::Panel(_)) => {
+                let Some(id) = target.filter(|id| validate_v1_id("target", id).is_ok()) else {
+                    return Err(fail(
+                        PackageErrorKind::SurfaceActionTargetInvalid,
+                        "overlay.toggle needs target naming the exact overlay ID, e.g. target=\"details\"",
+                    ));
+                };
+                ComponentActionTarget::Overlay(Arc::from(id))
+            }
+            (OverlayClose, SurfacePreset::Overlay(_)) => {
+                if target.is_some() {
+                    return Err(fail(
+                        PackageErrorKind::SurfaceActionTargetInvalid,
+                        "remove target; overlay.close closes its own card",
+                    ));
+                }
+                ComponentActionTarget::None
+            }
+            (OverlayClose | OverlayToggle, _) => {
+                return Err(fail(
+                    PackageErrorKind::SurfaceActionSourceWrongSurface,
+                    "declare overlay.toggle on a panel and overlay.close on the overlay",
+                ));
+            }
+            _ => {
+                return Err(fail(
+                    PackageErrorKind::SurfaceActionSourceIneligible,
+                    &format!(
+                        "standalone HTML cannot invoke `{raw}`; use overlay.toggle or overlay.close"
+                    ),
+                ));
+            }
+        };
+        self.actions.push(Action {
+            start,
+            name,
+            source,
+            target,
+        });
+        Ok(())
+    }
+
+    // Run after all surfaces are known, even when a grant has no consumers
+    // or its display is currently disconnected.
+    pub(super) fn check_action_targets(
+        &self,
+        owner: &SurfaceDeclaration,
+        overlay: Option<&SurfaceDeclaration>,
+        source: &str,
+    ) -> Result<(), PackageLoadError> {
+        for grant in &self.actions {
+            let ComponentActionTarget::Overlay(target) = &grant.target else {
+                continue;
+            };
+            let fail = |detail: String| {
+                located(
+                    source,
+                    grant.start,
+                    PackageLoadError::new(
+                        PackageErrorKind::SurfaceActionTargetInvalid,
+                        format!("panel #{}, htm-action `{}`: {detail}", owner.id, grant.name),
+                    ),
+                )
+            };
+            let card = overlay.ok_or_else(|| {
+                fail(format!(
+                    "overlay.toggle needs an overlay with id=\"{target}\""
+                ))
+            })?;
+            if target.as_ref() != card.id {
+                return Err(fail(format!(
+                    "no overlay #{target}; use target=\"{}\"",
+                    card.id
+                )));
+            }
+            if owner.outputs != card.outputs {
+                return Err(fail(format!(
+                    "match the data-htm-output of overlay #{} or omit it on both surfaces",
+                    card.id
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn action_authorizations(
+        &self,
+        owner: &SurfaceActionReferenceOwner,
+    ) -> Arc<[Arc<SurfaceActionReferenceAuthorization>]> {
+        self.actions
+            .iter()
+            .enumerate()
+            .map(|(ordinal, a)| {
+                Arc::new(SurfaceActionReferenceAuthorization::new(
+                    owner.clone(),
+                    a.name.clone(),
+                    a.source,
+                    a.target.clone(),
+                    u16::try_from(ordinal).expect("at most 64 action declarations per surface"),
+                ))
+            })
+            .collect()
+    }
+
     fn push_reading(&mut self, tag: &Tag, id: &str, start: usize) -> Result<(), PackageLoadError> {
         let explicit = tag_attr(tag, "value-type");
         if tag.kind != TagKind::StartTag
@@ -249,11 +427,12 @@ impl Grants {
                 NodeData::Text(t) => !t.content.trim().is_empty(),
                 _ => true,
             });
-        // Keep both alias namespaces separate but compare against the DOM in
-        // authored order, including mixed image and reading declarations.
+        // Keep independent alias namespaces but compare against the DOM in
+        // authored order, including mixed declarations.
         enum Entry<'a> {
             Image(&'a ComponentResourceDeclaration),
             State(&'a Reading),
+            Action(&'a Action),
         }
         let mut entries = self
             .starts
@@ -261,12 +440,14 @@ impl Grants {
             .copied()
             .zip(self.resources.iter().map(Entry::Image))
             .chain(self.readings.iter().map(|r| (r.start, Entry::State(r))))
+            .chain(self.actions.iter().map(|a| (a.start, Entry::Action(a))))
             .collect::<Vec<_>>();
         entries.sort_unstable_by_key(|(start, _)| *start);
         for (start, entry) in entries {
             let name = match entry {
                 Entry::Image(_) => "htm-resource",
                 Entry::State(_) => "htm-state",
+                Entry::Action(_) => "htm-action",
             };
             let matches = children.next().is_some_and(|node| {
                 let Some(e) = node
@@ -290,6 +471,12 @@ impl Grants {
                                     == Some(r.key.as_str())
                                 && e.attr(blitz_dom::LocalName::from("value-type"))
                                     == r.explicit.then_some(r.value_type.as_str())
+                        }
+                        Entry::Action(a) => {
+                            alias == Some(a.name.as_str())
+                                && e.attr(blitz_dom::LocalName::from("source"))
+                                    == Some(a.source.as_str())
+                                && e.attr(blitz_dom::LocalName::from("target")) == a.target.as_str()
                         }
                     }
             });
@@ -348,6 +535,32 @@ impl Grants {
                 format!("declared readings: {}", names.join(", "))
             };
             error.message = bounded_message(format!("{}; #{id}: {hint}", error.message));
+        }
+        if matches!(
+            error.kind(),
+            PackageErrorKind::ComponentActionReferenceAliasUnknown
+                | PackageErrorKind::ComponentActionReferenceAssignmentMissing
+                | PackageErrorKind::ComponentActionReferenceForwardingSourceWrongType
+                | PackageErrorKind::ComponentActionReferenceAssignmentMalformed
+        ) {
+            let hint = match self.actions.as_slice() {
+                [] => "declare an htm-action at the start of this surface".to_owned(),
+                [a] => {
+                    let (line, col) = location(source, a.start);
+                    format!("use `action:{}` (htm-action at {line}:{col})", a.name)
+                }
+                actions => {
+                    let names = actions
+                        .iter()
+                        .map(|a| {
+                            let (line, col) = location(source, a.start);
+                            format!("`action:{}` at {line}:{col}", a.name)
+                        })
+                        .collect::<Vec<_>>();
+                    format!("declared actions: {}", names.join(", "))
+                }
+            };
+            error.message = bounded_message(format!("{}; surface #{id}: {hint}", error.message));
         }
         if matches!(
             error.kind(),

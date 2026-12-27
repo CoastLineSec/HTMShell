@@ -122,6 +122,19 @@ Validation should report `input=buttons target=details` on the panel and
 **Details** on one panel and **Close** in the UTC card. The shell exits
 after those two actions and any required frames.
 
+For [reusable controls](widget-actions.md), substitute
+`examples/widget-actions/minimal.html`. To try a library button,
+run [Beacon](../../examples/widget-actions/desktop.html) with its
+`controls` and `art` directories and `theme.css` in place:
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  examples/widget-actions/desktop.html --watch
+```
+
+Click a volume reading to open the card. The reading is informational;
+clicking doesn't set the volume. Stop with Ctrl+C.
+
 For the same card with a [separate local theme](single-file.md#link-a-local-stylesheet),
 keep `theme.css` beside `details.html`. The filename on the command line
 is still the HTML entry:

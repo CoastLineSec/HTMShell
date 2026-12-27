@@ -11,6 +11,9 @@ use crate::package::{PackageId, PackageSnapshotGeneration};
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ComponentActionTarget {
     None,
+    /// Exact standalone overlay template, resolved on the invoking output.
+    /// Manifest toggles continue to use the implicit pair (None).
+    Overlay(Arc<str>),
     Clock(Arc<str>),
     PipeWireDefaultSink,
     PipeWireDefaultSource,
@@ -20,7 +23,7 @@ impl ComponentActionTarget {
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::None => None,
-            Self::Clock(id) => Some(id),
+            Self::Overlay(id) | Self::Clock(id) => Some(id),
             Self::PipeWireDefaultSink => Some("pipewire.default_sink"),
             Self::PipeWireDefaultSource => Some("pipewire.default_source"),
         }
@@ -29,6 +32,7 @@ impl ComponentActionTarget {
     pub const fn category(&self) -> &'static str {
         match self {
             Self::None => "none",
+            Self::Overlay(_) => "standalone-overlay",
             Self::Clock(_) => "root-clock",
             Self::PipeWireDefaultSink => "pipewire-default-sink",
             Self::PipeWireDefaultSource => "pipewire-default-source",

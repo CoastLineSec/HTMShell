@@ -84,13 +84,15 @@ For a custom clock use
 [`clock-text`](../HTMShell.Elements/clock-text.md) on a child `time`
 with its own `id` and `data-htm-format`. Zone and enabled settings apply
 as usual. To open an overlay use an [explicit toggle button](HtmlOverlay.md#routing).
-The file can contain up to 64 clocks and 64 action buttons in total.
+The file can contain up to 64 clocks and 64 action buttons in total,
+counting expanded widgets and disabled controls before display replication.
 [Inline](HtmlWidget.md) and [imported](HtmlLibrary.md) widgets can display
 literal inputs, [images](HtmlWidget.md#image-inputs) and
 [live readings](HtmlWidget.md#live-reading-inputs) chosen by the panel.
 Declare the latter with `htm-state` before the panel's visible content.
-Slots also accept panel-owned clocks and readings. Keep buttons
-outside widgets. Other built-ins at the root, scripts, event handlers,
+Slots also accept panel-owned clocks and readings. Give a widget a
+[toggle action](HtmlWidget.md#action-inputs) with `htm-action` before
+the panel's visible content. Other built-ins at the root, scripts, event handlers,
 hyperlinks, ordinary buttons and
 form controls are not supported. Use a [manifest](ShellManifest.md) for
 other actions.

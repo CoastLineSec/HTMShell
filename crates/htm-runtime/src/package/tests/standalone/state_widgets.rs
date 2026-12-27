@@ -24,7 +24,7 @@ fn inline_state_inputs_are_strictly_passive_typed_and_required_even_when_unused(
         "type=state-reference value-type=string required source=clock.time",
         "type=resource-reference resource-types=svg value-type=token required",
         "type=number value-type=number required",
-        "type=action-reference required",
+        "type=action-reference value-type=number required",
     ] {
         let definition = format!(
             "<template data-htm-component=status-chip><htm-input name=status {attrs}></htm-input></template>"

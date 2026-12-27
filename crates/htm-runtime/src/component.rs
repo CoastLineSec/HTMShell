@@ -2867,8 +2867,38 @@ pub(crate) fn parse_component_source(
     owner: &PackageId,
     logical_source: &str,
     expected: &BTreeMap<ComponentName, ExpectedComponentDefinition>,
+    standalone: bool,
 ) -> Result<BTreeMap<ComponentName, UnresolvedComponentDefinition>, PackageLoadError> {
-    let document = parse_component_html(html, logical_source)?;
+    // The HTML tree builder silently makes nested buttons siblings. Don't
+    // admit the repaired markup as two independent standalone authorities.
+    let open = Cell::new(false);
+    let check = |tag: &html5ever::tokenizer::Tag, _: std::ops::Range<usize>| {
+        if tag.name.as_ref() == TEMPLATE_ELEMENT && open.get() {
+            return Err(component_error(
+                PackageErrorKind::ComponentActionReferenceConsumerMalformed,
+                owner,
+                logical_source,
+                "close the library widget button before </template>",
+            ));
+        }
+        if tag.name.as_ref() == "button" {
+            let opening = tag.kind == TagKind::StartTag;
+            if open.replace(opening) == opening || tag.self_closing {
+                return Err(component_error(
+                    PackageErrorKind::ComponentActionReferenceConsumerMalformed,
+                    owner,
+                    logical_source,
+                    "close each widget button with </button> before opening another",
+                ));
+            }
+        }
+        Ok(())
+    };
+    let document = parse_checked_html(
+        html,
+        logical_source,
+        standalone.then_some(&check as &InspectTag<'_>),
+    )?;
     validate_document_depth(&document, owner, logical_source)?;
     let body = find_html_element(&document, "body").ok_or_else(|| {
         component_error(
@@ -3159,6 +3189,7 @@ pub(crate) fn build_component_catalog(
 type WidgetSites = BTreeMap<usize, crate::package::WidgetCallSite>;
 
 pub(crate) struct RootSurfaceAssignmentContext<'a> {
+    controls: Option<&'a mut crate::package::StandaloneControls>,
     sites: Option<&'a WidgetSites>,
     resource_owner: Option<&'a SurfaceResourceOwner>,
     resources: &'a [ComponentResourceDeclaration],
@@ -3175,6 +3206,7 @@ impl<'a> RootSurfaceAssignmentContext<'a> {
         action_references: &'a [Arc<SurfaceActionReferenceAuthorization>],
     ) -> Self {
         Self {
+            controls: None,
             sites: None,
             resource_owner: Some(resource_owner),
             resources,
@@ -3190,21 +3222,25 @@ impl<'a> RootSurfaceAssignmentContext<'a> {
         owner: &'a SurfaceResourceOwner,
         resources: &'a [ComponentResourceDeclaration],
         state_references: &'a [Arc<SurfaceStateReferenceAuthorization>],
+        action_references: &'a [Arc<SurfaceActionReferenceAuthorization>],
         body_child: Option<usize>,
         sites: &'a WidgetSites,
+        controls: &'a mut crate::package::StandaloneControls,
     ) -> Self {
         Self {
+            controls: Some(controls),
             sites: Some(sites),
             resource_owner: Some(owner),
             resources,
             state_references,
+            action_references,
             body_child,
-            ..Self::headless()
         }
     }
 
     pub(crate) const fn headless() -> Self {
         Self {
+            controls: None,
             sites: None,
             resource_owner: None,
             resources: &[],
@@ -3302,7 +3338,14 @@ pub(crate) fn prepare_parsed_root_document(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let (stats, logical_instance_paths, referenced_definition_keys, resource_reference_origins) =
-        validate_prepared_expansion(&nodes, catalog, resources, logical_path, &state.state_sites)?;
+        validate_prepared_expansion(
+            &nodes,
+            catalog,
+            resources,
+            logical_path,
+            &state.state_sites,
+            surface.controls,
+        )?;
     Ok(PreparedDocument {
         standalone_images: Default::default(),
         root_resources: capture(document)
@@ -4020,7 +4063,7 @@ fn normalize_root_node(
                             .is_some_and(|el| {
                                 matches!(
                                     el.name.local.as_ref(),
-                                    TEMPLATE_ELEMENT | "htm-resource" | "htm-state"
+                                    TEMPLATE_ELEMENT | "htm-resource" | "htm-state" | "htm-action"
                                 ) || (el.name.local.as_ref() == "link"
                                     && element_attr(el, "data-htm-alias").is_some())
                             }))
@@ -5651,7 +5694,7 @@ pub(crate) fn validate_widget_inputs(
     for input in declarations {
         let unsupported = match input.input_type() {
             ty if ty.is_literal() => continue,
-            ComponentInputType::ResourceReference => continue,
+            ComponentInputType::ResourceReference | ComponentInputType::ActionReference => continue,
             ComponentInputType::StateReference
                 if input
                     .state_value_type()
@@ -5665,7 +5708,7 @@ pub(crate) fn validate_widget_inputs(
         return Err(PackageLoadError::new(
             PackageErrorKind::ComponentFeatureNotSupported,
             format!(
-                "standalone widgets cannot use the {unsupported} input `{}` of `{target}`. Choose a passive export or use a manifest",
+                "standalone widgets cannot use the {unsupported} input `{}` of `{target}`. Choose another export or use a manifest",
                 input.name()
             ),
         ).in_package(target.package_id().to_string()));
@@ -6032,7 +6075,7 @@ fn resolve_component_input_bindings(
                             PackageErrorKind::ComponentActionReferenceAssignmentMalformed,
                             owner,
                             logical_source,
-                            "action assignment requires one exact surface alias",
+                            format!("component `{component}` input `{}` (action-reference): `{literal}` requires one exact surface alias", declaration.name()),
                         )
                     })?;
                     let authorization = caller_action_references.iter()
@@ -6040,7 +6083,7 @@ fn resolve_component_input_bindings(
                         .ok_or_else(|| component_error(
                             PackageErrorKind::ComponentActionReferenceAliasUnknown,
                             owner, logical_source,
-                            format!("component `{component}` input `{}` references unknown surface action alias `{alias}`", declaration.name()),
+                            format!("component `{component}` input `{}` (action-reference) assigned `{literal}` references unknown surface action alias `{alias}`", declaration.name()),
                         ))?;
                     ComponentInputBindingValue::DirectAction { authorization }
                 } else if literal.starts_with("input:") {
@@ -6050,7 +6093,7 @@ fn resolve_component_input_bindings(
                                 PackageErrorKind::ComponentActionReferenceAssignmentMalformed,
                                 owner,
                                 logical_source,
-                                "action forwarding requires `input:<name>`",
+                                format!("component `{component}` input `{}` (action-reference): invalid `{literal}`; forwarding requires `input:<name>`", declaration.name()),
                             )
                         })?;
                     if caller_definition.is_none() {
@@ -6058,7 +6101,10 @@ fn resolve_component_input_bindings(
                             PackageErrorKind::ComponentActionReferenceForwardingSourceWrongType,
                             owner,
                             logical_source,
-                            "surface roots cannot forward a component input",
+                            format!(
+                                "component `{component}` input `{}` (action-reference) received `{literal}`; surface roots cannot forward a component input. Use `action:<alias>`",
+                                declaration.name()
+                            ),
                         ));
                     }
                     let source = caller_inputs
@@ -6069,7 +6115,7 @@ fn resolve_component_input_bindings(
                                 PackageErrorKind::ComponentActionReferenceForwardingSourceUnknown,
                                 owner,
                                 logical_source,
-                                format!("forwarded input `{input}` is not declared"),
+                                format!("component `{component}` input `{}` (action-reference) received `{literal}`; forwarded input `{input}` is not declared", declaration.name()),
                             )
                         })?;
                     if source.input_type() != ComponentInputType::ActionReference {
@@ -6077,7 +6123,10 @@ fn resolve_component_input_bindings(
                             PackageErrorKind::ComponentActionReferenceForwardingSourceWrongType,
                             owner,
                             logical_source,
-                            format!("input `{input}` is not action-reference typed"),
+                            format!(
+                                "component `{component}` input `{}` received `{literal}`; input `{input}` is not action-reference typed",
+                                declaration.name()
+                            ),
                         ));
                     }
                     ComponentInputBindingValue::ForwardedAction { input }
@@ -6087,8 +6136,15 @@ fn resolve_component_input_bindings(
                         owner,
                         logical_source,
                         format!(
-                            "component `{component}` input `{}` requires `action:<alias>` or `input:<name>`",
-                            declaration.name()
+                            "component `{component}` input `{}` (action-reference) received `{literal}`. {}",
+                            declaration.name(),
+                            if literal.starts_with("state:") {
+                                "A read-only state reference cannot authorize an action. Pass an authorized action instead."
+                            } else if caller_definition.is_some() {
+                                "Forward a declared action-reference with `input:<name>`."
+                            } else {
+                                "Use `action:<alias>` from this surface."
+                            }
                         ),
                     ));
                 };
@@ -6131,8 +6187,9 @@ fn resolve_component_input_bindings(
                         owner,
                         logical_source,
                         format!(
-                            "component `{component}` is missing required input `{}`",
-                            declaration.name()
+                            "component `{component}` is missing required input `{}` ({})",
+                            declaration.name(),
+                            declaration.input_type().as_str()
                         ),
                     ));
                 }
@@ -6294,6 +6351,15 @@ fn component_dependency_order(
     Ok(order)
 }
 
+// Occurrences are counted per definition, not per DOM node. A stylesheet,
+// whitespace or a changed label must not renumber a control on reload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WidgetActionStep {
+    definition: ComponentDefinitionKey,
+    occurrence: usize,
+    input: ComponentInputName,
+}
+
 type PreparedExpansionValidation = (
     PreparedDocumentStats,
     Vec<String>,
@@ -6307,6 +6373,7 @@ fn validate_prepared_expansion(
     resources: &ComponentResourceCatalog,
     logical_path: &str,
     state_sites: &BTreeMap<u32, crate::package::WidgetCallSite>,
+    controls: Option<&mut crate::package::StandaloneControls>,
 ) -> Result<PreparedExpansionValidation, PackageLoadError> {
     #[derive(Clone)]
     struct ValidationResourceValue {
@@ -6318,7 +6385,10 @@ fn validate_prepared_expansion(
         Resource(ValidationResourceValue),
         State(Arc<SurfaceStateReferenceAuthorization>),
         ItemState(ComponentRepeatItemField),
-        Action(Arc<SurfaceActionReferenceAuthorization>),
+        Action(
+            Arc<SurfaceActionReferenceAuthorization>,
+            Vec<WidgetActionStep>,
+        ),
     }
 
     type ValidationInputs = BTreeMap<ComponentInputName, ValidationInputValue>;
@@ -6329,6 +6399,9 @@ fn validate_prepared_expansion(
     }
 
     struct Expansion<'a> {
+        controls: Option<&'a mut crate::package::StandaloneControls>,
+        action_occurrences: BTreeMap<ComponentDefinitionKey, usize>,
+        fallback_slots: Vec<ComponentSlotName>,
         state_sites: &'a BTreeMap<u32, crate::package::WidgetCallSite>,
         catalog: &'a ComponentCatalog,
         resources: &'a ComponentResourceCatalog,
@@ -6347,12 +6420,14 @@ fn validate_prepared_expansion(
     }
 
     fn resolve_validation_inputs(
+        definition: &ComponentDefinitionKey,
         bindings: &ComponentInputBindings,
         caller_inputs: &ValidationInputs,
         invocation_path: &[u32],
         state: &mut Expansion<'_>,
     ) -> Result<ValidationInputs, PackageLoadError> {
         let mut values = ValidationInputs::new();
+        let mut occurrence = None;
         for binding in bindings.values() {
             let value = match &binding.value {
                 ComponentInputBindingValue::Literal(_) => continue,
@@ -6484,7 +6559,7 @@ fn validate_prepared_expansion(
                     value
                 }
                 ComponentInputBindingValue::DirectAction { authorization } => {
-                    ValidationInputValue::Action(Arc::clone(authorization))
+                    ValidationInputValue::Action(Arc::clone(authorization), Vec::new())
                 }
                 ComponentInputBindingValue::ForwardedAction { input } => {
                     let value = caller_inputs.get(input).cloned().ok_or_else(|| {
@@ -6493,7 +6568,7 @@ fn validate_prepared_expansion(
                             format!("forwarded action input `{input}` has no value"),
                         )
                     })?;
-                    if !matches!(value, ValidationInputValue::Action(_)) {
+                    if !matches!(value, ValidationInputValue::Action(..)) {
                         return Err(PackageLoadError::new(
                             PackageErrorKind::ComponentActionReferenceForwardingSourceWrongType,
                             format!("forwarded input `{input}` is not an action reference"),
@@ -6502,9 +6577,25 @@ fn validate_prepared_expansion(
                     value
                 }
             };
-            match &value {
-                ValidationInputValue::Action(_) => {
+            let mut value = value;
+            match &mut value {
+                ValidationInputValue::Action(_, chain) => {
                     increment_action_count(&mut state.action_reference_values, false)?;
+                    if state.controls.is_some() {
+                        let occurrence = *occurrence.get_or_insert_with(|| {
+                            let count = state
+                                .action_occurrences
+                                .entry(definition.clone())
+                                .or_default();
+                            *count += 1; // bounded by the instance limit
+                            *count
+                        });
+                        chain.push(WidgetActionStep {
+                            definition: definition.clone(),
+                            occurrence,
+                            input: binding.declaration.name().clone(),
+                        });
+                    }
                 }
                 ValidationInputValue::Resource(_) => {
                     state.resource_reference_values = state
@@ -6550,6 +6641,13 @@ fn validate_prepared_expansion(
         Ok(values)
     }
 
+    #[derive(Clone, Copy, Default)]
+    struct Context {
+        inactive: bool,
+        inside_button: bool,
+        projected: bool,
+    }
+
     fn visit(
         nodes: &[ComponentTemplateNode],
         state: &mut Expansion<'_>,
@@ -6557,6 +6655,7 @@ fn validate_prepared_expansion(
         path: &mut Vec<u32>,
         current_inputs: &ValidationInputs,
         active_projections: Option<&ValidationProjections<'_>>,
+        context: Context,
     ) -> Result<(), PackageLoadError> {
         fn add_expanded(state: &mut Expansion<'_>, depth: usize) -> Result<(), PackageLoadError> {
             if depth > crate::adapter::MAX_DOM_DEPTH {
@@ -6585,13 +6684,13 @@ fn validate_prepared_expansion(
 
         // Walk ordinary DOM children iteratively. Only host and slot boundaries
         // switch input scopes, and neither materializes an extra DOM level.
-        let mut pending = vec![(nodes, parent_depth)];
-        while let Some((siblings, parent_depth)) = pending.pop() {
+        let mut pending = vec![(nodes, parent_depth, context)];
+        while let Some((siblings, parent_depth, mut context)) = pending.pop() {
             let Some((node, rest)) = siblings.split_first() else {
                 continue;
             };
             if !rest.is_empty() {
-                pending.push((rest, parent_depth));
+                pending.push((rest, parent_depth, context));
             }
             let depth = match node {
                 ComponentTemplateNode::Host { .. } | ComponentTemplateNode::Slot { .. } => {
@@ -6600,6 +6699,37 @@ fn validate_prepared_expansion(
                 _ => parent_depth + 1,
             };
             add_expanded(state, depth)?;
+            // Follow the selected slot branch, not the number of declarations
+            // in the source. A component host and a slot create no DOM boxes.
+            if state.controls.is_some() {
+                match node {
+                    ComponentTemplateNode::ActionConsumer {
+                        attributes, name, ..
+                    }
+                    | ComponentTemplateNode::Element {
+                        attributes, name, ..
+                    }
+                    | ComponentTemplateNode::InputConsumer {
+                        attributes, name, ..
+                    } => {
+                        let button = name.local.as_ref() == "button";
+                        if button && (context.inside_button || context.projected) {
+                            return Err(PackageLoadError::new(
+                                PackageErrorKind::ComponentActionReferenceConsumerMalformed,
+                                "button labels and projected content must be passive; do not nest buttons or pass controls through a slot. Pass an action-reference to the widget instead",
+                            ));
+                        }
+                        context.inside_button |= button;
+                        context.inactive |=
+                            attributes.iter().any(|a| match a.name.local.as_ref() {
+                                "hidden" | "inert" => true,
+                                "disabled" => button,
+                                _ => false,
+                            });
+                    }
+                    _ => {}
+                }
+            }
             match node {
                 ComponentTemplateNode::ActionConsumer {
                     children,
@@ -6607,7 +6737,7 @@ fn validate_prepared_expansion(
                     enabled_input,
                     ..
                 } => {
-                    let Some(ValidationInputValue::Action(authorization)) =
+                    let Some(ValidationInputValue::Action(authorization, chain)) =
                         current_inputs.get(input)
                     else {
                         return Err(PackageLoadError::new(
@@ -6616,6 +6746,14 @@ fn validate_prepared_expansion(
                         ));
                     };
                     increment_action_count(&mut state.action_event_bindings, true)?;
+                    if let Some(controls) = &mut state.controls {
+                        controls.register_widget(
+                            chain,
+                            &state.fallback_slots,
+                            authorization,
+                            !context.inactive,
+                        )?;
+                    }
                     if let Some(enabled) = enabled_input {
                         let Some(ValidationInputValue::State(state_authorization)) =
                             current_inputs.get(enabled)
@@ -6641,10 +6779,10 @@ fn validate_prepared_expansion(
                         }
                         increment_state_consumer_binding_count(&mut state.state_consumer_bindings)?;
                     }
-                    pending.push((children, depth));
+                    pending.push((children, depth, context));
                 }
                 ComponentTemplateNode::Element { children, .. } => {
-                    pending.push((children, depth));
+                    pending.push((children, depth, context));
                 }
                 ComponentTemplateNode::ResourceImage { .. }
                 | ComponentTemplateNode::InputResourceImage { .. } => {}
@@ -6711,7 +6849,7 @@ fn validate_prepared_expansion(
                     if *consumer_kind != ComponentInputConsumerKind::BooleanEnabled {
                         add_expanded(state, depth + 1)?;
                     }
-                    pending.push((children, depth));
+                    pending.push((children, depth, context));
                 }
                 ComponentTemplateNode::Host {
                     reference,
@@ -6775,7 +6913,7 @@ fn validate_prepared_expansion(
                         )
                     })?;
                     let child_inputs =
-                        resolve_validation_inputs(inputs, current_inputs, path, state)?;
+                        resolve_validation_inputs(target, inputs, current_inputs, path, state)?;
                     let projection_context = ValidationProjections {
                         plans: projections,
                         caller_inputs: current_inputs.clone(),
@@ -6787,6 +6925,7 @@ fn validate_prepared_expansion(
                         path,
                         &child_inputs,
                         Some(&projection_context),
+                        context,
                     )
                     .map_err(|mut error| {
                         let Some(grant) = error.state_grant.as_mut() else {
@@ -6841,10 +6980,20 @@ fn validate_prepared_expansion(
                                 path,
                                 &projections.caller_inputs,
                                 None,
+                                Context {
+                                    projected: true,
+                                    ..context
+                                },
                             )?;
                         }
                         ComponentSlotProjectionOutcome::Fallback => {
-                            visit(fallback, state, depth, path, current_inputs, None)?;
+                            if state.controls.is_some() {
+                                state.fallback_slots.push(name.clone());
+                            }
+                            visit(fallback, state, depth, path, current_inputs, None, context)?;
+                            if state.controls.is_some() {
+                                state.fallback_slots.pop();
+                            }
                         }
                         ComponentSlotProjectionOutcome::EmptyOptional => {}
                     }
@@ -6856,6 +7005,9 @@ fn validate_prepared_expansion(
     }
 
     let mut state = Expansion {
+        controls,
+        action_occurrences: BTreeMap::new(),
+        fallback_slots: Vec::new(),
         state_sites,
         catalog,
         resources,
@@ -6879,6 +7031,7 @@ fn validate_prepared_expansion(
         &mut Vec::new(),
         &ValidationInputs::new(),
         None,
+        Context::default(),
     )
     .map_err(|error| error.at(logical_path))?;
     let stats = PreparedDocumentStats {

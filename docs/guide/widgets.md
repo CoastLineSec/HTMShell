@@ -133,4 +133,5 @@ For the complete rules, see [inline widgets](../types/HTMShell/HtmlWidget.md).
 To give each copy its own icon, [use a slot or an image input](widget-images.md).
 To share definitions between files, [import a local library](widget-libraries.md).
 To let a widget format a live reading, [pass a state input](widget-readings.md).
-To pass an action, use [package components](components.md) in a manifest shell.
+To reuse a Details or Close button, [pass an overlay action](widget-actions.md).
+For other actions use [package components](components.md) in a manifest shell.

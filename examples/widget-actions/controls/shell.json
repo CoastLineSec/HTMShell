@@ -1,0 +1,27 @@
+{
+  "version": 2,
+  "package": { "id": "org.example.controls", "kind": "library" },
+  "components": [
+    {
+      "name": "level-button",
+      "source": "widgets.html",
+      "inputs": [
+        { "name": "label", "type": "string", "required": true },
+        { "name": "icon", "type": "resource-reference", "resourceTypes": ["raster", "svg"], "required": true },
+        { "name": "level", "type": "state-reference", "valueType": "number", "required": true },
+        { "name": "press", "type": "action-reference", "required": true }
+      ]
+    },
+    {
+      "name": "button-face",
+      "source": "widgets.html",
+      "styles": ["face.css"],
+      "inputs": [
+        { "name": "icon", "type": "resource-reference", "resourceTypes": ["raster", "svg"], "required": true },
+        { "name": "level", "type": "state-reference", "valueType": "number", "required": true },
+        { "name": "press", "type": "action-reference", "required": true }
+      ],
+      "slots": [{ "name": "default", "required": true }]
+    }
+  ]
+}

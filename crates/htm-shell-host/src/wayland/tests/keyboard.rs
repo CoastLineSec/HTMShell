@@ -213,6 +213,159 @@ fn standalone_keyboard_only_closes_the_focused_card_and_does_not_follow_a_new_ro
 }
 
 #[test]
+fn widget_actions_keyboard_focus_is_local_and_each_new_press_closes_at_most_once() {
+    let html = include_str!("../../../../../examples/widget-actions/minimal.html");
+    let (fixture, events, mut state) =
+        standalone::session_in(TestPackage::new("widget-keyboard"), html, true);
+    for id in [41, 42] {
+        events.advertise(&mut state, id);
+    }
+    standalone::overlay::present(&events, &mut state);
+    let panels = [0, 1].map(|i| state.output_instances[i].panel_owner());
+    let cards = [0, 1].map(|i| {
+        state
+            .surface_index_by_owner(state.output_instances[i].overlay_owner())
+            .unwrap()
+    });
+    let show = |state: &mut State, owner| {
+        state.clear_pointer_focus();
+        state.pointer_focus = Some(owner);
+        // Centered widget label in the 800x48 panel.
+        state.pointer_move(owner, 400., 24.);
+        state.pointer_button(owner, true);
+        state.pointer_button(owner, false);
+    };
+    for panel in panels {
+        show(&mut state, panel);
+    }
+    standalone::overlay::present(&events, &mut state);
+    let mut k = Keys::bind(fixture, events, state);
+    let [first, second] = cards;
+    assert!(k.state.surfaces[first].mapped && k.state.surfaces[second].mapped);
+    k.enter(k.state.surface_index_by_owner(panels[0]).unwrap(), &[]);
+    k.tap(TAB);
+    k.tap(ENTER); // Panel does not accept keyboard focus.
+    k.enter(first, &[]);
+    k.tap(TAB);
+    k.enter(second, &[SPACE]); // Focus transfer clears the first selection.
+    k.tap(ENTER);
+    k.mods(1);
+    k.tap(TAB);
+    k.mods(0);
+    k.tap(SPACE); // Already held on entry.
+    assert_eq!(k.state.manifest_actions, 2);
+    k.key(SPACE, KeyState::Pressed);
+    k.key(SPACE, KeyState::Pressed);
+    k.key(SPACE, KeyState::Released);
+    assert_eq!(k.state.manifest_actions, 3);
+    assert!(k.state.surfaces[first].mapped && !k.state.surfaces[second].mapped);
+    k.enter(first, &[]);
+    k.tap(ENTER);
+    assert!(k.state.surfaces[first].mapped);
+    k.tap(TAB);
+    k.tap(ENTER);
+    assert!(!k.state.surfaces[first].mapped);
+    show(&mut k.state, panels[0]);
+    standalone::overlay::present(&k.events, &mut k.state);
+    k.tap(ESC);
+    assert!(k.state.surfaces[first].mapped); // Released seat, new native role.
+    k.enter(first, &[]);
+    k.tap(ESC);
+    assert!(!k.state.surfaces[first].mapped);
+    assert_eq!(k.state.manifest_actions, 6);
+    assert!(k.state.running);
+}
+
+#[test]
+fn widget_traversal_follows_expanded_order_and_unmap_cancels_a_held_close() {
+    let html = include_str!("../../../../../examples/widget-actions/minimal.html")
+        .replace(
+            "<p>Desktop details</p>",
+            r#"<button type="button" id="first" data-htm-element="action-button"
+                data-htm-action="overlay.close">First</button>
+               <button type="button" id="skip" data-htm-element="action-button"
+                data-htm-action="overlay.close" disabled>Skip</button>"#,
+        )
+        .replace(
+            "</aside>",
+            r#"<button type="button" id="last" data-htm-element="action-button"
+                data-htm-action="overlay.close">Last</button></aside>"#,
+        );
+    let (fixture, events, mut state) =
+        standalone::session_in(TestPackage::new("mixed-keyboard"), &html, true);
+    events.advertise(&mut state, 41);
+    standalone::overlay::present(&events, &mut state);
+    let bar = state.output_instances[0].panel_owner();
+    let card = state.output_instances[0].overlay_owner();
+    let index = state.surface_index_by_owner(card).unwrap();
+    let show = |state: &mut State, events: &LayerEventFixture| {
+        state
+            .handle_manifest_action(bar, LiveAction::ToggleOverlay)
+            .unwrap();
+        standalone::overlay::present(events, state);
+        assert!(state.surfaces[index].mapped);
+    };
+    show(&mut state, &events);
+    let doc = state.surfaces[index].runtime.as_ref().unwrap();
+    let widget = doc
+        .built_in_declarations()
+        .into_iter()
+        .find(|d| d.action.is_some() && !matches!(d.id.html_id.as_str(), "first" | "skip" | "last"))
+        .unwrap()
+        .id
+        .html_id;
+    let bounds = doc.element_bounds(&widget).unwrap();
+    let mut k = Keys::bind(fixture, events, state);
+    k.enter(index, &[]);
+    // Inspect the selected route without dispatching it: every eligible
+    // control would close the same card and obscure traversal order.
+    for (shift, expected) in [
+        (0, "first"),
+        (0, widget.as_str()),
+        (0, "last"),
+        (0, "first"),
+        (1, "last"),
+        (1, widget.as_str()),
+    ] {
+        k.mods(shift);
+        k.tap(TAB);
+        let live = k.state.surfaces[index].runtime.as_mut().unwrap();
+        live.keyboard_activate().unwrap();
+        let Some(LiveAction::StandaloneOverlay {
+            control,
+            target: None,
+        }) = live.take_routed_action()
+        else {
+            panic!("expected a local Close route");
+        };
+        assert_eq!(control.html_id, expected);
+    }
+    k.mods(0);
+    let hover = |state: &mut State| {
+        state.pointer_focus = Some(card);
+        state.pointer_move(
+            card,
+            (bounds.x + bounds.width / 2.).into(),
+            (bounds.y + bounds.height / 2.).into(),
+        );
+    };
+    hover(&mut k.state);
+    k.state.pointer_button(card, true);
+    k.tap(ESC);
+    assert!(k.state.pointer_focus.is_none());
+    assert!(k.state.surfaces[index].surface.is_none());
+    show(&mut k.state, &k.events);
+    hover(&mut k.state);
+    k.state.pointer_button(card, false);
+    assert_eq!(k.state.manifest_actions, 3);
+    assert!(k.state.surfaces[index].mapped);
+    k.state.pointer_button(card, true);
+    k.state.pointer_button(card, false);
+    assert_eq!(k.state.manifest_actions, 4);
+    assert!(!k.state.surfaces[index].mapped);
+}
+
+#[test]
 fn keyboard_honors_opt_in_compositor_version_and_seat_capabilities() {
     let (_fixture, options) = recovery_options(true, 0, 0);
     let mut state = State::new(

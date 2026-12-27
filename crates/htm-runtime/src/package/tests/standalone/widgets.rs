@@ -469,7 +469,7 @@ fn inline_widget_declarations_are_strict_even_if_unused() {
         "<htm-input name=x type=boolean default=yes></htm-input>",
         "<htm-input name=x type=length default=5em></htm-input>",
         "<htm-input name=x type=state-reference required></htm-input>",
-        "<htm-input name=x type=action-reference required></htm-input>",
+        "<htm-input name=x type=action-reference default=open></htm-input>",
         "<htm-input name=x type=resource-reference required></htm-input>",
         "<style></style><htm-input name=x required></htm-input>",
         "<div><htm-input name=x required></htm-input></div>",

@@ -46,7 +46,8 @@ absolute paths, escapes, URLs, queries, fragments or symbolic links.
   Its aliases are private. To use a nested dependency directly, link it
   yourself with its correct directory and ID.
 - [Literal inputs](HtmlWidget.md#literal-inputs), [image inputs](HtmlWidget.md#image-inputs),
-  [live readings](HtmlWidget.md#live-reading-inputs) and slots work across packages.
+  [live readings](HtmlWidget.md#live-reading-inputs),
+  [overlay actions](HtmlWidget.md#action-inputs) and slots work across packages.
   The library manifest declares its inputs, slots, styles and
   images. Its [component images](../HTMShell.Component/Resource.md) use
   `resource:name`, not paths relative to the desktop. For an image chosen
@@ -59,24 +60,31 @@ absolute paths, escapes, URLs, queries, fragments or symbolic links.
   boundaries. [Slot content](HtmlWidget.md#slots-and-ownership) retains
   its caller's styles and resources.
 
-## Passive widgets
+## Supported widgets
 
-A library can also export controls for manifest shells. Standalone HTML
-can use the passive exports without gaining access to those controls.
+A library can also export controls for manifest shells. Importing it
+does not give any widget permission to perform an action.
 All exports must be valid package components. Every widget used from the
 desktop or an inline template must also meet the standalone rules, even
 inside an unused inline template, projected content or slot fallback.
 These checks include nested widget uses.
 
-Keep buttons on the surface, outside widgets. Pass a surface-owned
+Pass a surface-owned
 `clock-text` or [native reading](HtmlReading.md) through a slot instead
 of defining it in the library.
 For a widget that formats a reading itself, export a required
 [state-reference input](../HTMShell.Component/StateReferenceInput.md)
 with `valueType` set to `string`, `number` or `token`. The surface
 chooses the reading with `htm-state`. See the
-[Meters walkthrough](../../guide/widget-readings.md). Boolean state
-and action-reference inputs still require a [manifest shell](../../guide/first-shell.md).
+[Meters walkthrough](../../guide/widget-readings.md).
+
+An interactive widget can take a required `action-reference`. Declare
+it in the library manifest, then pass `action:name` in the desktop.
+The panel or card supplies the authority with `htm-action`. See
+[Controls](../../guide/widget-actions.md#import-a-pair-of-buttons)
+for a nested example with an image, a number and an action. Boolean
+state references and actions other than overlay toggle and close still
+require a [manifest shell](../../guide/first-shell.md).
 
 ## Validation and editing
 

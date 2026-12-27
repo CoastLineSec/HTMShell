@@ -73,6 +73,17 @@ try the same battery, speaker and microphone display in
 [imported library](examples/widget-readings/imported.html), or on the
 [Loft panel and its Details card](examples/widget-readings/desktop.html).
 
+To [give a widget a button](docs/guide/widget-actions.md), reuse a
+[single template](examples/widget-actions/minimal.html) for Details
+and Close. [Beacon](examples/widget-actions/desktop.html) combines
+those controls with a local library. Click the speaker or microphone
+reading to inspect sound and power on that display. The buttons open
+the card without changing your device settings.
+
+```sh
+htmshell-live examples/widget-actions/desktop.html --watch
+```
+
 See [running from source](docs/guide/running-from-source.md#run-a-single-html-file)
 if you haven't installed the executable.
 

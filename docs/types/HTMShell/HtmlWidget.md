@@ -2,7 +2,7 @@
 
 **Module:** `HTMShell` | **Kind:** Standalone document | **Declaration:** `template data-htm-component`
 
-An inline widget is a reusable, passive component in one HTML file.
+An inline widget is a reusable component in one HTML file.
 It has no native surface or input region of its own. Place its definition
 directly inside `head` and its uses inside [panels](HtmlPanel.md),
 [cards](HtmlOverlay.md) or other widget definitions. See
@@ -155,8 +155,8 @@ Inside a panel or card:
 ### Surface declaration
 
 Put empty, explicitly closed `htm-state` elements directly inside the
-surface before its content. You can mix them with `htm-resource` declarations,
-comments and whitespace. Neither kind of declaration affects layout or CSS
+surface before its content. You can mix them with `htm-resource` and
+`htm-action` declarations, comments and whitespace. None affect layout or CSS
 child order. Each `htm-state` accepts only these attributes:
 
 | Attribute | Rule |
@@ -212,6 +212,71 @@ an assignment with `--watch` replaces the bindings on a successful save,
 even if two readings happen to display the same number. An invalid edit
 leaves all previous assignments active. See [layout and input safety](HtmlOverlay.md#layout-with-changing-readings).
 
+## Action inputs
+
+Use a required `action-reference` to give a widget a button. The surface
+chooses the operation. The final widget owns the button, including its
+pointer and keyboard behavior. See the [one-file walkthrough](../../guide/widget-actions.md).
+
+```html
+<template data-htm-component="action-pill">
+  <htm-input name="press" type="action-reference" required></htm-input>
+  <button type="button" data-htm-element="action-button" data-htm-action="input:press">
+    Details
+  </button>
+</template>
+```
+
+Inside a panel, given an overlay whose ID is `details`:
+
+```html
+<htm-action name="show-details" source="overlay.toggle" target="details"></htm-action>
+<htm-use component="action-pill" input-press="action:show-details"></htm-use>
+```
+
+### Action declarations
+
+Put an empty, explicitly closed `htm-action` directly in a panel or
+overlay, before content. You can mix these declarations with comments,
+whitespace, `htm-state` and `htm-resource`. Each kind has its own names.
+No declaration creates a layout box, changes CSS child order or by itself
+binds a button, starts a service or performs an action.
+
+| Attribute | Rule |
+| --- | --- |
+| `name` | Required [input-style name](../HTMShell.Component/Input.md#name), unique among this surface's actions. |
+| `source` | Exactly `overlay.toggle` on a panel or `overlay.close` on an overlay. |
+| `target` | Required for toggle: the exact ID of this file's overlay, without `#`. Forbidden for close. |
+
+The panel and the overlay must have the same [output selection](HtmlPanel.md#output-selection).
+This applies even to unused declarations and disconnected displays.
+Toggle affects only the card on the button's display. Close dismisses
+its own card. There is no general action lookup, service control,
+command, event handler or parameter support.
+
+### Pass an action
+
+- Use exactly `name`, `type="action-reference"` and bare `required`.
+  No defaults, optional inputs, `value-type` or parameters. An imported
+  widget declares the [equivalent input](../HTMShell.Component/ActionReferenceInput.md#declaration)
+  in its library manifest.
+- Only the declaring surface can pass `action:name` to a widget. Do not
+  use that spelling on a button. Neither a state input nor an image
+  authorizes an action, even if the names match.
+- A widget can forward a received action unchanged to another action
+  input, e.g. `<htm-use component="action-pill" input-press="input:open"></htm-use>`.
+  Each step preserves the exact target. String inputs never forward:
+  `input-label="input:label"` passes that text verbatim.
+- On a widget's own button, use `type="button"`,
+  `data-htm-element="action-button"` and `data-htm-action="input:press"`
+  for an input named `press`. No public ID, target override, native
+  action name or Boolean binding. A visible button in selected fallback
+  content can use its definition's input. A suppressed fallback does not
+  supply a working button.
+- Each button is independent even if two copies share the same action.
+  It takes a matching press and release or a supported keyboard
+  activation. See [input, dismissal and live edits](HtmlOverlay.md#input).
+
 ## Slots and ownership
 
 - Each `slot` declares its insertion point. Use one unnamed slot for
@@ -229,10 +294,11 @@ leaves all previous assignments active. See [layout and input safety](HtmlOverla
 - Assigned content keeps the caller's styling, resources and input
   scope. Fallback belongs to the definition. A surface can supply a
   [clock](../HTMShell.Elements/clock-text.md) or [reading](HtmlReading.md)
-  with its own unique ID. Do not declare clocks, source names, IDs or native
-  controls inside a definition. Use `input.name` for a passed reading.
-  Keep buttons outside widgets, including their assigned content.
-  Do not put a widget in a button label.
+  with its own unique ID. Do not declare clocks, source names, IDs or
+  surface grants inside a definition. Use `input.name` for a passed reading.
+  Put a widget's button in its definition, not in assigned content.
+  Do not nest buttons or put a widget in a button label. A button can
+  contain ordinary text, child images and a slot for a passive label.
 
 ## Styling and images
 
@@ -271,8 +337,12 @@ even though the file is read only once. Each assignment and forwarding
 step counts toward the limit of 16,384 resource references per prepared
 surface. Each surface can declare 64 state names. Each direct state
 assignment and forwarding step counts toward 16,384 state references
-per prepared surface, with up to 50,000 reader bindings. Literal, image
-and live reading inputs count toward the same 64 inputs.
+per prepared surface, with up to 50,000 reader bindings. Each surface
+can declare 64 action names. Each assignment or forwarding step counts
+toward 16,384 action references per prepared surface. The general
+50,000 action binding limit does not raise the standalone limit of
+64 buttons across all expanded surfaces, including disabled controls,
+before making copies for displays. All input kinds share the 64-input limit.
 The [shared entry limits](HtmlPanel.md#content) still apply, including
 50,000 expanded nodes across all surfaces.
 
@@ -287,5 +357,5 @@ To share a widget, export it as a [manifest component](../HTMShell.Component/REA
 and [import its library](HtmlLibrary.md) in each desktop. The library manifest
 owns input, slot, stylesheet and image declarations; do not put this
 standalone declaration syntax in packaged templates. Boolean state
-references, action references and interactive components require a
+references and actions beyond the two overlay operations require a
 manifest on the consuming side too.

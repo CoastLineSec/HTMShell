@@ -210,10 +210,11 @@ fn load(
     // whitespace that can be significant under white-space: pre.
     let project = roots.len() > 1;
     let mut remaining_nodes = crate::MAX_COMPONENT_EXPANDED_NODES;
+    let mut remaining_buttons = MAX_BUTTONS;
     for SurfaceRoot {
         declaration,
         child,
-        controls,
+        mut controls,
         mut image_paths,
     } in roots
     {
@@ -226,6 +227,8 @@ fn load(
         let owner = SurfaceResourceOwner::new(package_id.clone(), id.clone());
         let state_owner = SurfaceStateReferenceOwner::new(package_id.clone(), id.clone());
         let states = grants.authorizations(&state_owner);
+        let action_owner = SurfaceActionReferenceOwner::new(package_id.clone(), id.clone());
+        let actions = grants.action_authorizations(&action_owner);
         let mut prepared = prepare_parsed_root_document(
             &document,
             name,
@@ -237,13 +240,18 @@ fn load(
                 &owner,
                 &grants.resources,
                 &states,
+                &actions,
                 project.then_some(child),
                 &sites,
+                &mut controls,
             ),
         )
         .map_err(|e| grants.annotate(&source, &id, e))
         .map_err(retry_all)?;
-        imports::validate_passive(&components, &package, &prepared).map_err(retry_all)?;
+        imports::validate_widgets(&components, &package, &prepared).map_err(retry_all)?;
+        remaining_buttons = remaining_buttons.checked_sub(controls.count()).ok_or_else(|| {
+            retry_all(invalid(format!("at most {MAX_BUTTONS} action buttons are allowed per file after widget expansion, including disabled buttons")))
+        })?;
         let reachable = prepared.referenced_definition_keys();
         for key in reachable {
             // Library images are already bound to their owning package.
@@ -282,13 +290,10 @@ fn load(
             },
             resource_owner: owner,
             state_reference_owner: state_owner,
-            action_reference_owner: SurfaceActionReferenceOwner::new(
-                package_id.clone(),
-                id.clone(),
-            ),
+            action_reference_owner: action_owner,
             resources: grants.resources.into(),
             state_references: states,
-            action_references: Arc::default(),
+            action_references: actions,
             document: name.into(),
             canonical_document: root.join(name),
             html: Arc::clone(&source),
@@ -298,6 +303,29 @@ fn load(
             namespace: format!("htmshell-standalone-{id}"),
             id,
         });
+    }
+    if let Some(card) = surfaces.iter().find(|s| s.overlay().is_some()) {
+        let id = card.id();
+        let missing = |message| {
+            retry_all(located(
+                &source,
+                declarations.ids[id].start,
+                invalid(message),
+            ))
+        };
+        if !surfaces
+            .iter()
+            .any(|surface| surface.panel().is_some() && surface.has_standalone_controls())
+        {
+            return Err(missing(format!(
+                "overlay #{id} needs an enabled panel action-button with data-htm-action=\"overlay.toggle\" data-htm-target=\"{id}\" or a widget with that action"
+            )));
+        }
+        if !card.has_standalone_controls() {
+            return Err(missing(format!(
+                "overlay #{id} needs an enabled action-button inside it with data-htm-action=\"overlay.close\" or a widget with that action"
+            )));
+        }
     }
     let topology = ShellManifest {
         version: 1, // In-memory HTML profile revision, not a JSON schema.
@@ -391,20 +419,74 @@ enum OverlayRoute {
     Close,
 }
 
-/// All buttons in a surface have the same typed destination. Compare their
-/// IDs as a set on reload; neither display order nor labels are routes.
+/// Root buttons have authored IDs. Widget controls have a logical path
+/// through typed inputs and an occurrence in expanded control order.
+/// Neither generation-bearing binding IDs nor mutable content are keys.
+#[derive(Debug, PartialEq, Eq)]
+struct WidgetButton {
+    path: Vec<crate::component::WidgetActionStep>,
+    fallback_slots: Vec<crate::component::ComponentSlotName>,
+    grant: ComponentInputName,
+    route: OverlayRoute,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Controls {
-    buttons: BTreeSet<String>,
-    route: Option<OverlayRoute>,
+pub(crate) struct Controls {
+    direct: BTreeMap<String, OverlayRoute>,
+    widgets: Vec<WidgetButton>,
+    pub(super) enabled: bool,
 }
 
 impl Controls {
-    pub(super) fn overlay_target(&self) -> Option<&str> {
-        match &self.route {
-            Some(OverlayRoute::Toggle(id)) => Some(id),
-            Some(OverlayRoute::Close) | None => None,
+    fn count(&self) -> usize {
+        self.direct.len() + self.widgets.len()
+    }
+
+    pub(super) fn compatible_with(&self, next: &Self) -> bool {
+        self.direct == next.direct && self.widgets == next.widgets
+    }
+
+    pub(crate) fn register_widget(
+        &mut self,
+        path: &[crate::component::WidgetActionStep],
+        fallback_slots: &[crate::component::ComponentSlotName],
+        grant: &SurfaceActionReferenceAuthorization,
+        enabled: bool,
+    ) -> Result<(), PackageLoadError> {
+        if self.count() >= MAX_BUTTONS {
+            return Err(invalid(format!(
+                "at most {MAX_BUTTONS} action buttons are allowed per file after widget expansion, including disabled buttons"
+            )));
         }
+        let route = match (grant.action(), grant.target()) {
+            (crate::ShellAction::OverlayToggle, ComponentActionTarget::Overlay(id)) => {
+                OverlayRoute::Toggle(id.to_string())
+            }
+            (crate::ShellAction::OverlayClose, ComponentActionTarget::None) => OverlayRoute::Close,
+            _ => {
+                return Err(invalid(
+                    "widget requires a panel toggle or a self-closing overlay action",
+                ));
+            }
+        };
+        self.widgets.push(WidgetButton {
+            path: path.to_vec(),
+            fallback_slots: fallback_slots.to_vec(),
+            grant: grant.name().clone(),
+            route,
+        });
+        self.enabled |= enabled;
+        Ok(())
+    }
+
+    pub(super) fn overlay_target(&self) -> Option<&str> {
+        self.direct
+            .values()
+            .chain(self.widgets.iter().map(|w| &w.route))
+            .find_map(|route| match route {
+                OverlayRoute::Toggle(id) => Some(id.as_str()),
+                OverlayRoute::Close => None,
+            })
     }
 }
 
@@ -509,13 +591,8 @@ impl Declarations {
             // Each of these has its own strict attribute schema.
             return Ok(());
         }
-        if widget
-            && matches!(
-                name,
-                "head" | "body" | "html" | "link" | "title" | "meta" | "button"
-            )
-        {
-            return Err(invalid(format!("a passive widget cannot contain <{name}>")));
+        if widget && matches!(name, "head" | "body" | "html" | "link" | "title" | "meta") {
+            return Err(invalid(format!("a widget cannot contain <{name}>")));
         }
         if name == "link" {
             if tag_attr(tag, "rel").is_some_and(imports::relation) {
@@ -551,9 +628,9 @@ impl Declarations {
                     "keep IDs and native surfaces outside widget definitions",
                 ));
             }
-            if builtin.is_some() && reading.is_none() {
+            if builtin.is_some() && reading.is_none() && builtin != Some("action-button") {
                 return Err(invalid(
-                    "passive widgets display literal or typed reading inputs; keep controls and Clock declarations on the surface",
+                    "widgets can display inputs or use an action input; keep Clock declarations on the surface",
                 ));
             }
         } else if reading.is_none()
@@ -608,7 +685,9 @@ impl Declarations {
                     key,
                     ELEMENT | "data-htm-format" | "data-htm-time-zone" | "data-htm-enabled"
                 ),
-                (None, Some("action-button")) => matches!(key, ELEMENT | ACTION | TARGET),
+                (None, Some("action-button")) => {
+                    matches!(key, ELEMENT | ACTION) || (!widget && key == TARGET)
+                }
                 (None, _) => {
                     reading.is_some_and(|kind| allowed_behavior_attributes(kind).contains(&key))
                 }
@@ -648,6 +727,11 @@ impl Declarations {
                 return Err(invalid(
                     "use <button type=\"button\" data-htm-element=\"action-button\"> for an overlay control",
                 ));
+            }
+            if widget {
+                // The final expanded button gets a document-local binding,
+                // not a public ID. Charge it only if its slot branch is used.
+                return Ok(());
             }
             let id = id.ok_or_else(|| invalid("action-button needs a unique id"))?;
             self.buttons.insert(id.to_owned());
@@ -874,8 +958,13 @@ impl Declarations {
         let overlay = roots
             .iter()
             .position(|root| matches!(root.declaration.preset, SurfacePreset::Overlay(_)));
-        let mut enabled_toggle = false;
-        let mut enabled_close = false;
+        for root in &roots {
+            root.declaration.grants.check_action_targets(
+                &root.declaration,
+                overlay.map(|i| &roots[i].declaration),
+                source,
+            )?;
+        }
         let mut styles = self.styles.iter();
         let mut links = self.links.iter();
         let mut imports = self.imports.links.iter();
@@ -997,13 +1086,9 @@ impl Declarations {
                         .map_err(|err| located(source, self.ids[button].start, err))?;
                         let enabled =
                             !unavailable && !element.has_attr(blitz_dom::local_name!("disabled"));
-                        match route {
-                            OverlayRoute::Toggle(_) => enabled_toggle |= enabled,
-                            OverlayRoute::Close => enabled_close |= enabled,
-                        }
                         let controls = &mut roots[index].controls;
-                        controls.buttons.insert(button.to_owned());
-                        controls.route = Some(route);
+                        controls.direct.insert(button.to_owned(), route);
+                        controls.enabled |= enabled;
                     }
                     _ => (),
                 }
@@ -1035,27 +1120,6 @@ impl Declarations {
                 self.ids[id].start,
                 invalid("place action-button inside a surface"),
             ));
-        }
-        if let Some(index) = overlay {
-            let id = &roots[index].declaration.id;
-            if !enabled_toggle {
-                return Err(located(
-                    source,
-                    self.ids[id].start,
-                    invalid(format!(
-                        "overlay #{id} needs an enabled panel action-button with data-htm-action=\"overlay.toggle\" data-htm-target=\"{id}\""
-                    )),
-                ));
-            }
-            if !enabled_close {
-                return Err(located(
-                    source,
-                    self.ids[id].start,
-                    invalid(format!(
-                        "overlay #{id} needs an enabled action-button inside it with data-htm-action=\"overlay.close\""
-                    )),
-                ));
-            }
         }
         if let Some(span) = styles.next() {
             return Err(located(

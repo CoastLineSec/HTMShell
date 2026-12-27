@@ -76,6 +76,25 @@ impl LiveDocument {
         self.document.unactive_node()
     }
 
+    // Losing eligibility cancels a held gesture even if another opener
+    // remains reachable and this one becomes eligible again before release.
+    pub(super) fn reconcile_overlay_press(&mut self) -> bool {
+        let Some(PendingActivation {
+            node,
+            action: LiveAction::StandaloneOverlay { control, target },
+        }) = &self.pressed_action
+        else {
+            return false;
+        };
+        if self.authorizes_overlay_control(control, target.as_deref())
+            && self.standalone_button_box(node.slot).is_some()
+        {
+            return false;
+        }
+        self.pressed_action = None;
+        self.cancel_pointer_press()
+    }
+
     fn release_pointer_press(&mut self, point: Point<f32>) {
         self.document
             .handle_ui_event(UiEvent::PointerUp(pointer_event(point.x, point.y, false)));
@@ -274,6 +293,25 @@ impl LiveDocument {
                     continue;
                 };
                 if select(target.node) {
+                    if self.markup == MarkupProfile::Standalone {
+                        match (&target.action, &target.overlay_target) {
+                            (ShellAction::OverlayToggle, Some(_))
+                            | (ShellAction::OverlayClose, None) => {}
+                            _ => {
+                                return Err(RuntimeError::InvalidMutationTarget(
+                                    "standalone button has no matching overlay authorization"
+                                        .into(),
+                                ));
+                            }
+                        }
+                        return Ok(Some(PendingActivation {
+                            node: target.node,
+                            action: LiveAction::StandaloneOverlay {
+                                control: target.id,
+                                target: target.overlay_target,
+                            },
+                        }));
+                    }
                     let control = PipeWireControlIdentity {
                         document_generation: self.document_identity,
                         locator: PipeWireControlLocator::Element(target.id.html_id.clone()),

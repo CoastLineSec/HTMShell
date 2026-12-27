@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Shared audio buttons</title>
+  <link rel="htm-library" href="controls" data-htm-alias="ui" data-htm-package="org.example.controls">
+  <style>
+    body { margin: 0; font: 15px sans-serif; }
+    header {
+      display: flex; align-items: center; justify-content: center;
+      gap: 12px; height: 100vh; background: #151925;
+    }
+    .mic { --level: #ffc49f; }
+    aside {
+      margin: 76px auto 0; width: 280px; padding: 16px;
+      background: #202b40; color: white; border-radius: 16px;
+    }
+    button {
+      font: inherit; background: #ffc49f; color: #111827;
+      padding: 8px 16px; border: none; border-radius: 20px;
+    }
+    button:focus { outline: 3px solid white; }
+    @media (max-width: 359px) {
+      header { --caption: none; --tile-width: 96px; }
+    }
+  </style>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="64">
+    <htm-action name="show-details" source="overlay.toggle" target="details"></htm-action>
+    <htm-resource name="speaker" src="art/speaker.png"></htm-resource>
+    <htm-state name="sound" source="pipewire.default_sink.volume"></htm-state>
+    <htm-resource name="mic" src="art/mic.svg"></htm-resource>
+    <htm-state name="voice" source="pipewire.default_source.volume"></htm-state>
+
+    <htm-use component="ui.level-button" input-label="Speaker" input-icon="resource:speaker"
+             input-level="state:sound" input-press="action:show-details"></htm-use>
+    <div class="mic">
+      <htm-use component="ui.level-button" input-label="Mic" input-icon="resource:mic"
+               input-level="state:voice" input-press="action:show-details"></htm-use>
+    </div>
+  </header>
+  <aside id="details" data-htm-surface="overlay" data-htm-keyboard-interactivity="on-demand">
+    <button id="close" type="button" data-htm-element="action-button"
+            data-htm-action="overlay.close">Close</button>
+    <p>Speaker: <span id="out" data-htm-element="state-text" data-htm-bind="pipewire.default_sink.mute_state"></span></p>
+    <p>Microphone: <span id="in" data-htm-element="state-text" data-htm-bind="pipewire.default_source.mute_state"></span></p>
+  </aside>
+</body>
+</html>

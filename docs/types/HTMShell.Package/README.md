@@ -54,7 +54,7 @@ Dependency paths cannot use parent traversal, absolute paths, backslashes, URLs,
 
 In standalone HTML, [a library link](../HTMShell/HtmlLibrary.md) supplies
 the same dependency through `data-htm-alias`, `data-htm-package` and
-`href`. The desktop can use passive exports without declaring a manifest.
+`href`. The desktop can use widgets, including [overlay buttons](../../guide/widget-actions.md), without declaring a manifest.
 
 ## Ownership
 

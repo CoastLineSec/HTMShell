@@ -8,6 +8,11 @@ candidate preparation. The component receives invocation authority for that
 action, not a registry, command string, callback, service object, state setter,
 or permission to choose another target.
 
+For standalone HTML see [widget action inputs](../HTMShell/HtmlWidget.md#action-inputs).
+Only a panel toggle with an explicit card ID and a card's own close
+action can be passed there, including to a library widget. The surface
+permissions and implicit overlay pairing below apply to manifest shells.
+
 ## Declaration
 
 A schema version 2 component declares:

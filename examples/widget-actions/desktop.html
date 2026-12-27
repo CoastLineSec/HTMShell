@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Beacon</title>
+  <link rel="htm-library" href="controls" data-htm-alias="ui" data-htm-package="org.example.controls">
+  <link rel="stylesheet" href="theme.css">
+
+  <template data-htm-component="action-pill">
+    <htm-input name="label" required></htm-input>
+    <htm-input name="press" type="action-reference" required></htm-input>
+    <style>
+      button {
+        box-sizing: border-box; width: var(--pill-width, 96px); height: 38px;
+        border-radius: 20px; border: none; padding: 0;
+        background: var(--pill, #94efd2); color: #092530;
+        font: bold 14px "DejaVu Sans", sans-serif;
+      }
+      button:hover { background: #e2fffa; }
+      button:focus { outline: 3px solid #ffcf77; }
+      button:active { background: #76b6bd; }
+    </style>
+    <button type="button" data-htm-element="action-button" data-htm-action="input:press">
+      <span data-htm-element="state-text" data-htm-bind="input.label"></span>
+    </button>
+  </template>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="72">
+    <htm-action name="inspect" source="overlay.toggle" target="details"></htm-action>
+    <htm-resource name="speaker" src="art/speaker.png"></htm-resource>
+    <htm-resource name="mic" src="art/mic.svg"></htm-resource>
+    <htm-state name="sound" source="pipewire.default_sink.volume"></htm-state>
+    <htm-state name="voice" source="pipewire.default_source.volume"></htm-state>
+
+    <div class="rail">
+      <div class="station">
+        <div class="mark"><span></span></div>
+        <div>
+          <div class="brand">BEACON</div>
+          <time id="local" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+        </div>
+      </div>
+      <div class="levels">
+        <div class="speaker">
+          <htm-use component="ui.level-button" input-label="Speaker" input-icon="resource:speaker"
+                   input-level="state:sound" input-press="action:inspect"></htm-use>
+        </div>
+        <div class="mic">
+          <htm-use component="ui.level-button" input-label="Mic" input-icon="resource:mic"
+                   input-level="state:voice" input-press="action:inspect"></htm-use>
+        </div>
+      </div>
+      <div class="power">
+        <img src="art/battery.svg" width="22" height="22" alt="Battery">
+        <data id="charge" data-htm-element="state-value" data-htm-bind="battery.percentage"
+              data-htm-format="percent"></data>
+      </div>
+      <htm-use component="action-pill" input-label="Details" input-press="action:inspect"></htm-use>
+    </div>
+  </header>
+
+  <aside id="details" data-htm-surface="overlay" data-htm-keyboard-interactivity="on-demand">
+    <htm-action name="dismiss" source="overlay.close"></htm-action>
+    <div class="heading">
+      <div>
+        <div class="brand">BEACON</div>
+        <strong>Sound &amp; power</strong>
+      </div>
+      <htm-use component="action-pill" input-label="Close" input-press="action:dismiss"></htm-use>
+    </div>
+    <div class="readings">
+      <div class="row speaker">
+        <img src="art/speaker.png" width="24" height="24" alt="">
+        <div class="label">
+          <strong>Speaker</strong>
+          <span id="out" data-htm-element="state-text" data-htm-bind="pipewire.default_sink.mute_state"></span>
+        </div>
+        <data id="volume" data-htm-element="state-value" data-htm-bind="pipewire.default_sink.volume"
+              data-htm-format="percent"></data>
+      </div>
+      <div class="row mic">
+        <img src="art/mic.svg" width="24" height="24" alt="">
+        <div class="label">
+          <strong>Microphone</strong>
+          <span id="in" data-htm-element="state-text" data-htm-bind="pipewire.default_source.mute_state"></span>
+        </div>
+        <data id="record" data-htm-element="state-value" data-htm-bind="pipewire.default_source.volume"
+              data-htm-format="percent"></data>
+      </div>
+      <div class="row battery">
+        <img src="art/battery.svg" width="24" height="24" alt="">
+        <div class="label">
+          <strong>Battery</strong>
+          <span id="status" data-htm-element="state-text" data-htm-bind="battery.status"></span>
+        </div>
+        <data id="cell" data-htm-element="state-value" data-htm-bind="battery.percentage"
+              data-htm-format="percent"></data>
+      </div>
+      <div class="profile">
+        <span>Power profile</span>
+        <span id="mode" data-htm-element="state-text" data-htm-bind="power_profile.current"></span>
+      </div>
+    </div>
+  </aside>
+</body>
+</html>

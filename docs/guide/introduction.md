@@ -10,6 +10,7 @@ You can also [use local images](single-file.md#show-a-local-image),
 [reuse widgets in the same file](widgets.md) or
 [import a local library](widget-libraries.md). To show battery or audio
 levels, [add native readings](native-readings.md) directly in the HTML.
+To open a card from a reusable button, [pass an overlay action](widget-actions.md).
 Choose a manifest for device lists, volume controls or power profile buttons.
 
 An HTMShell package is a local directory with a manifest, HTML documents,

@@ -33,9 +33,9 @@ The card can share [inline widgets](HtmlWidget.md) and
 [imported widgets](HtmlLibrary.md) with the panel. To [pass an image](HtmlWidget.md#image-inputs)
 from the card, declare it with `htm-resource` inside the card.
 To [pass a reading](HtmlWidget.md#live-reading-inputs), declare it
-with `htm-state` there too. Neither declaration carries over from the panel.
-A panel's image names are not visible there.
-Place the Close button beside a widget, never inside one.
+with `htm-state` there too. A widget can also receive an
+[overlay action](HtmlWidget.md#action-inputs) declared with `htm-action`.
+None of the panel's names carry over to the card.
 
 ## Members
 
@@ -54,19 +54,26 @@ panel or card.
 
 ## Routing
 
-Use [`action-button`](../HTMShell.Elements/action-button.md) on each
-`button` with a unique `id` and `type="button"`. Only these routes work:
+Use [`action-button`](../HTMShell.Elements/action-button.md) with
+`type="button"`. A direct surface button takes a unique `id` and one
+of these routes:
 
 | Location | `data-htm-action` | `data-htm-target` |
 | --- | --- | --- |
 | Panel | `overlay.toggle` | Exact overlay ID, no `#` |
 | Card | `overlay.close` | Omit |
 
+For a [widget button](../../guide/widget-actions.md), put the same route
+on an `htm-action` using `source` and, for toggle only, `target`. Pass it
+as an action input. The widget button has no ID and names only its input.
+Both forms can coexist.
+
 Every panel with a toggle must match the overlay's output selection:
 omit it on both, or give both the same name. This is checked even if
 that display isn't connected. A panel without a toggle is independent.
 With an overlay the file needs at least one enabled opener and one enabled
-Close. The limit is 64 buttons across the file, including disabled buttons.
+Close after widget expansion and slot selection. The limit is 64 buttons
+across the file after expansion, including disabled buttons.
 Don't rely on controls under `hidden` or `inert`. Leave `disabled`
 off an enabled button; even `disabled="false"` disables it.
 
@@ -83,7 +90,10 @@ off an enabled button; even `disabled="false"` disables it.
 - Input rectangles are clipped to the viewport and rounded outward to
   whole logical pixels. Transparent corners inside a rectangle aren't
   click-through holes. Activation still requires pressing and releasing on
-  the same button. Keep Close inside the card, visible and unobstructed.
+  the same button. Child labels and images count as part of their button.
+  Releasing over another copy, leaving the surface, losing the pointer,
+  unmapping, output removal or successful replacement cancels a press.
+  Keep Close inside the card, visible and unobstructed.
   Layout must leave a reachable Close button, including after resize or reload.
   The host checks that a click at the center of the visible part of a
   Close button reaches that button. Check the actual layout on each display;
@@ -102,10 +112,10 @@ a separate scrolling area. [Tide](../../../examples/native-readings/desktop.html
 uses this layout. Check CSS for unavailable values and longer labels,
 including rules that match `data-htm-state`.
 
-- If a [reading](HtmlReading.md) makes Close unreachable, the card closes
+- If a [reading](HtmlReading.md) or hover style makes Close unreachable, the card closes
   on that display. Reopen it once the layout works again. A change on one
   display doesn't dismiss a valid card on another.
-- A panel with readings (including widgets) and enabled toggles must keep
+- A panel with enabled toggles, even without readings, must keep
   at least one opener reachable. A second panel with only disabled, hidden
   or inert controls stays click-through and doesn't block a reload. Hiding
   an enabled opener with CSS doesn't count as disabling it.
@@ -130,6 +140,12 @@ With [`--watch`](../../guide/single-file.md#edit-and-recover), compatible
 edits preserve which cards are open. The same [stylesheet links](HtmlPanel.md#linked-stylesheets)
 style the card and the panels. If a theme edit hides the only Close button
 on an open card, the shell rejects the edit on all outputs. Fix the
-stylesheet and save it again. Keep the same button IDs and actions
-on each surface. Restart to change routes, keyboard policy or native surface
-settings. A rejected edit leaves the previous configuration running.
+stylesheet and save it again. You can change labels, artwork, styling,
+readings and compatible inline or library definitions. Keep direct button
+IDs, widget names, action inputs, forwarding chains, the order of
+reusable controls, selected fallback slots and assigned action names stable.
+Restart to add, remove,
+retarget or change the authorization of a control, or if the shell can't
+match a button unambiguously. Changing keyboard policy or native surface
+settings also requires a restart. A rejected edit leaves the previous
+configuration running. A successful save cancels an in-progress press.

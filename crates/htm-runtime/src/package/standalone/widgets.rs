@@ -30,6 +30,7 @@ struct AuthoredTag {
 pub(super) struct Markup {
     // Track directives rather than trying to reimplement HTML's element stack.
     open: Vec<(&'static str, usize)>,
+    button_open: bool,
     tags: Vec<AuthoredTag>,
     definitions: BTreeMap<ComponentName, usize>,
 }
@@ -65,8 +66,20 @@ impl Markup {
                     input_src: Some(src.into()),
                 });
             }
-            if name == "button" && !self.open.is_empty() {
-                return Err(invalid("keep interactive buttons outside passive widgets"));
+            if name == "button" {
+                // The HTML parser silently auto-closes a button when the next
+                // one starts. Reject that ambiguity before checking the DOM.
+                if self.button_open || tag.self_closing {
+                    return Err(invalid(
+                        "close each button with </button> before opening another",
+                    ));
+                }
+                if self.open.iter().any(|(tag, _)| *tag == "htm-use") {
+                    return Err(invalid(
+                        "do not project buttons into a widget; pass an action-reference input instead",
+                    ));
+                }
+                self.button_open = true;
             }
             return Ok(());
         };
@@ -122,6 +135,12 @@ impl Markup {
     }
 
     pub(super) fn end(&mut self, name: &str) -> Result<(), PackageLoadError> {
+        if name == "button" {
+            self.button_open = false;
+        }
+        if name == "template" && self.button_open {
+            return Err(invalid("close the widget's button with </button>"));
+        }
         if let Some(kind) = directive(name)
             && self.open.pop().map(|s| s.0) != Some(kind)
         {
@@ -308,8 +327,10 @@ impl Markup {
                     }
                 }
                 if tag == "button" {
-                    if projected || definition {
-                        return Err(invalid("keep controls outside passive widgets"));
+                    if projected || button {
+                        return Err(invalid(
+                            "keep controls outside projected content and button labels",
+                        ));
                     }
                     button = true;
                 }
@@ -431,11 +452,15 @@ fn input(e: &ElementData) -> Result<ComponentInputDeclaration, PackageLoadError>
             Some(value_type),
         ));
     }
-    if !ty.is_literal() {
-        return Err(invalid(format!(
-            "input `{name}`: standalone widgets cannot use `{}`; use a passive input",
-            ty.as_str()
-        )));
+    if ty == ComponentInputType::ActionReference {
+        if attr(e, "required") != Some("") || attr(e, "default").is_some() {
+            return Err(invalid(format!(
+                "action-reference input `{name}` needs bare required and cannot have a default"
+            )));
+        }
+        return Ok(ComponentInputDeclaration::new(
+            name, ty, true, None, None, None,
+        ));
     }
     let default = match (attr(e, "required"), attr(e, "default")) {
         (Some(""), None) => None,

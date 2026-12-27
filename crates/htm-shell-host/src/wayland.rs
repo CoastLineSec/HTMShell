@@ -625,7 +625,7 @@ impl SessionOptions {
     // Passive HTML must keep working even on a compositor without a seat.
     fn needs_input(&self) -> bool {
         !matches!(self, Self::Manifest(options) if options.manifest.is_standalone()
-            && !options.manifest.manifest().surfaces.iter().any(|t| t.standalone_overlay_target().is_some()))
+            && !options.manifest.manifest().surfaces.iter().any(|t| t.has_standalone_controls()))
     }
 }
 
@@ -2979,7 +2979,7 @@ impl State {
                         && (!options.has_exit_condition()
                             || s.runtime
                                 .as_ref()
-                                .is_some_and(LiveDocument::has_interactive_readings))
+                                .is_some_and(LiveDocument::has_standalone_controls))
                         && s.kind == SurfaceKind::Overlay
                         && s.runtime
                             .as_ref()
@@ -3600,14 +3600,14 @@ impl State {
         {
             let runtime = surface_state.runtime.as_mut().expect("initialized above");
             let resized = runtime.set_viewport(logical_width, logical_height)?;
-            if runtime.has_interactive_readings() && surface_state.kind == SurfaceKind::Panel {
+            if runtime.has_standalone_controls() && surface_state.kind == SurfaceKind::Panel {
                 if let Err(error) = runtime.reconcile_reading_input() {
                     eprintln!(
                         "htmshell-live: suspended panel input #{}: {error}",
                         surface_state.template_id
                     );
                 }
-            } else if resized || !was_mapped || runtime.has_interactive_readings() {
+            } else if resized || !was_mapped || runtime.has_standalone_controls() {
                 runtime.validate_standalone_input()?;
             }
             if resized {
@@ -4022,7 +4022,10 @@ impl State {
                         DiagnosticRevisionInitiator::PointerMotion;
                 }
                 surface.scheduler.mark_dirty();
-                let action = surface.runtime.as_mut().and_then(LiveDocument::take_action);
+                let action = surface
+                    .runtime
+                    .as_mut()
+                    .and_then(LiveDocument::take_routed_action);
                 if let Some(action) = action
                     && let Err(error) = self.handle_action(owner, action)
                 {
@@ -4068,7 +4071,7 @@ impl State {
                 let action = self.surfaces[index]
                     .runtime
                     .as_mut()
-                    .and_then(LiveDocument::take_action);
+                    .and_then(LiveDocument::take_routed_action);
                 if let Some(action) = action {
                     self.dispatch_action(index, action, release_started);
                 }
@@ -4087,6 +4090,21 @@ impl State {
         release_started: Option<Instant>,
     ) {
         let owner = self.surfaces[index].owner;
+        if let LiveAction::StandaloneOverlay { control, target } = &action {
+            let surface = &self.surfaces[index];
+            if !surface.mapped
+                || !surface.desired_mapped
+                || surface.awaiting_replacement_commit
+                || surface.presentation_failed
+                || !surface
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|doc| doc.authorizes_overlay_control(control, target.as_deref()))
+            {
+                // An event retired with its document is not a host failure.
+                return;
+            }
+        }
         self.surfaces[index].summary.action_count =
             self.surfaces[index].summary.action_count.saturating_add(1);
         if let Some(release_started) = release_started {
@@ -4105,6 +4123,10 @@ impl State {
     }
 
     fn handle_action(&mut self, owner: u64, action: LiveAction) -> Result<(), ShellHostError> {
+        if matches!(&self.options, SessionOptions::Manifest(options) if options.manifest.is_standalone())
+        {
+            return self.handle_manifest_action(owner, action);
+        }
         if matches!(
             action,
             LiveAction::ClockEnable(_) | LiveAction::ClockDisable(_) | LiveAction::ClockToggle(_)
@@ -4143,6 +4165,11 @@ impl State {
             return self.handle_manifest_action(owner, action);
         }
         match action {
+            LiveAction::StandaloneOverlay { .. } => {
+                return Err(ShellHostError::Wayland(
+                    "standalone route outside an HTML document".into(),
+                ));
+            }
             LiveAction::SingleOverlayActivate => {
                 if let SessionOptions::Single(options) = &self.options
                     && options.exit_after_click
@@ -4412,7 +4439,7 @@ impl State {
                 self.refresh_manifest_surface_bindings(overlay_owner)?;
                 self.refresh_manifest_surface_bindings(panel_owner)?;
             }
-            LiveAction::SingleOverlayActivate => {
+            LiveAction::StandaloneOverlay { .. } | LiveAction::SingleOverlayActivate => {
                 return Err(ShellHostError::Wayland(
                     "single-overlay action is invalid in manifest mode".into(),
                 ));
@@ -4458,6 +4485,23 @@ impl State {
             ));
         }
         let target = match (source.kind, action) {
+            (
+                TemplateKind::Panel,
+                LiveAction::StandaloneOverlay {
+                    target: Some(id), ..
+                },
+            ) => group
+                .slots
+                .iter()
+                .find(|slot| {
+                    slot.kind == TemplateKind::Overlay
+                        && slot.template_id == id.as_ref()
+                        && Some(slot.owner) == source.toggle_target
+                })
+                .map(|slot| slot.owner),
+            (TemplateKind::Overlay, LiveAction::StandaloneOverlay { target: None, .. }) => {
+                Some(owner)
+            }
             (TemplateKind::Panel, LiveAction::ToggleOverlay) => source.toggle_target,
             (TemplateKind::Overlay, LiveAction::CloseOverlay) => Some(owner),
             _ => None,
@@ -5843,6 +5887,9 @@ fn validate_manifest_action_source(
     overlay_open: bool,
 ) -> Result<(), &'static str> {
     match action {
+        LiveAction::StandaloneOverlay { .. } => {
+            Err("standalone overlay routes are invalid in a package")
+        }
         LiveAction::ToggleOverlay if owner == panel_owner => Ok(()),
         LiveAction::ToggleOverlay => Err("overlay toggle came from a non-panel instance"),
         LiveAction::CloseOverlay | LiveAction::ActivateOverlay if owner != overlay_owner => {

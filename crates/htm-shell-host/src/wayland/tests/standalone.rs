@@ -16,7 +16,10 @@ pub(super) fn options() -> (TestPackage, ManifestHostOptions) {
 }
 
 pub(super) fn options_for(html: &str) -> (TestPackage, ManifestHostOptions) {
-    let fixture = TestPackage::new("standalone-panel");
+    options_in(TestPackage::new("standalone-panel"), html)
+}
+
+fn options_in(fixture: TestPackage, html: &str) -> (TestPackage, ManifestHostOptions) {
     let path = fixture.0.join("desktop.html");
     std::fs::write(&path, html).unwrap();
     let manifest = ValidatedManifest::load_html(path).unwrap();
@@ -46,7 +49,15 @@ fn session_for(html: &str) -> (TestPackage, LayerEventFixture, State) {
 }
 
 fn session_with_controls(html: &str, interactive: bool) -> (TestPackage, LayerEventFixture, State) {
-    let (fixture, options) = options_for(html);
+    session_in(TestPackage::new("standalone-panel"), html, interactive)
+}
+
+pub(super) fn session_in(
+    fixture: TestPackage,
+    html: &str,
+    interactive: bool,
+) -> (TestPackage, LayerEventFixture, State) {
+    let (fixture, options) = options_in(fixture, html);
     let session = SessionOptions::for_manifest(options).unwrap();
     assert_eq!(session.needs_input(), interactive);
     let mut state = State::new(session, Instant::now(), 0);

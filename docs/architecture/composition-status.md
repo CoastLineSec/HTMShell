@@ -28,7 +28,7 @@ An incompatible edit leaves the running documents and their controls in place.
 | Live manifest, schema 1 or 2 | Checks both live documents, then creates an output-local pair on each eligible output | Existing documents keep their snapshot. Restart to pick up changes. |
 | Live manifest with `--watch` | Also checks new generations against the existing surface settings and aggregate provider limits | A valid edit replaces all documents. A rejected edit leaves the previous generation active. |
 
-Standalone HTML can reuse [passive widgets](../guide/widgets.md) within one
+Standalone HTML can reuse [widgets](../guide/widgets.md) within one
 document or [import them](../guide/widget-libraries.md) from schema 2 libraries.
 Both forms accept [images chosen by the panel or card](../guide/widget-images.md).
 The surface owns the named source; the final widget owns the `img` and
@@ -36,7 +36,10 @@ its layout. Forwarding a reference does not authorize loading other files.
 The surface can also supply a [native reading](../guide/native-readings.md)
 through a slot or [pass a typed reading](../guide/widget-readings.md).
 Only the surface can choose the source. Forwarding preserves its units
-and gives no widget access to the service.
+and gives no widget access to the service. A standalone surface can
+independently pass an [overlay action](../guide/widget-actions.md):
+toggle the exact named card on this display or close the current card.
+This gives the final widget button one action, not device controls.
 For live value changes see [input safety](../types/HTMShell/HtmlOverlay.md#layout-with-changing-readings).
 Only schema 2 packages export components. Neither entry point enables
 dynamic input rebinding. Replacement preserves compatible

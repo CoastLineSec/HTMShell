@@ -342,7 +342,14 @@ fn standalone_library_mixed_exports_cannot_grant_actions() {
         let inline = format!("{link}<template data-htm-component=unused-chip>{call}</template>");
         for (head, body) in [(&link, call.as_str()), (&inline, "")] {
             let error = load(&fixture, head, body).unwrap_err();
-            assert_eq!(error.kind(), PackageErrorKind::ComponentFeatureNotSupported);
+            let expected = if assignment.is_empty() {
+                PackageErrorKind::ComponentActionReferenceAssignmentMissing
+            } else if body.is_empty() {
+                PackageErrorKind::ComponentActionReferenceAliasWrongSurface
+            } else {
+                PackageErrorKind::ComponentActionReferenceAliasUnknown
+            };
+            assert_eq!(error.kind(), expected, "{error}");
             let diagnostic = error.html_diagnostic();
             assert!(
                 diagnostic.contains("action-reference")
@@ -352,6 +359,125 @@ fn standalone_library_mixed_exports_cannot_grant_actions() {
             );
         }
     }
+}
+
+#[test]
+fn imported_button_admission_checks_even_suppressed_fallback_controls() {
+    let fixture = Fixture::new();
+    fixture.write_library(
+        "widgets",
+        r#"{
+          "version":2, "package":{"id":"org.example.widgets","kind":"library"},
+          "dependencies":[], "components":[
+            {"name":"test-chip","source":"widgets.html",
+             "slots":[{"name":"default","required":false}],
+             "inputs":[{"name":"press","type":"action-reference","required":true}]}
+          ]
+        }"#,
+    );
+    let caller = format!(
+        "{LINK}{}
+        {}",
+        panel(
+            "",
+            &format!(
+                "<htm-action name=open source=overlay.toggle target=details></htm-action>
+             {TOGGLE}<htm-use component=ui.test-chip input-press=action:open>Override</htm-use>"
+            )
+        ),
+        overlay("", CLOSE)
+    );
+    let path = fixture.root.join("desktop.html");
+    fs::write(&path, caller).unwrap();
+    let button = "<button type=button data-htm-element=action-button data-htm-action=input:press>Details</button>";
+    let write = |content: &str| {
+        let html =
+            format!("<template data-htm-component=test-chip><slot>{content}</slot></template>");
+        fs::write(fixture.root.join("widgets/widgets.html"), html).unwrap();
+    };
+    write(button);
+    let shell = ValidatedManifest::load_html(&path).unwrap();
+    assert!(live(&shell, "bar").component_action_consumers().is_empty());
+    for wrong in [
+        button.replace("type=button", "type=submit"),
+        button.replace("type=button", "type=button onclick=run"),
+        button.replace("input:press", "overlay.toggle"),
+        button.replace("input:press", "input:press data-htm-target=details"),
+        button.replace("Details", button),
+        "<htm-action name=local source=overlay.close></htm-action>".to_owned(),
+    ] {
+        write(&wrong);
+        assert!(shell.prepare_replacement().is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn mixed_exports_accept_the_same_authorized_action_directly_and_via_nested_forwarding() {
+    let (fixture, link) = mixed_library();
+    let path = fixture.root.join("desktop.html");
+    let head = format!(
+        "{link}
+      <template data-htm-component=outer-chip>
+        <htm-input name=press type=action-reference required></htm-input>
+        <htm-use component=ui.action-forwarder input-activate=input:press></htm-use>
+      </template>"
+    );
+    let panel = panel(
+        "",
+        "
+      <htm-action name=show source=overlay.toggle target=details></htm-action>
+      <htm-use component=ui.badge-label input-label=Ready></htm-use>
+      <htm-use component=ui.action-control input-label=Toggle input-activate=action:show></htm-use>
+      <htm-use component=outer-chip input-press=action:show></htm-use>",
+    );
+    let card = overlay(
+        "",
+        "
+      <htm-action name=show source=overlay.close></htm-action>
+      <htm-use component=ui.action-control input-label=Close input-activate=action:show></htm-use>",
+    );
+    let entry = format!("<head>{head}</head>{panel}{card}");
+    fs::write(&path, &entry).unwrap();
+    let shell = ValidatedManifest::load_html(&path).unwrap();
+    let bar = live(&shell, "bar");
+    let details = live(&shell, "details");
+    let [first, second] = bar.component_action_consumers() else {
+        panic!("expected both openers")
+    };
+    let [close] = details.component_action_consumers() else {
+        panic!("expected one self-close")
+    };
+    assert_eq!(first.action_reference().forwarding_provenance().len(), 0);
+    assert_eq!(second.action_reference().forwarding_provenance().len(), 2);
+    for button in [first, second] {
+        let grant = button.action_reference().authorization();
+        assert_eq!(grant.action(), crate::ShellAction::OverlayToggle);
+        assert_eq!(grant.target().as_str(), Some("details"));
+        assert_eq!(grant.owner().surface_id(), "bar");
+    }
+    let grant = close.action_reference().authorization();
+    assert_eq!(grant.action(), crate::ShellAction::OverlayClose);
+    assert_eq!(grant.target().as_str(), None);
+    assert_eq!(grant.owner().surface_id(), "details");
+
+    fs::write(
+        &path,
+        entry.replace("input-activate=action:show", "input-activate=action:typo"),
+    )
+    .unwrap();
+    let error = shell.prepare_replacement().unwrap_err().html_diagnostic();
+    for part in [
+        "desktop.html",
+        "ui.action-control",
+        "action-reference",
+        "activate",
+        "action:typo",
+        "#bar",
+        "action:show",
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+    assert!(!error.contains("overlay.close"), "{error}");
 }
 
 fn state_library(value_type: &str) -> Fixture {

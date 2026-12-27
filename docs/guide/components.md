@@ -1,7 +1,7 @@
 # Components
 
 For reusable markup in a single HTML file, use [inline widgets](widgets.md).
-To use a library's passive exports directly from HTML, see
+To use a library's widgets directly from HTML, see
 [use a local widget library](widget-libraries.md).
 This page covers components exported by manifest packages.
 

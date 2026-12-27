@@ -28,7 +28,7 @@ use blitz_dom::{LocalName, local_name};
 use blitz_html::HtmlDocument;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 const ELEMENT_ATTRIBUTE: &str = "data-htm-element";
 const BIND_ATTRIBUTE: &str = "data-htm-bind";
@@ -1690,6 +1690,7 @@ static REGISTRY_VALIDATION: OnceLock<Result<(), String>> = OnceLock::new();
 
 #[derive(Debug, Clone)]
 struct IndexedElement {
+    overlay_target: Option<Arc<str>>,
     declaration: ElementDeclaration,
     node: ExperimentalNodeIdentity,
     depth: usize,
@@ -1698,6 +1699,7 @@ struct IndexedElement {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ActionTarget {
+    pub(crate) overlay_target: Option<Arc<str>>,
     pub(crate) id: ElementInstanceId,
     pub(crate) action: ShellAction,
     pub(crate) node: ExperimentalNodeIdentity,
@@ -2349,6 +2351,11 @@ impl BuiltInElementIndex {
                 peak_monitor,
             };
             let indexed = IndexedElement {
+                overlay_target: declaration
+                    .action
+                    .filter(|a| *a == ShellAction::OverlayToggle)
+                    .and(origin.standalone_overlay_target)
+                    .map(Arc::from),
                 declaration,
                 node: identities.identity_for_slot(document, slot)?,
                 depth: node_depth(document, slot),
@@ -2497,6 +2504,7 @@ impl BuiltInElementIndex {
                 peak_monitor: None,
             };
             let indexed = IndexedElement {
+                overlay_target: None,
                 declaration,
                 node: identities.identity_for_slot(document, consumer.node_slot())?,
                 depth: node_depth(document, consumer.node_slot()),
@@ -2554,8 +2562,28 @@ impl BuiltInElementIndex {
                     "component action consumer must remain a button".to_owned(),
                 ));
             }
-            let (clock_target, pipewire_target) =
-                component_action_targets(action, authorization.target())?;
+            // A standalone target is not a root Clock or a manifest's
+            // implicit pair. Bind the exact grant to this indexed node.
+            let (overlay_target, clock_target, pipewire_target) =
+                match (action, authorization.target()) {
+                    (ShellAction::OverlayToggle, ComponentActionTarget::Overlay(id))
+                        if origin.standalone_overlay_target == Some(id.as_ref()) =>
+                    {
+                        (Some(Arc::clone(id)), None, None)
+                    }
+                    (ShellAction::OverlayToggle, _)
+                        if origin.standalone_overlay_target.is_some() =>
+                    {
+                        return Err(component_action_binding_error(
+                            "standalone toggle must match the authorized overlay".into(),
+                        ));
+                    }
+                    _ => {
+                        let (clock, pipewire) =
+                            component_action_targets(action, authorization.target())?;
+                        (None, clock, pipewire)
+                    }
+                };
             if let Some(target) = clock_target {
                 unresolved_action_targets.insert(internal_id.clone(), target.to_owned());
             }
@@ -2595,6 +2623,7 @@ impl BuiltInElementIndex {
             }
             let enabled_binding = mandatory_enabled_binding.or(authored_enabled_binding);
             let indexed = IndexedElement {
+                overlay_target,
                 declaration: ElementDeclaration {
                     id: ElementInstanceId {
                         document_generation,
@@ -3053,6 +3082,7 @@ impl BuiltInElementIndex {
             identities.resolve(document, target_entry.node)?;
         }
         Ok(Some(ActionTarget {
+            overlay_target: entry.overlay_target.clone(),
             id: entry.declaration.id.clone(),
             action,
             node: entry.node,

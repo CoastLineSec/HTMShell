@@ -6,7 +6,8 @@ In [standalone HTML](single-file.md), use `clock-text` for formatted
 clocks and `state-text`, `state-token` or `state-value` for
 [native readings](native-readings.md). For an
 [optional card](single-file.md#open-a-details-card), use `action-button`.
-The panel's `overlay.toggle` needs `data-htm-target` with the card ID.
+The panel's `overlay.toggle` needs the card ID: use `data-htm-target` on
+a direct button, or `target` on an [`htm-action` passed to a widget](widget-actions.md).
 The card's `overlay.close` takes no target. The rest of this guide
 describes manifest shells, where the overlay is implicit.
 

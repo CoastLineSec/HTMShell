@@ -7,9 +7,10 @@
 ## Usage
 
 The example below uses a manifest panel. In [standalone HTML](../HTMShell/HtmlOverlay.md#routing),
-only `overlay.toggle` (with the overlay ID as `data-htm-target`) and
-`overlay.close` (without a target) are available. Use `type="button"`
-and a unique button ID in the file.
+only `overlay.toggle` and `overlay.close` are available. Give direct
+buttons a unique ID and `type="button"`. On a direct toggle set
+`data-htm-target` to the overlay ID. For a [widget button](../HTMShell/HtmlWidget.md#action-inputs),
+put the target on the toggle declaration instead. Close never takes a target.
 
 ```html
 <button id="overlay-toggle"
@@ -29,7 +30,7 @@ and a unique button ID in the file.
 | `id` | Required, nonempty and unique on root declarations. Inside a repeat use `data-htm-local-id` instead. Neither is used on component buttons. |
 | `data-htm-element` | Must be `action-button` |
 | `data-htm-action` | Required approved action |
-| `data-htm-target` | Required for standalone overlay toggles, clock and external PipeWire audio actions, forbidden where the action defines no target |
+| `data-htm-target` | Required for direct standalone overlay toggles, clock and external PipeWire audio actions, forbidden on component buttons or where the action defines no target |
 | `data-htm-enabled-bind` | Boolean availability binding. Required for direct mute and preferred-default actions; forbidden for peak actions. |
 | `disabled` | Optional HTML boolean attribute |
 
@@ -49,7 +50,7 @@ A component-owned or fallback button can invoke only a required
 It has no public ID or `data-htm-target`. The surface has already authorized and
 resolved the action and exact target. Components cannot use direct action names
 or discover surface aliases. Static forwarding does not change that authority.
-A passed Boolean state reference may use `data-htm-enabled-bind="input.ready"`.
+In manifest shells, a passed Boolean state reference may use `data-htm-enabled-bind="input.ready"`.
 PipeWire's required availability guard is derived internally, and an explicit
 enabled reference must resolve to that same required finite source.
 
