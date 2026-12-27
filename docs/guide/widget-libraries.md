@@ -147,7 +147,8 @@ On a first launch there is no working copy to retain. If validation fails:
 | Package ID mismatch | Verify you have the intended library, then compare its `package.id` with the link. Renaming a directory does not change the ID. |
 | Unknown component | Use the alias from your own link and an export name from that library. Harbor's private `lights` alias is not available in your desktop. |
 | Image input required | Declare the image in the panel or card and [pass it by name](widget-images.md#pass-one-image). |
-| Widget requires native state or actions | Pick a passive export and keep buttons on the surface, or use a [manifest shell](first-shell.md). |
+| Widget requires a reading | Declare the source on the surface and [pass it as a typed input](widget-readings.md). |
+| Widget requires Boolean state or actions | Pick a passive export and keep buttons on the surface, or use a [manifest shell](first-shell.md). |
 
 ## Share your own widgets
 

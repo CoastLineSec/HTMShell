@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Three levels</title>
+  <style>
+    body { margin: 0; font: 15px sans-serif; }
+    header {
+      display: flex; justify-content: center; align-items: center; gap: 24px;
+      height: 100vh; background: #151925; color: white;
+    }
+  </style>
+  <template data-htm-component="level-chip">
+    <htm-input name="label" required></htm-input>
+    <htm-input name="level" type="state-reference" value-type="number" required></htm-input>
+    <style>
+      .chip { display: flex; align-items: center; gap: 6px; }
+      data { color: var(--accent); font-weight: bold; }
+    </style>
+    <div class="chip">
+      <slot name="icon"></slot>
+      <span data-htm-element="state-text" data-htm-bind="input.label"></span>
+      <data data-htm-element="state-value" data-htm-bind="input.level" data-htm-format="percent"></data>
+    </div>
+  </template>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel">
+    <htm-state name="charge" source="battery.percentage" value-type="number"></htm-state>
+    <htm-state name="sound" source="pipewire.default_sink.volume"></htm-state>
+    <htm-state name="mic" source="pipewire.default_source.volume"></htm-state>
+
+    <div style="--accent: #94efd2">
+      <htm-use component="level-chip" input-label="Battery" input-level="state:charge">
+        <span slot="icon">+</span>
+      </htm-use>
+    </div>
+    <div style="--accent: #98ceff">
+      <htm-use component="level-chip" input-label="Speaker" input-level="state:sound">
+        <span slot="icon">♪</span>
+      </htm-use>
+    </div>
+    <div style="--accent: #ffc49f">
+      <htm-use component="level-chip" input-label="Microphone" input-level="state:mic">
+        <span slot="icon">●</span>
+      </htm-use>
+    </div>
+  </header>
+</body>
+</html>

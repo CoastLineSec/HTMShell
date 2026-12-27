@@ -131,4 +131,5 @@ Look up the [supported readings and formats](../types/HTMShell/HtmlReading.md)
 before changing a key. If a service disconnects, a valid binding stays
 in place and follows its return without a file edit. If you want to
 reuse the surrounding design, put the reader in a [widget slot](widgets.md).
-The reader stays part of your panel or card.
+The reader stays part of your panel or card. If you want the widget
+to choose the format instead, [pass a live reading](widget-readings.md).

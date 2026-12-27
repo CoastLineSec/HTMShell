@@ -224,6 +224,8 @@ fn load(
             grants,
         } = declaration;
         let owner = SurfaceResourceOwner::new(package_id.clone(), id.clone());
+        let state_owner = SurfaceStateReferenceOwner::new(package_id.clone(), id.clone());
+        let states = grants.authorizations(&state_owner);
         let mut prepared = prepare_parsed_root_document(
             &document,
             name,
@@ -234,6 +236,7 @@ fn load(
             RootSurfaceAssignmentContext::standalone(
                 &owner,
                 &grants.resources,
+                &states,
                 project.then_some(child),
                 &sites,
             ),
@@ -278,13 +281,13 @@ fn load(
                 controls: Arc::new(controls),
             },
             resource_owner: owner,
-            state_reference_owner: SurfaceStateReferenceOwner::new(package_id.clone(), id.clone()),
+            state_reference_owner: state_owner,
             action_reference_owner: SurfaceActionReferenceOwner::new(
                 package_id.clone(),
                 id.clone(),
             ),
             resources: grants.resources.into(),
-            state_references: Arc::default(),
+            state_references: states,
             action_references: Arc::default(),
             document: name.into(),
             canonical_document: root.join(name),
@@ -550,7 +553,7 @@ impl Declarations {
             }
             if builtin.is_some() && reading.is_none() {
                 return Err(invalid(
-                    "only literal input displays are allowed in passive widgets; project a surface reading through a slot",
+                    "passive widgets display literal or typed reading inputs; keep controls and Clock declarations on the surface",
                 ));
             }
         } else if reading.is_none()
@@ -596,9 +599,6 @@ impl Declarations {
             if !key.starts_with("data-htm-") {
                 continue;
             }
-            if widget && matches!(key, ELEMENT | "data-htm-bind") {
-                continue;
-            }
             let supported = match (surface, builtin) {
                 (Some(SurfaceKind::Panel), None) => {
                     matches!(key, SURFACE | EDGE | OUTPUT | THICKNESS | RESERVE)
@@ -609,7 +609,7 @@ impl Declarations {
                     ELEMENT | "data-htm-format" | "data-htm-time-zone" | "data-htm-enabled"
                 ),
                 (None, Some("action-button")) => matches!(key, ELEMENT | ACTION | TARGET),
-                (None, _) if !widget => {
+                (None, _) => {
                     reading.is_some_and(|kind| allowed_behavior_attributes(kind).contains(&key))
                 }
                 _ => false,

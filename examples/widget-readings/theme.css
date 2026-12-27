@@ -1,0 +1,61 @@
+:root {
+  --dusk: linear-gradient(118deg, #19192e, #141725 56%, #33233c);
+  --line: #3d405c;
+  --lilac: #dfc3ff;
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: #faf9ff; font: 15px "DejaVu Sans", sans-serif; }
+
+/* Each wrapper gives the same library widget a different palette. */
+.battery { --accent: #94efd2; --tint: #193539; }
+.speaker { --accent: #98ceff; --tint: #1b304b; }
+.mic { --accent: #ffc49f; --tint: #422e37; }
+
+.rail, .brand, .meters, .heading, .entry, .profile {
+  display: flex;
+  align-items: center;
+}
+.rail, .heading, .profile { justify-content: space-between; }
+#bar { height: 100vh; background: var(--dusk); border-bottom: 1px solid var(--line); }
+.rail { width: 800px; max-width: 96%; margin: 0 auto; height: 100%; }
+.brand { gap: 6px; font-weight: bold; font-size: 11px; letter-spacing: 3px; color: var(--lilac); }
+.sun {
+  width: 20px; height: 12px; border-radius: 12px 12px 2px 2px;
+  background: linear-gradient(#ffc49f, #ee98bc 60%, #19192e 60%, #19192e 74%, #dfc3ff 74%);
+}
+.clock { width: 128px; }
+time { display: block; margin-top: 2px; font-size: 21px; font-weight: bold; letter-spacing: 1px; }
+.meters { gap: 10px; }
+@media (max-width: 770px) {
+  .meters { display: none; }
+}
+
+button {
+  flex-shrink: 0;
+  width: 96px; height: 36px;
+  border: none; border-radius: 12px;
+  background: var(--lilac); color: #251937;
+  font: bold 14px "DejaVu Sans", sans-serif;
+}
+button:hover { background: #ffd092; }
+button:focus { outline: 3px solid #fff1a3; }
+
+/* Keep Close outside the scrolling area, even with long device names. */
+#details {
+  display: flex; flex-direction: column;
+  width: 440px; max-width: 94%; max-height: calc(100vh - 56px);
+  margin: 28px auto 0; padding: 20px;
+  background: var(--dusk);
+  border: 1px solid var(--line); border-radius: 24px;
+}
+.heading { flex-shrink: 0; margin-bottom: 8px; }
+.heading strong { font-size: 19px; }
+#close-details { width: 88px; color: #f8eeff; background: #48385e; }
+#close-details:hover { background: #69517f; }
+.readings { min-height: 0; overflow: auto; }
+.entry { gap: 20px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.profile { margin-top: 18px; gap: 10px; flex-wrap: wrap; }
+#profile { color: var(--lilac); font-weight: bold; }
+@media (max-width: 420px) {
+  .entry { flex-direction: column; align-items: flex-start; gap: 8px; }
+}

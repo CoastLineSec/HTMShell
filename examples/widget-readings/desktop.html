@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Loft</title>
+  <link rel="htm-library" href="meters" data-htm-alias="ui" data-htm-package="org.example.meters">
+  <link rel="stylesheet" href="theme.css">
+
+  <template data-htm-component="device-note">
+    <htm-input name="device" type="state-reference" value-type="string" required></htm-input>
+    <htm-input name="status" type="state-reference" value-type="string" required></htm-input>
+    <htm-input name="mode" type="state-reference" value-type="token" required></htm-input>
+    <style>
+      .note { min-width: 0; }
+      .line { display: flex; align-items: center; gap: 7px; }
+      .lamp { width: 8px; height: 8px; border-radius: 50%; background: #94efd2; }
+      .lamp[data-htm-state="muted"] { background: #ffa288; }
+      .lamp[data-htm-state="unavailable"] { background: #9096a9; }
+      p { margin: 5px 0 0; font-size: 13px; color: #bdc1db; overflow-wrap: anywhere; }
+    </style>
+    <div class="note">
+      <div class="line">
+        <span class="lamp" data-htm-element="state-token" data-htm-bind="input.mode"></span>
+        <span data-htm-element="state-text" data-htm-bind="input.status"></span>
+      </div>
+      <p data-htm-element="state-text" data-htm-bind="input.device"></p>
+    </div>
+  </template>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="72">
+    <htm-state name="charge" source="battery.percentage" value-type="number"></htm-state>
+    <htm-state name="sound" source="pipewire.default_sink.volume"></htm-state>
+    <htm-state name="mic" source="pipewire.default_source.volume"></htm-state>
+    <htm-resource name="cell" src="art/battery.svg"></htm-resource>
+    <htm-resource name="speaker" src="art/speaker.png"></htm-resource>
+    <htm-resource name="voice" src="art/mic.svg"></htm-resource>
+
+    <div class="rail">
+      <div class="clock">
+        <div class="brand"><span class="sun"></span>LOFT</div>
+        <time id="local" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+      </div>
+      <div class="meters">
+        <div class="battery">
+          <htm-use component="ui.level-chip" input-label="Battery"
+                   input-level="state:charge" input-icon="resource:cell"></htm-use>
+        </div>
+        <div class="speaker">
+          <htm-use component="ui.level-chip" input-label="Speaker"
+                   input-level="state:sound" input-icon="resource:speaker"></htm-use>
+        </div>
+        <div class="mic">
+          <htm-use component="ui.level-chip" input-label="Microphone"
+                   input-level="state:mic" input-icon="resource:voice"></htm-use>
+        </div>
+      </div>
+      <button id="open-details" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.toggle" data-htm-target="details">Details</button>
+    </div>
+  </header>
+
+  <aside id="details" data-htm-surface="overlay" data-htm-keyboard-interactivity="on-demand">
+    <!-- Each surface chooses its own readings and art. -->
+    <htm-state name="charge" source="battery.percentage" value-type="number"></htm-state>
+    <htm-state name="sound" source="pipewire.default_sink.volume"></htm-state>
+    <htm-state name="mic" source="pipewire.default_source.volume"></htm-state>
+    <htm-resource name="cell" src="art/battery.svg"></htm-resource>
+    <htm-resource name="speaker" src="art/speaker.png"></htm-resource>
+    <htm-resource name="voice" src="art/mic.svg"></htm-resource>
+    <htm-state name="output-name" source="pipewire.default_sink.description"></htm-state>
+    <htm-state name="output-text" source="pipewire.default_sink.mute_state" value-type="string"></htm-state>
+    <htm-state name="output-mode" source="pipewire.default_sink.mute_state" value-type="token"></htm-state>
+    <htm-state name="input-name" source="pipewire.default_source.description"></htm-state>
+    <htm-state name="input-text" source="pipewire.default_source.mute_state" value-type="string"></htm-state>
+    <htm-state name="input-mode" source="pipewire.default_source.mute_state" value-type="token"></htm-state>
+
+    <div class="heading">
+      <strong>Sound &amp; power</strong>
+      <button id="close-details" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.close">Close</button>
+    </div>
+    <div class="readings">
+      <div class="entry speaker">
+        <htm-use component="ui.level-chip" input-label="Speaker"
+                 input-level="state:sound" input-icon="resource:speaker"></htm-use>
+        <htm-use component="device-note" input-device="state:output-name"
+                 input-status="state:output-text" input-mode="state:output-mode"></htm-use>
+      </div>
+      <div class="entry mic">
+        <htm-use component="ui.level-chip" input-label="Microphone"
+                 input-level="state:mic" input-icon="resource:voice"></htm-use>
+        <htm-use component="device-note" input-device="state:input-name"
+                 input-status="state:input-text" input-mode="state:input-mode"></htm-use>
+      </div>
+      <div class="entry battery">
+        <htm-use component="ui.level-chip" input-label="Battery"
+                 input-level="state:charge" input-icon="resource:cell"></htm-use>
+        <span id="battery-status" data-htm-element="state-text" data-htm-bind="battery.status"></span>
+      </div>
+      <div class="profile">
+        <span>Power profile</span>
+        <span id="profile" data-htm-element="state-text" data-htm-bind="power_profile.current"></span>
+      </div>
+    </div>
+  </aside>
+</body>
+</html>

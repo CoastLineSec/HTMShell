@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "package": { "id": "org.example.meters", "kind": "library" },
+  "components": [
+    {
+      "name": "level-chip",
+      "source": "widgets.html",
+      "inputs": [
+        { "name": "label", "type": "string", "required": true },
+        { "name": "level", "type": "state-reference", "valueType": "number", "required": true },
+        { "name": "icon", "type": "resource-reference", "resourceTypes": ["raster", "svg"], "required": true }
+      ]
+    },
+    {
+      "name": "meter-face",
+      "source": "widgets.html",
+      "styles": ["face.css"],
+      "inputs": [
+        { "name": "value", "type": "state-reference", "valueType": "number", "required": true },
+        { "name": "image", "type": "resource-reference", "resourceTypes": ["raster", "svg"], "required": true }
+      ],
+      "slots": [{ "name": "default", "required": true }]
+    }
+  ]
+}

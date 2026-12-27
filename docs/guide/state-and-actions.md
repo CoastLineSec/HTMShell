@@ -52,6 +52,8 @@ Authors cannot set `data-htm-state` on a registered element.
 
 ## Component state-reference inputs
 
+In standalone HTML, [name the reading with `htm-state`](widget-readings.md).
+
 A schema version 2 surface may authorize one eligible finite scalar source under a surface-local name:
 
 ```json

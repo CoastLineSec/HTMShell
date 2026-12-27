@@ -129,6 +129,89 @@ The original owner keeps the source. Each final widget owns its own
 image element, layout and styling. See the [walkthrough](../../guide/widget-images.md)
 and [resource reference](../HTMShell.Component/ResourceReferenceInput.md).
 
+## Live reading inputs
+
+To let a widget format a reading, pass a `state-reference`. The surface
+chooses the source. The widget declares the type it needs, not a service
+or device name. See the [percentage walkthrough](../../guide/widget-readings.md)
+for a complete document.
+
+In `head`:
+
+```html
+<template data-htm-component="level-label">
+  <htm-input name="level" type="state-reference" value-type="number" required></htm-input>
+  <data data-htm-element="state-value" data-htm-bind="input.level" data-htm-format="percent"></data>
+</template>
+```
+
+Inside a panel or card:
+
+```html
+<htm-state name="charge" source="battery.percentage" value-type="number"></htm-state>
+<htm-use component="level-label" input-level="state:charge"></htm-use>
+```
+
+### Surface declaration
+
+Put empty, explicitly closed `htm-state` elements directly inside the
+surface before its content. You can mix them with `htm-resource` declarations,
+comments and whitespace. Neither kind of declaration affects layout or CSS
+child order. Each `htm-state` accepts only these attributes:
+
+| Attribute | Rule |
+| --- | --- |
+| `name` | Required [input-style name](../HTMShell.Component/Input.md#name), unique among state declarations on this surface. |
+| `source` | Required exact [standalone reading key](HtmlReading.md). |
+| `value-type` | `string`, `number` or `token`. Optional only if the key supports just one of those types. |
+
+In the [reading tables](HtmlReading.md), each element listed for a key
+corresponds to a choice of type:
+
+| Type | Element | Tag |
+| --- | --- | --- |
+| `string` | `state-text` | `span`, `p` or `output` |
+| `number` | `state-value` | `data` |
+| `token` | `state-token` | `div`, `span` or `section` |
+
+For instance, `pipewire.default_sink.volume` only supports `number`.
+For `battery.percentage` choose `string` for the source's own text or
+`number` to format the value. For `pipewire.default_sink.mute_state`
+choose `string` for a label or `token` for CSS. To use both, declare two
+different names. HTMShell never infers the type from a widget or from
+the current hardware.
+
+### Assignment and forwarding
+
+- Write `required` **and** `value-type` on every `state-reference` input.
+  No default or optional form exists. Imported widgets use `valueType`
+  and `required: true` in the [library manifest](HtmlLibrary.md).
+- Only a surface can assign `state:name`. A panel and a card may reuse
+  a name, but cannot see each other's declarations. Image names are
+  independent. Direct [readers](HtmlReading.md) still need the full source
+  key. A string literal such as `state:sound` remains text on a literal input.
+- Forward a received reference to another widget with
+  `<htm-use component="level-label" input-level="input:volume"></htm-use>`.
+  Both inputs must be state references of the same type. Each hop keeps
+  the original source, units and access to that one reading only.
+- Use `data-htm-bind="input.name"` in the final widget, replacing `name`
+  with its own input name. As for literal inputs, use a separate element
+  with no child elements or ID. A `token` sets `data-htm-state` for CSS.
+  There is no automatic type conversion or string interpolation.
+- Widget number formats are `raw` (the default) and `percent`. Use a direct
+  reader for other source-specific formats. Use `data-htm-format="percent"`
+  only for a [compatible reading](HtmlReading.md). A device count
+  passed to a percentage widget rejects the file, even through another
+  widget. A missing measurement instead displays a dash with no `value`
+  attribute. A known zero is still a number.
+
+Names are checked even when unused. Only instantiated readers subscribe.
+Copies share the underlying service, not their content or styling.
+An unavailable service can recover without reloading the file. Changing
+an assignment with `--watch` replaces the bindings on a successful save,
+even if two readings happen to display the same number. An invalid edit
+leaves all previous assignments active. See [layout and input safety](HtmlOverlay.md#layout-with-changing-readings).
+
 ## Slots and ownership
 
 - Each `slot` declares its insertion point. Use one unnamed slot for
@@ -146,8 +229,8 @@ and [resource reference](../HTMShell.Component/ResourceReferenceInput.md).
 - Assigned content keeps the caller's styling, resources and input
   scope. Fallback belongs to the definition. A surface can supply a
   [clock](../HTMShell.Elements/clock-text.md) or [reading](HtmlReading.md)
-  with its own unique ID. Do not declare clocks, readings, IDs or native
-  controls inside a definition.
+  with its own unique ID. Do not declare clocks, source names, IDs or native
+  controls inside a definition. Use `input.name` for a passed reading.
   Keep buttons outside widgets, including their assigned content.
   Do not put a widget in a button label.
 
@@ -186,7 +269,10 @@ declarations and widget-owned images share the limit of 4,096 image
 associations. Using one file in two declarations counts as two associations,
 even though the file is read only once. Each assignment and forwarding
 step counts toward the limit of 16,384 resource references per prepared
-surface. Image inputs count toward the same 64 inputs as literal values.
+surface. Each surface can declare 64 state names. Each direct state
+assignment and forwarding step counts toward 16,384 state references
+per prepared surface, with up to 50,000 reader bindings. Literal, image
+and live reading inputs count toward the same 64 inputs.
 The [shared entry limits](HtmlPanel.md#content) still apply, including
 50,000 expanded nodes across all surfaces.
 
@@ -200,6 +286,6 @@ can still require a restart.
 To share a widget, export it as a [manifest component](../HTMShell.Component/README.md)
 and [import its library](HtmlLibrary.md) in each desktop. The library manifest
 owns input, slot, stylesheet and image declarations; do not put this
-standalone declaration syntax in packaged templates. State and action
-references and interactive components require a manifest on the consuming
-side too.
+standalone declaration syntax in packaged templates. Boolean state
+references, action references and interactive components require a
+manifest on the consuming side too.

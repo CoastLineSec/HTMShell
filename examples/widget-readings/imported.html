@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Three levels with Meters</title>
+  <link rel="htm-library" href="meters" data-htm-alias="ui" data-htm-package="org.example.meters">
+  <style>
+    body { margin: 0; font: 15px "DejaVu Sans", sans-serif; }
+    header {
+      display: flex; justify-content: center; align-items: center; gap: 12px;
+      height: 100vh; background: #151925;
+    }
+  </style>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="72">
+    <htm-state name="charge" source="battery.percentage" value-type="number"></htm-state>
+    <htm-state name="sound" source="pipewire.default_sink.volume"></htm-state>
+    <htm-state name="mic" source="pipewire.default_source.volume"></htm-state>
+    <htm-resource name="cell" src="art/battery.svg"></htm-resource>
+    <htm-resource name="speaker" src="art/speaker.png"></htm-resource>
+    <htm-resource name="voice" src="art/mic.svg"></htm-resource>
+
+    <div style="--accent: #94efd2">
+      <htm-use component="ui.level-chip" input-label="Battery"
+               input-level="state:charge" input-icon="resource:cell"></htm-use>
+    </div>
+    <div style="--accent: #98ceff">
+      <htm-use component="ui.level-chip" input-label="Speaker"
+               input-level="state:sound" input-icon="resource:speaker"></htm-use>
+    </div>
+    <div style="--accent: #ffc49f">
+      <htm-use component="ui.level-chip" input-label="Microphone"
+               input-level="state:mic" input-icon="resource:voice"></htm-use>
+    </div>
+  </header>
+</body>
+</html>

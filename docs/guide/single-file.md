@@ -327,6 +327,7 @@ If validation fails, check the path, file type and
 
 To reuse markup within this file, [define an inline widget](widgets.md).
 To let each panel pick a widget's icon, [use a slot or an image input](widget-images.md).
+To let each copy follow a different reading, [pass a state input](widget-readings.md).
 To share it between desktops, [import a local widget library](widget-libraries.md).
 None of these requires a desktop manifest.
 

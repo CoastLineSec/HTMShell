@@ -5,6 +5,7 @@ mod libraries;
 mod linked_css;
 mod native;
 mod resource_inputs;
+mod state_inputs;
 mod widgets;
 
 const BADGE: &[u8] = include_bytes!(

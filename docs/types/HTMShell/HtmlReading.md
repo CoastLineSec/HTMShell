@@ -30,8 +30,10 @@ have several readers, even in the same panel. Pick one element per reader:
 Leave `value` and `data-htm-state` to HTMShell. Neither a binding nor
 a capability flag grants control of a device. These readers belong to
 the surface, including when passed through a [slot](HtmlWidget.md#slots-and-ownership).
-A widget definition cannot look up a service. A manifest shell supports
-other scopes, repeated items, controls and [typed state inputs](../HTMShell.Component/StateReferenceInput.md).
+A widget definition cannot look up a service. Instead, a panel or card
+can [pass a typed reading](HtmlWidget.md#live-reading-inputs) from these
+tables. [Manifest shells](../HTMShell.Component/StateReferenceInput.md)
+also support other scopes, repeated items and controls.
 
 ## Availability and updates
 

@@ -56,6 +56,8 @@ use std::path::{Path, PathBuf};
 
 #[path = "documentation/readings.rs"]
 mod readings;
+#[path = "documentation/widget_readings.rs"]
+mod widget_readings;
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

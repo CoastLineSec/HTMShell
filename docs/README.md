@@ -22,6 +22,7 @@ Follow the [step-by-step guide](guide/README.md) or go directly to a topic:
 - [Reuse a widget in one HTML file](guide/widgets.md)
 - [Share widgets between desktops](guide/widget-libraries.md)
 - [Choose a widget's image](guide/widget-images.md)
+- [Give a widget a live reading](guide/widget-readings.md)
 - [Create a panel and overlay package](guide/first-shell.md)
 - [Lay out a panel and an overlay](guide/layout.md)
 - [Local packages](guide/packages.md)

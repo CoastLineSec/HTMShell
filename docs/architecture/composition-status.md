@@ -34,7 +34,9 @@ Both forms accept [images chosen by the panel or card](../guide/widget-images.md
 The surface owns the named source; the final widget owns the `img` and
 its layout. Forwarding a reference does not authorize loading other files.
 The surface can also supply a [native reading](../guide/native-readings.md)
-through a slot. This does not grant the widget access to the service.
+through a slot or [pass a typed reading](../guide/widget-readings.md).
+Only the surface can choose the source. Forwarding preserves its units
+and gives no widget access to the service.
 For live value changes see [input safety](../types/HTMShell/HtmlOverlay.md#layout-with-changing-readings).
 Only schema 2 packages export components. Neither entry point enables
 dynamic input rebinding. Replacement preserves compatible

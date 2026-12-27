@@ -200,6 +200,18 @@ cargo run -p htmshell-live --release --locked -- \
 Try `audio.html` or `profile.html` in that folder for one service at a time.
 Missing hardware or services don't prevent the panel from opening.
 
+To [pass live readings to widgets](widget-readings.md), validate the
+single file and library versions. Then launch Loft and open **Details**:
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  examples/widget-readings/minimal.html --validate-live
+cargo run -p htmshell-live --release --locked -- \
+  examples/widget-readings/imported.html --validate-live
+cargo run -p htmshell-live --release --locked -- \
+  examples/widget-readings/desktop.html --watch
+```
+
 For a short check, standalone HTML also supports
 [automatic exit](#automatic-exit-checks) after initial frames, output
 events, scale changes or Clock updates. The action option requires

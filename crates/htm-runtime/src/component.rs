@@ -419,6 +419,10 @@ pub enum ComponentStateValueType {
 }
 
 impl ComponentStateValueType {
+    /// Standalone grants and widgets share one profile. Boolean state feeds
+    /// enabled controls, not passive display elements.
+    pub(crate) const PASSIVE: [Self; 3] = [Self::String, Self::Number, Self::Token];
+
     pub fn parse(value: &str) -> Result<Self, PackageLoadError> {
         match value {
             "string" => Ok(Self::String),
@@ -1573,13 +1577,17 @@ impl ComponentInputConsumerKind {
         }
     }
 
-    pub const fn projection(self) -> StateValueKind {
+    const fn state_input_type(self) -> ComponentStateValueType {
         match self {
-            Self::StateText => StateValueKind::Text,
-            Self::StateToken => StateValueKind::Token,
-            Self::StateValue => StateValueKind::Value,
-            Self::BooleanEnabled => StateValueKind::Boolean,
+            Self::StateText => ComponentStateValueType::String,
+            Self::StateToken => ComponentStateValueType::Token,
+            Self::StateValue => ComponentStateValueType::Number,
+            Self::BooleanEnabled => ComponentStateValueType::Boolean,
         }
+    }
+
+    pub const fn projection(self) -> StateValueKind {
+        self.state_input_type().projection()
     }
 }
 
@@ -3181,6 +3189,7 @@ impl<'a> RootSurfaceAssignmentContext<'a> {
     pub(crate) const fn standalone(
         owner: &'a SurfaceResourceOwner,
         resources: &'a [ComponentResourceDeclaration],
+        state_references: &'a [Arc<SurfaceStateReferenceAuthorization>],
         body_child: Option<usize>,
         sites: &'a WidgetSites,
     ) -> Self {
@@ -3188,6 +3197,7 @@ impl<'a> RootSurfaceAssignmentContext<'a> {
             sites: Some(sites),
             resource_owner: Some(owner),
             resources,
+            state_references,
             body_child,
             ..Self::headless()
         }
@@ -3258,6 +3268,7 @@ pub(crate) fn prepare_parsed_root_document(
         logical_path,
     )?;
     let mut state = RootNormalizationState {
+        state_sites: BTreeMap::new(),
         ordinal: 0,
         inside_template: false,
         inside_peak_monitor: false,
@@ -3291,7 +3302,7 @@ pub(crate) fn prepare_parsed_root_document(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let (stats, logical_instance_paths, referenced_definition_keys, resource_reference_origins) =
-        validate_prepared_expansion(&nodes, catalog, resources, logical_path)?;
+        validate_prepared_expansion(&nodes, catalog, resources, logical_path, &state.state_sites)?;
     Ok(PreparedDocument {
         standalone_images: Default::default(),
         root_resources: capture(document)
@@ -3308,6 +3319,8 @@ pub(crate) fn prepare_parsed_root_document(
 }
 
 struct RootNormalizationState {
+    // Recovered DOM slots are not the ordinals used by the expansion walker.
+    state_sites: BTreeMap<u32, crate::package::WidgetCallSite>,
     ordinal: u32,
     inside_template: bool,
     inside_peak_monitor: bool,
@@ -3877,6 +3890,11 @@ fn normalize_root_node(
                     item_source,
                 )
                 .map_err(annotate)?;
+                if !surface_state_references.is_empty()
+                    && let Some(site) = sites.and_then(|m| m.get(&slot))
+                {
+                    state.state_sites.insert(source_ordinal, site.clone());
+                }
                 let children = node
                     .children
                     .iter()
@@ -4000,9 +4018,11 @@ fn normalize_root_node(
                             .get_node(**child)
                             .and_then(|n| n.element_data())
                             .is_some_and(|el| {
-                                matches!(el.name.local.as_ref(), TEMPLATE_ELEMENT | "htm-resource")
-                                    || (el.name.local.as_ref() == "link"
-                                        && element_attr(el, "data-htm-alias").is_some())
+                                matches!(
+                                    el.name.local.as_ref(),
+                                    TEMPLATE_ELEMENT | "htm-resource" | "htm-state"
+                                ) || (el.name.local.as_ref() == "link"
+                                    && element_attr(el, "data-htm-alias").is_some())
                             }))
                 })
                 .map(|child| {
@@ -4592,48 +4612,45 @@ fn validate_component_input_consumer(
                 format!("component input `{input}` is not declared"),
             )
         })?;
-    let compatible = match kind {
-        ComponentInputConsumerKind::StateText => {
-            declaration.input_type() == ComponentInputType::StateReference
-                && declaration.state_value_type() == Some(ComponentStateValueType::String)
-                || !matches!(
-                    declaration.input_type(),
-                    ComponentInputType::ResourceReference
-                        | ComponentInputType::StateReference
-                        | ComponentInputType::ActionReference
-                )
+    if declaration.input_type() == ComponentInputType::StateReference {
+        let expected = kind.state_input_type();
+        if declaration.state_value_type() != Some(expected) {
+            return Err(component_error(
+                PackageErrorKind::ComponentStateReferenceConsumerWrongType,
+                owner,
+                logical_source,
+                format!(
+                    "`{kind_name}` needs a `{}` state-reference, but input `{input}` declares `{}`",
+                    expected.as_str(),
+                    declaration
+                        .state_value_type()
+                        .map_or("missing", ComponentStateValueType::as_str),
+                ),
+            ));
         }
-        ComponentInputConsumerKind::StateToken => {
-            matches!(
+    } else {
+        let compatible = match kind {
+            ComponentInputConsumerKind::StateText => declaration.input_type().is_literal(),
+            ComponentInputConsumerKind::StateToken => matches!(
                 declaration.input_type(),
                 ComponentInputType::Token | ComponentInputType::Boolean
-            ) || declaration.input_type() == ComponentInputType::StateReference
-                && declaration.state_value_type() == Some(ComponentStateValueType::Token)
-        }
-        ComponentInputConsumerKind::StateValue => {
-            declaration.input_type() == ComponentInputType::Number
-                || declaration.input_type() == ComponentInputType::StateReference
-                    && declaration.state_value_type() == Some(ComponentStateValueType::Number)
-        }
-        ComponentInputConsumerKind::BooleanEnabled => {
-            declaration.input_type() == ComponentInputType::StateReference
-                && declaration.state_value_type() == Some(ComponentStateValueType::Boolean)
-        }
-    };
-    if !compatible {
-        return Err(component_error(
-            if declaration.input_type() == ComponentInputType::StateReference {
-                PackageErrorKind::ComponentStateReferenceConsumerWrongType
-            } else {
-                PackageErrorKind::ComponentInputConsumerTypeMismatch
-            },
-            owner,
-            logical_source,
-            format!(
-                "`{kind_name}` cannot consume component input `{input}` of type `{}`",
-                declaration.input_type().as_str()
             ),
-        ));
+            ComponentInputConsumerKind::StateValue => {
+                declaration.input_type() == ComponentInputType::Number
+            }
+            ComponentInputConsumerKind::BooleanEnabled => false,
+        };
+        if !compatible {
+            return Err(component_error(
+                PackageErrorKind::ComponentInputConsumerTypeMismatch,
+                owner,
+                logical_source,
+                format!(
+                    "`{kind_name}` cannot consume component input `{input}` of type `{}`",
+                    declaration.input_type().as_str()
+                ),
+            ));
+        }
     }
     let value_format = match element_attr(element, FORMAT_ATTRIBUTE) {
         None | Some("raw") => StateValueFormat::Raw,
@@ -5625,19 +5642,31 @@ fn resolve_nodes(
         .collect()
 }
 
-/// A passive widget may receive literals and static images, not services.
+/// Check the declared inputs of every imported widget reached by standalone
+/// HTML, including unused inputs. This does not restrict the v2 package itself.
 pub(crate) fn validate_widget_inputs(
     target: &ComponentDefinitionKey,
     declarations: &[ComponentInputDeclaration],
 ) -> Result<(), PackageLoadError> {
-    if let Some(input) = declarations.iter().find(|d| {
-        !d.input_type().is_literal() && d.input_type() != ComponentInputType::ResourceReference
-    }) {
+    for input in declarations {
+        let unsupported = match input.input_type() {
+            ty if ty.is_literal() => continue,
+            ComponentInputType::ResourceReference => continue,
+            ComponentInputType::StateReference
+                if input
+                    .state_value_type()
+                    .is_some_and(|ty| ComponentStateValueType::PASSIVE.contains(&ty)) =>
+            {
+                continue;
+            }
+            ComponentInputType::StateReference => "boolean state-reference",
+            ty => ty.as_str(),
+        };
         return Err(PackageLoadError::new(
             PackageErrorKind::ComponentFeatureNotSupported,
             format!(
-                "standalone widgets accept literals and image references only; `{target}` requires {} input `{}`. Choose a passive export or use a manifest",
-                input.input_type().as_str(), input.name()
+                "standalone widgets cannot use the {unsupported} input `{}` of `{target}`. Choose a passive export or use a manifest",
+                input.name()
             ),
         ).in_package(target.package_id().to_string()));
     }
@@ -6277,6 +6306,7 @@ fn validate_prepared_expansion(
     catalog: &ComponentCatalog,
     resources: &ComponentResourceCatalog,
     logical_path: &str,
+    state_sites: &BTreeMap<u32, crate::package::WidgetCallSite>,
 ) -> Result<PreparedExpansionValidation, PackageLoadError> {
     #[derive(Clone)]
     struct ValidationResourceValue {
@@ -6299,6 +6329,7 @@ fn validate_prepared_expansion(
     }
 
     struct Expansion<'a> {
+        state_sites: &'a BTreeMap<u32, crate::package::WidgetCallSite>,
         catalog: &'a ComponentCatalog,
         resources: &'a ComponentResourceCatalog,
         instances: usize,
@@ -6638,13 +6669,22 @@ fn validate_prepared_expansion(
                             _ => ("unresolved", &[][..]),
                         };
                         if !allowed.contains(value_format) {
-                            return Err(PackageLoadError::new(
+                            let mut error = PackageLoadError::new(
                                 PackageErrorKind::ComponentInputConsumerTypeMismatch,
                                 format!(
                                     "component input `{input}` cannot use format `{}` with source `{source}`",
                                     value_format.as_str()
                                 ),
-                            ));
+                            );
+                            if let Some(ValidationInputValue::State(auth)) = assigned
+                                && !state.state_sites.is_empty()
+                            {
+                                error.state_grant = Some(crate::package::StateGrantDiagnostic {
+                                    ordinal: auth.ordinal(),
+                                    invocation_located: false,
+                                });
+                            }
+                            return Err(error);
                         }
                     }
                     let live_type = match assigned {
@@ -6747,7 +6787,32 @@ fn validate_prepared_expansion(
                         path,
                         &child_inputs,
                         Some(&projection_context),
-                    )?;
+                    )
+                    .map_err(|mut error| {
+                        let Some(grant) = error.state_grant.as_mut() else {
+                            return error;
+                        };
+                        // A projected use belongs to its caller. Once located,
+                        // outer slot hosts must not obscure it, even if they
+                        // independently received the very same grant.
+                        if grant.invocation_located {
+                            return error;
+                        }
+                        // Only surface-authored uses can establish state. Library
+                        // ordinals are local and can coincide with root ordinals.
+                        if inputs.values().iter().any(|binding| {
+                            matches!(
+                                &binding.value,
+                                ComponentInputBindingValue::DirectState { authorization }
+                                    if authorization.ordinal() == grant.ordinal
+                            )
+                        }) && let Some(site) = state.state_sites.get(source_ordinal)
+                        {
+                            grant.invocation_located = true;
+                            return site.annotate(&reference.to_string(), error);
+                        }
+                        error.in_widget(target, definition.logical_source())
+                    })?;
                     path.pop();
                 }
                 ComponentTemplateNode::Slot { name, fallback, .. } => {
@@ -6791,6 +6856,7 @@ fn validate_prepared_expansion(
     }
 
     let mut state = Expansion {
+        state_sites,
         catalog,
         resources,
         instances: 0,

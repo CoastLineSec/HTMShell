@@ -51,6 +51,59 @@ fn live(state: &State, owner: u64) -> &LiveDocument {
 }
 
 #[test]
+fn disabled_secondary_toggle_allows_widget_reload_but_css_hidden_enabled_toggle_rejects() {
+    let html = SHELL
+        .replace(
+            "</style>",
+            r#"</style>
+        <template data-htm-component="sound-level">
+          <htm-input name="level" type="state-reference" value-type="number" required></htm-input>
+          <data data-htm-element="state-value" data-htm-bind="input.level"></data>
+        </template>"#,
+        )
+        .replace(
+            "Unaffected",
+            r#"<htm-state name="vol" source="pipewire.default_sink.volume"></htm-state>
+        <htm-use component="sound-level" input-level="state:vol"></htm-use>
+        <button disabled id="secondary" type="button" data-htm-element="action-button"
+          data-htm-action="overlay.toggle" data-htm-target="card">Details</button>"#,
+        );
+    let (fixture, events, mut state) = start_html(&html);
+    let key = state.output_instances[0].key;
+    let card = owner(&state, key, "card");
+    let footer = owner(&state, key, "stable");
+    let bar = owner(&state, key, "bar");
+    click(&mut state, bar, "open");
+    present(&events, &mut state);
+    let entry = fixture.0.join("desktop.html");
+    let edited = html.replace(">Details<", ">Show<");
+    std::fs::write(&entry, &edited).unwrap();
+    let next = state.prepare_replacement().unwrap();
+    state.commit_replacement(next).unwrap();
+    present(&events, &mut state);
+    assert!(surface(&state, card).mapped);
+    assert_eq!(
+        live(&state, footer).element_text("secondary").unwrap(),
+        "Show"
+    );
+    let retained = live(&state, footer).document_identity();
+    std::fs::write(
+        entry,
+        edited.replace("button disabled", "button style=\"display:none\""),
+    )
+    .unwrap();
+    let Err(error) = state.prepare_replacement() else {
+        panic!("an enabled but unreachable opener must still reject");
+    };
+    assert!(
+        error.to_string().contains("enabled overlay.toggle"),
+        "{error}"
+    );
+    assert_eq!(live(&state, footer).document_identity(), retained);
+    assert!(surface(&state, card).mapped);
+}
+
+#[test]
 fn zero_unknown_disconnection_and_reconnection_preserve_documents_and_independent_demand() {
     let (_fixture, events, mut state) = start_readings("");
     let key = state.output_instances[0].key;

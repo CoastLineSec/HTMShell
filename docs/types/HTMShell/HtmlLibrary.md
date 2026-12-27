@@ -45,8 +45,9 @@ absolute paths, escapes, URLs, queries, fragments or symbolic links.
 - A library can use its own definitions and its own direct imports.
   Its aliases are private. To use a nested dependency directly, link it
   yourself with its correct directory and ID.
-- [Literal inputs](HtmlWidget.md#literal-inputs), [image inputs](HtmlWidget.md#image-inputs)
-  and slots work across packages. The library manifest declares its inputs, slots, styles and
+- [Literal inputs](HtmlWidget.md#literal-inputs), [image inputs](HtmlWidget.md#image-inputs),
+  [live readings](HtmlWidget.md#live-reading-inputs) and slots work across packages.
+  The library manifest declares its inputs, slots, styles and
   images. Its [component images](../HTMShell.Component/Resource.md) use
   `resource:name`, not paths relative to the desktop. For an image chosen
   by the desktop, export a [resource-reference input](../HTMShell.Component/ResourceReferenceInput.md)
@@ -70,9 +71,12 @@ These checks include nested widget uses.
 Keep buttons on the surface, outside widgets. Pass a surface-owned
 `clock-text` or [native reading](HtmlReading.md) through a slot instead
 of defining it in the library.
-Widgets that declare state- or action-reference inputs are not
-available to standalone HTML. Use a [manifest shell](../../guide/first-shell.md)
-to provide those inputs.
+For a widget that formats a reading itself, export a required
+[state-reference input](../HTMShell.Component/StateReferenceInput.md)
+with `valueType` set to `string`, `number` or `token`. The surface
+chooses the reading with `htm-state`. See the
+[Meters walkthrough](../../guide/widget-readings.md). Boolean state
+and action-reference inputs still require a [manifest shell](../../guide/first-shell.md).
 
 ## Validation and editing
 

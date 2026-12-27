@@ -32,6 +32,8 @@ successfully before the shell starts.
 The card can share [inline widgets](HtmlWidget.md) and
 [imported widgets](HtmlLibrary.md) with the panel. To [pass an image](HtmlWidget.md#image-inputs)
 from the card, declare it with `htm-resource` inside the card.
+To [pass a reading](HtmlWidget.md#live-reading-inputs), declare it
+with `htm-state` there too. Neither declaration carries over from the panel.
 A panel's image names are not visible there.
 Place the Close button beside a widget, never inside one.
 
@@ -103,8 +105,11 @@ including rules that match `data-htm-state`.
 - If a [reading](HtmlReading.md) makes Close unreachable, the card closes
   on that display. Reopen it once the layout works again. A change on one
   display doesn't dismiss a valid card on another.
-- A panel with direct readings and enabled toggles must keep at least one
-  opener reachable. If a live change blocks all of them or makes the input
+- A panel with readings (including widgets) and enabled toggles must keep
+  at least one opener reachable. A second panel with only disabled, hidden
+  or inert controls stays click-through and doesn't block a reload. Hiding
+  an enabled opener with CSS doesn't count as disabling it.
+  If a live change blocks all enabled openers or makes the input
   shape invalid, the panel lets clicks through. Readings continue to update.
   Input can return when the layout is valid again.
 - In watch mode the shell checks a proposed edit with current readings

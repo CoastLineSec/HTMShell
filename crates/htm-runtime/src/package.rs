@@ -367,10 +367,19 @@ pub enum PackageErrorKind {
     Io,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StateGrantDiagnostic {
+    pub ordinal: u16,
+    pub invocation_located: bool,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct PackageLoadError {
     kind: PackageErrorKind,
     message: String,
+    // Candidate-only breadcrumb for a source-dependent formatter diagnostic.
+    // Never infer the failing grant by parsing the human-readable message.
+    pub(crate) state_grant: Option<StateGrantDiagnostic>,
     package_id: Option<String>,
     logical_path: Option<String>,
     retry_input: Option<Box<Path>>,
@@ -394,11 +403,21 @@ impl PackageLoadError {
         Self {
             kind,
             message: bounded_message(message.into()),
+            state_grant: None,
             package_id: None,
             logical_path: None,
             retry_input: None,
             standalone_retry_inputs: Box::default(),
         }
+    }
+
+    pub(crate) fn in_widget(
+        mut self,
+        widget: &crate::component::ComponentDefinitionKey,
+        path: &str,
+    ) -> Self {
+        self.message = bounded_message(format!("{}; in `{widget}` ({path})", self.message));
+        self
     }
 
     pub(crate) fn at(mut self, logical_path: impl Into<String>) -> Self {

@@ -1,0 +1,16 @@
+<!doctype html>
+<template data-htm-component="level-chip">
+  <htm-use component="meter-face" input-value="input:level" input-image="input:icon">
+    <span data-htm-element="state-text" data-htm-bind="input.label"></span>
+  </htm-use>
+</template>
+
+<template data-htm-component="meter-face">
+  <div class="meter">
+    <img src="input:image" width="24" height="24" alt="">
+    <div>
+      <div class="label"><slot></slot></div>
+      <data data-htm-element="state-value" data-htm-bind="input.value" data-htm-format="percent"></data>
+    </div>
+  </div>
+</template>

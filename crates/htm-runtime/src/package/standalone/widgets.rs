@@ -387,25 +387,54 @@ fn input(e: &ElementData) -> Result<ComponentInputDeclaration, PackageLoadError>
         let key = attribute.name.local.as_ref();
         if !matches!(
             key,
-            "name" | "type" | "required" | "default" | "resource-types"
+            "name" | "type" | "required" | "default" | "resource-types" | "value-type"
         ) {
             return Err(invalid(format!(
                 "remove unsupported `{key}` on input `{name}`"
             )));
         }
     }
+    if ty != ComponentInputType::StateReference && attr(e, "value-type").is_some() {
+        return Err(invalid(format!(
+            "remove value-type on input `{name}`; only state-reference inputs accept it"
+        )));
+    }
     if ty == ComponentInputType::ResourceReference {
         return declare_image_input(e, name);
-    }
-    if !ty.is_literal() {
-        return Err(invalid(format!(
-            "input `{name}`: standalone widgets accept literals or resource-reference, not `{}`",
-            ty.as_str()
-        )));
     }
     if attr(e, "resource-types").is_some() {
         return Err(invalid(format!(
             "remove resource-types on input `{name}`; only resource-reference inputs accept it"
+        )));
+    }
+    if ty == ComponentInputType::StateReference {
+        if attr(e, "required") != Some("") || attr(e, "default").is_some() {
+            return Err(invalid(format!(
+                "state input `{name}` needs bare required and cannot have a default"
+            )));
+        }
+        let requested = attr(e, "value-type");
+        let value_type = ComponentStateValueType::PASSIVE
+            .into_iter()
+            .find(|ty| Some(ty.as_str()) == requested)
+            .ok_or_else(|| {
+                invalid(format!(
+                    "state input `{name}` needs value-type=\"string\", \"number\" or \"token\""
+                ))
+            })?;
+        return Ok(ComponentInputDeclaration::new(
+            name,
+            ty,
+            true,
+            None,
+            None,
+            Some(value_type),
+        ));
+    }
+    if !ty.is_literal() {
+        return Err(invalid(format!(
+            "input `{name}`: standalone widgets cannot use `{}`; use a passive input",
+            ty.as_str()
         )));
     }
     let default = match (attr(e, "required"), attr(e, "default")) {

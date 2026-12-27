@@ -8,6 +8,9 @@ The component receives no state registry, service registry, provider object, mut
 
 ## Declaration
 
+Using standalone HTML? See [live reading inputs](../HTMShell/HtmlWidget.md#live-reading-inputs)
+for inline widgets and using a library without a shell manifest.
+
 A schema version 2 component declares one exact value projection:
 
 ```json

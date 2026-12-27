@@ -1,0 +1,15 @@
+.meter {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  gap: 12px;
+  width: 154px;
+  height: 52px;
+  padding: 0 14px;
+  border-radius: 16px;
+  background: var(--tint, #262d40);
+  color: var(--accent, #f0f5ff);
+}
+.label { font-size: 13px; }
+data { display: block; font-size: 18px; font-weight: bold; }
+data:not([value]) { color: #b7c1d8; }

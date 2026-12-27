@@ -217,7 +217,8 @@ fn standalone_readings_reject_bad_markup_contexts_and_widget_discovery() {
         reader.replace("</span>", "<em>initial</em></span>"),
         "<section id=x data-htm-element=state-token data-htm-bind=battery.ready data-htm-state=true></section>".into(),
         "<data id=y data-htm-element=state-value data-htm-bind=battery.percentage value=0></data>".into(),
-        "<htm-state name=charge source=battery.percentage></htm-state>".into(),
+        // Both a token and text are available; the caller must choose one.
+        "<htm-state name=charge source=battery.status></htm-state>".into(),
     ] {
         assert!(read(&panel("", &bad)).is_err(), "{bad}");
     }

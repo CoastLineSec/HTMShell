@@ -5,6 +5,7 @@ In [standalone HTML](native-readings.md) and manifest shells, use
 [`state-value`](../types/HTMShell.Elements/state-value.md) for a number
 or [`state-token`](../types/HTMShell.Elements/state-token.md) for CSS.
 Standalone HTML reads [specific process-wide keys](../types/HTMShell/HtmlReading.md).
+Pass one to an inline or imported widget with [`htm-state`](widget-readings.md).
 A manifest adds output and surface state, device lists and controls.
 
 ## Clock

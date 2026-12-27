@@ -67,6 +67,12 @@ To [display native readings](docs/guide/native-readings.md), start with
 and a Details card for mute status, device names and the power profile.
 Each example is a single HTML file.
 
+To [give one widget different readings](docs/guide/widget-readings.md),
+try the same battery, speaker and microphone display in
+[one file](examples/widget-readings/minimal.html), with an
+[imported library](examples/widget-readings/imported.html), or on the
+[Loft panel and its Details card](examples/widget-readings/desktop.html).
+
 See [running from source](docs/guide/running-from-source.md#run-a-single-html-file)
 if you haven't installed the executable.
 

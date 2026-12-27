@@ -20,7 +20,7 @@ pub(super) enum Clip {
 }
 
 impl LiveDocument {
-    /// Only standalone roots with direct readings and controls need the
+    /// Only standalone roots with readings and controls need the
     /// extra live reachability check. No provider lookup or layout resolve.
     pub fn has_interactive_readings(&self) -> bool {
         self.markup == MarkupProfile::Standalone
@@ -92,7 +92,8 @@ impl LiveDocument {
     pub(super) fn standalone_input_regions(&self) -> Result<Vec<LogicalRect>, RuntimeError> {
         let card = self.standalone_card()?;
         let mut regions = Vec::new();
-        let needs_opener = card.is_none() && self.has_interactive_readings();
+        let check_openers = card.is_none() && self.has_interactive_readings();
+        let mut needs_opener = false;
         for id in self.builtins.action_candidates() {
             let Some(target) = self
                 .builtins
@@ -101,7 +102,16 @@ impl LiveDocument {
                 continue;
             };
             let slot = target.node.slot;
+            // Match the file's enabled-toggle rule. action_target skips
+            // disabled buttons. Hidden/inert markup cannot open the card
+            // either, but losing an enabled opener to CSS is a layout error.
             let Some(bounds) = self.standalone_button_box(slot) else {
+                if check_openers && !needs_opener {
+                    needs_opener = self
+                        .document
+                        .get_node(slot)
+                        .is_some_and(|button| !self.button_ancestors(button).any(hidden_or_inert));
+                }
                 continue;
             };
             if let Some(card) = &card {
@@ -122,7 +132,8 @@ impl LiveDocument {
                 }
             } else {
                 self.validate_opener_shape(slot, id)?;
-                if needs_opener {
+                if check_openers {
+                    needs_opener = true;
                     let center = rect(&bounds).center();
                     let path = crate::hit::control_hit_path(
                         &self.document,
@@ -184,25 +195,28 @@ impl LiveDocument {
         Ok(())
     }
 
+    fn button_ancestors<'a>(&'a self, button: &'a Node) -> impl Iterator<Item = &'a Node> {
+        std::iter::successors(Some(button), |n| self.document.get_node(n.parent?))
+    }
+
     // The painter skips hidden ancestors as well as hidden buttons. Pointer
     // and keyboard admission differ, but neither should activate inert content.
     pub(super) fn button_visible(&self, button: &Node) -> bool {
-        let mut current = Some(button);
-        while let Some(ancestor) = current {
-            if ancestor.element_data().is_some_and(|element| {
-                element.has_attr(local_name!("hidden"))
-                    || element.has_attr(LocalName::from("inert"))
-            }) || ancestor.primary_styles().is_some_and(|style| {
-                style.clone_display().outside() == DisplayOutside::None
-                    || style.clone_visibility() != Visibility::Visible
-                    || style.get_effects().opacity == 0.0
-            }) {
-                return false;
-            }
-            current = ancestor.parent.and_then(|id| self.document.get_node(id));
-        }
-        true
+        !self.button_ancestors(button).any(|ancestor| {
+            hidden_or_inert(ancestor)
+                || ancestor.primary_styles().is_some_and(|style| {
+                    style.clone_display().outside() == DisplayOutside::None
+                        || style.clone_visibility() != Visibility::Visible
+                        || style.get_effects().opacity == 0.0
+                })
+        })
     }
+}
+
+fn hidden_or_inert(node: &Node) -> bool {
+    node.element_data().is_some_and(|element| {
+        element.has_attr(local_name!("hidden")) || element.has_attr(LocalName::from("inert"))
+    })
 }
 
 fn unreachable_close() -> RuntimeError {

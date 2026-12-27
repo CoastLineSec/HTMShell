@@ -20,6 +20,7 @@ If you know Quickshell, [compare common tasks and limits](from-quickshell.md).
 - [Reuse a widget in one file](widgets.md): give each clock its own label, content and colors.
 - [Use a local widget library](widget-libraries.md): import, theme and share widgets between desktops.
 - [Choose a widget's image](widget-images.md): use a slot or pass an image to an inline or imported widget.
+- [Give a widget a live reading](widget-readings.md): build one percentage display for the battery, speaker and microphone.
 - [Local packages](packages.md): manifests, libraries, dependencies and asset paths.
 - [Components](components.md): templates, inputs, slots, scoped styles and images.
 - [Theme a reusable button](components.md#give-one-button-two-palettes): caller colors, typography, labels and shared icons.

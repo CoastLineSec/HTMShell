@@ -207,10 +207,8 @@ fn standalone_library_rejects_reachable_controls_including_fallback_and_projecti
     }
 }
 
-#[test]
-fn standalone_library_mixed_exports_accept_only_caller_granted_images() {
-    // Use a real mixed v2 library, unchanged. Its passive badge owns its
-    // stylesheet and both images; it doesn't need access to caller resources.
+// Use a real mixed v2 library, unchanged.
+fn mixed_library() -> (Fixture, String) {
     let fixture = Fixture::new();
     let original = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../examples/package-graph/packages/controls/shared");
@@ -227,6 +225,13 @@ fn standalone_library_mixed_exports_accept_only_caller_granted_images() {
         fs::copy(original.join(relative), path).unwrap();
     }
     let link = LINK.replace("org.example.widgets", "dev.coastlinesec.htmshell.shared");
+    (fixture, link)
+}
+
+#[test]
+fn standalone_library_mixed_exports_accept_only_caller_granted_images() {
+    let (fixture, link) = mixed_library();
+    // The passive badge owns its stylesheet and both images.
     let badge = "<htm-use component=ui.badge-label input-label=Ready></htm-use>";
     let shell = load(&fixture, &link, badge).unwrap();
     let stats = shell
@@ -252,7 +257,7 @@ fn standalone_library_mixed_exports_accept_only_caller_granted_images() {
     }
     // Giving our own SVG the same name must not affect the badge.
     fs::copy(
-        original.join("assets/badge-symbol.svg"),
+        fixture.root.join("widgets/assets/badge-symbol.svg"),
         fixture.root.join("caller.svg"),
     )
     .unwrap();
@@ -276,19 +281,62 @@ fn standalone_library_mixed_exports_accept_only_caller_granted_images() {
     ));
     assert_eq!(passed.source().kind(), ComponentResourceKind::Svg);
     assert!(sources.next().is_none());
+}
 
-    for (export, assignment, family) in [
-        (
-            "state-forwarder",
-            "input-time=state:clock",
-            "state-reference",
-        ),
+#[test]
+fn standalone_library_mixed_exports_forward_only_caller_granted_readings() {
+    let (fixture, link) = mixed_library();
+    // Only a surface can grant the clock, not an inline wrapper.
+    let time = "<htm-use component=ui.state-forwarder input-time=state:clock></htm-use>";
+    assert_eq!(
+        load(&fixture, &link, time).unwrap_err().kind(),
+        PackageErrorKind::ComponentStateReferenceAliasUnknown
+    );
+    let inline = format!("{link}<template data-htm-component=unused-chip>{time}</template>");
+    assert_eq!(
+        load(&fixture, &inline, "").unwrap_err().kind(),
+        PackageErrorKind::ComponentStateReferenceAliasWrongSurface
+    );
+    let grant = "<htm-state name=clock source=clock.time></htm-state>";
+    let head = format!(
+        "{link}
+        <template data-htm-component=outer-clock>
+          <htm-input name=when type=state-reference value-type=string required></htm-input>
+          <htm-use component=ui.state-forwarder input-time=input:when></htm-use>
+        </template>"
+    );
+    let wrapper = "<htm-use component=outer-clock input-when=state:clock></htm-use>";
+    let shell = load(&fixture, &head, &format!("{grant}{time}{wrapper}")).unwrap();
+    let bar = live(&shell, "bar");
+    assert_eq!(
+        bar.text_binding_target_count(crate::StateBindingKey::ClockTime),
+        4
+    );
+    // Both imported instances feed two readers each. They share authority
+    // but not concrete assignments, even with the same source and labels.
+    let grants = shell.surface("bar").unwrap().state_references();
+    let levels: Vec<_> = bar
+        .component_input_consumers()
+        .iter()
+        .map(|consumer| {
+            let state = consumer.state_reference().unwrap();
+            assert!(Arc::ptr_eq(state.authorization(), &grants[0]));
+            state.forwarding_provenance().len()
+        })
+        .collect();
+    assert_eq!(levels, [1, 1, 2, 2]);
+    assert!(bar.component_action_consumers().is_empty());
+}
+
+#[test]
+fn standalone_library_mixed_exports_cannot_grant_actions() {
+    let (fixture, link) = mixed_library();
+    for (export, assignment) in [
         (
             "action-control",
             "input-label=Update input-activate=action:update",
-            "action-reference",
         ),
-        ("action-forwarder", "", "action-reference"),
+        ("action-forwarder", ""),
     ] {
         let call = format!("<htm-use component=ui.{export} {assignment}></htm-use>");
         let inline = format!("{link}<template data-htm-component=unused-chip>{call}</template>");
@@ -297,13 +345,105 @@ fn standalone_library_mixed_exports_accept_only_caller_granted_images() {
             assert_eq!(error.kind(), PackageErrorKind::ComponentFeatureNotSupported);
             let diagnostic = error.html_diagnostic();
             assert!(
-                diagnostic.contains(family)
+                diagnostic.contains("action-reference")
                     && diagnostic.contains(export)
                     && diagnostic.contains("htm-use"),
                 "{diagnostic}"
             );
         }
     }
+}
+
+fn state_library(value_type: &str) -> Fixture {
+    let fixture = Fixture::new();
+    fixture.write_library(
+        "widgets",
+        &r#"{
+        "version":2, "package":{"id":"org.example.widgets","kind":"library"},
+        "dependencies":[], "components":[
+            {"name":"test-chip","source":"widgets.html","inputs":[
+                {"name":"reading","type":"state-reference","valueType":"TYPE","required":true}
+            ]}
+        ]
+    }"#
+        .replace("TYPE", value_type),
+    );
+    fixture
+}
+
+#[test]
+fn standalone_imports_exclude_boolean_state_even_on_an_unconsumed_input() {
+    let fixture = state_library("boolean");
+    fs::write(
+        fixture.root.join("widgets/widgets.html"),
+        "<template data-htm-component=test-chip>Ready</template>",
+    )
+    .unwrap();
+    // Valid package declaration, unsupported standalone export.
+    load(&fixture, LINK, "No instance").unwrap();
+    let err = load(&fixture, LINK, USE).unwrap_err();
+    assert_eq!(err.kind(), PackageErrorKind::ComponentFeatureNotSupported);
+    let message = err.html_diagnostic();
+    for part in ["test-chip", "htm-use", "boolean state-reference", "reading"] {
+        assert!(message.contains(part), "{message}");
+    }
+}
+
+#[test]
+fn standalone_library_only_formatter_edits_are_checked_against_the_granted_source() {
+    let fixture = state_library("number");
+    let path = fixture.root.join("widgets/widgets.html");
+    let definition = "<template data-htm-component=test-chip>
+        <data data-htm-element=state-value data-htm-bind=input.reading></data>
+    </template>";
+    fs::write(&path, definition).unwrap();
+    let head = format!(
+        "{LINK}
+        <template data-htm-component=outer-chip>
+          <htm-input name=level type=state-reference value-type=number required></htm-input>
+          <htm-use component=ui.test-chip input-reading=input:level></htm-use>
+        </template>"
+    );
+    let caller = "<htm-state name=count source=upower.device_count></htm-state>
+        <htm-use component=outer-chip input-level=state:count></htm-use>";
+    let shell = load(&fixture, &head, caller).unwrap();
+    let mut bar = live(&shell, "bar");
+    fs::write(
+        &path,
+        definition.replace("<data ", "<data data-htm-format=percent "),
+    )
+    .unwrap();
+    let err = shell.prepare_replacement().unwrap_err();
+    assert_eq!(
+        err.kind(),
+        PackageErrorKind::ComponentInputConsumerTypeMismatch
+    );
+    let message = err.html_diagnostic();
+    for part in [
+        "htm-state `count`",
+        "upower.device_count",
+        "outer-chip",
+        "test-chip",
+        "reading",
+        "percent",
+    ] {
+        assert!(message.contains(part), "{message}");
+    }
+    let count = crate::StateBindingKey::UPowerDeviceCount;
+    let update = bar
+        .apply_bound_values(&[(count, crate::NumericValue::Integer(3))])
+        .unwrap();
+    assert_eq!(update.changed_value_elements, 1);
+
+    // Repair only the imported file and keep the desktop HTML unchanged.
+    fs::write(
+        &path,
+        definition.replace("<data ", "<data data-htm-format=raw "),
+    )
+    .unwrap();
+    let next = shell.prepare_replacement().unwrap();
+    assert!(!shell.same_html_entry(&next));
+    assert_eq!(live(&next, "bar").value_binding_target_count(count), 1);
 }
 
 #[test]

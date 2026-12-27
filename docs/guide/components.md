@@ -296,6 +296,9 @@ See the [state-reference input reference](../types/HTMShell.Component/StateRefer
 
 ### Reusable percentage widget
 
+For a version that needs no shell manifest, see
+[Give a widget a live reading](widget-readings.md).
+
 One widget can show both battery charge and audio volume. The surface chooses
 the source, and the widget chooses how to display it. Add this entry to the
 `components` array of a schema version 2 shell:
