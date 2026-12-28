@@ -82,8 +82,9 @@ An interactive widget can take a required `action-reference`. Declare
 it in the library manifest, then pass `action:name` in the desktop.
 The panel or card supplies the authority with `htm-action`. See
 [Controls](../../guide/widget-actions.md#import-a-pair-of-buttons)
-for a nested example with an image, a number and an action. Boolean
-state references and actions other than overlay toggle and close still
+for a nested example with an image, a number and an action, or
+[Cadence](../../guide/audio-actions.md#import-a-control) for mute controls.
+Boolean state references and actions outside the [standalone set](HtmlWidget.md#action-declarations)
 require a [manifest shell](../../guide/first-shell.md).
 
 ## Validation and editing

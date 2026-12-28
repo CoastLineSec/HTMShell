@@ -9,8 +9,9 @@ action, not a registry, command string, callback, service object, state setter,
 or permission to choose another target.
 
 For standalone HTML see [widget action inputs](../HTMShell/HtmlWidget.md#action-inputs).
-Only a panel toggle with an explicit card ID and a card's own close
-action can be passed there, including to a library widget. The surface
+Standalone surfaces can pass a panel toggle with an explicit card ID,
+a card's own close action or one of the three [mute actions](../../guide/audio-actions.md)
+with an exact default role, including to library widgets. The surface
 permissions and implicit overlay pairing below apply to manifest shells.
 
 ## Declaration

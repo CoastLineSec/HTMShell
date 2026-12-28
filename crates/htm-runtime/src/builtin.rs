@@ -1724,6 +1724,7 @@ pub(crate) struct BuiltInElementIndex {
 pub(crate) struct DeclarationSource<'a> {
     pub path: &'a str,
     pub positions: Option<&'a BTreeMap<String, (usize, usize)>>,
+    pub standalone: bool,
     /// Already resolved by standalone HTML admission. Not a local element ID.
     pub standalone_overlay_target: Option<&'a str>,
 }
@@ -2088,6 +2089,17 @@ impl BuiltInElementIndex {
                             "`data-htm-enabled-bind` requires a Boolean state key",
                         ));
                     }
+                    let enabled_binding = if origin.standalone && pipewire_mute_action {
+                        if enabled_binding.is_some() {
+                            return Err(invalid_declaration(
+                                &context,
+                                "standalone audio buttons derive availability from their target; remove data-htm-enabled-bind",
+                            ));
+                        }
+                        pipewire_target.map(pipewire_mute_enabled_key)
+                    } else {
+                        enabled_binding
+                    };
                     if pipewire_mute_action
                         && enabled_binding != pipewire_target.map(pipewire_mute_enabled_key)
                     {
@@ -5383,6 +5395,7 @@ mod tests {
             DeclarationSource {
                 path: "fixture.html",
                 positions: None,
+                standalone: false,
                 standalone_overlay_target: None,
             },
             &[],

@@ -2,6 +2,11 @@
 
 The `HTMShell.Actions` module lists typed actions accepted by [`action-button`](../HTMShell.Elements/action-button.md).
 
+Standalone HTML supports [overlay toggle and close](../HTMShell/HtmlOverlay.md#routing)
+and [three default-device mute operations](PipeWireAudio.md#mute-actions).
+Use [`htm-action`](../HTMShell/HtmlWidget.md#action-declarations) to supply
+one of these actions to a widget. The full list below is for manifests.
+
 ## Action groups
 
 - [`Overlay`](Overlay.md): Open, close, and mutate an output-local overlay.

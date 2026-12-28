@@ -1,4 +1,5 @@
 mod model;
+mod mute;
 mod public;
 mod reconcile;
 mod transport;
@@ -15,6 +16,7 @@ pub use model::PipeWireAudioChannelPosition;
 use model::PipeWireAvailability;
 use model::PipeWireDelta;
 pub(crate) use model::PipeWireSnapshot;
+use mute::{MuteOrigin, PendingMute};
 pub(crate) use public::{PipeWireDemand, PipeWireProjections};
 pub use public::{PipeWireNodeDirection, PipeWireNodeType};
 use reconcile::PipeWireReconciler;
@@ -47,9 +49,9 @@ pub(crate) struct PipeWireControlOutcome {
 }
 
 #[derive(Debug, Clone)]
-struct PendingWrite<T> {
-    sent: T,
-    queued: Option<T>,
+struct PendingVolume {
+    sent: Vec<model::FiniteVolume>,
+    queued: Option<Vec<model::FiniteVolume>>,
     started: Instant,
     layout_generation: Option<u64>,
     controls: BTreeMap<PipeWireControlIdentity, PipeWireAudioTarget>,
@@ -57,8 +59,8 @@ struct PendingWrite<T> {
 
 #[derive(Debug, Default)]
 struct NodeWriteCoordinator {
-    mute: Option<PendingWrite<bool>>,
-    volume: Option<PendingWrite<Vec<model::FiniteVolume>>>,
+    mute: Option<PendingMute>,
+    volume: Option<PendingVolume>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +181,8 @@ pub(crate) struct PipeWireSource {
     peak_capacity_denied: BTreeSet<model::PipeWireNodeId>,
     next_peak_stream_generation: u64,
     peak_publication_sequence: u64,
+    #[cfg(test)]
+    modeled_mutes: Option<mute::ModeledMutes>,
 }
 
 impl Default for PipeWireSource {
@@ -204,6 +208,8 @@ impl Default for PipeWireSource {
             peak_capacity_denied: BTreeSet::new(),
             next_peak_stream_generation: 0,
             peak_publication_sequence: 0,
+            #[cfg(test)]
+            modeled_mutes: None,
         }
     }
 }
@@ -976,6 +982,14 @@ impl PipeWireSource {
         &mut self,
         request: PipeWireControlRequest,
     ) -> Result<(), String> {
+        self.request_audio(request, None)
+    }
+
+    fn request_audio(
+        &mut self,
+        request: PipeWireControlRequest,
+        mute_guard: Option<u64>,
+    ) -> Result<(), String> {
         if !self.demand.audio_writes {
             return Err("PipeWire audio writes have no active document demand".into());
         }
@@ -1051,30 +1065,29 @@ impl PipeWireSource {
                     });
                     return Ok(());
                 }
-                let pending = self.writes.entry(node_id).or_default().mute.as_mut();
+                let origin = MuteOrigin {
+                    target: request.target,
+                    guard: mute_guard,
+                };
+                let pending = self.writes.get_mut(&node_id).and_then(|w| w.mute.as_mut());
                 if let Some(pending) = pending {
                     self.control_counters.writes_coalesced =
                         self.control_counters.writes_coalesced.saturating_add(1);
-                    pending.queued = (pending.sent != desired).then_some(desired);
-                    pending
-                        .controls
-                        .insert(request.control.clone(), request.target.clone());
+                    pending.queued =
+                        (pending.sent != desired).then(|| (desired, request.control.clone()));
+                    pending.controls.insert(request.control.clone(), origin);
                 } else {
-                    if let Err(error) = self.send_mute(node_id, desired) {
+                    if let Err(error) = self.send_mute(node_id, desired, &origin) {
                         self.control_counters.writes_failed =
                             self.control_counters.writes_failed.saturating_add(1);
                         self.sync_control_counters();
                         return Err(error);
                     }
-                    self.writes.entry(node_id).or_default().mute = Some(PendingWrite {
+                    self.writes.entry(node_id).or_default().mute = Some(PendingMute {
                         sent: desired,
                         queued: None,
                         started: Instant::now(),
-                        layout_generation: None,
-                        controls: BTreeMap::from([(
-                            request.control.clone(),
-                            request.target.clone(),
-                        )]),
+                        controls: BTreeMap::from([(request.control.clone(), origin)]),
                     });
                 }
             }
@@ -1173,7 +1186,7 @@ impl PipeWireSource {
                         self.sync_control_counters();
                         return Err(error);
                     }
-                    self.writes.entry(node_id).or_default().volume = Some(PendingWrite {
+                    self.writes.entry(node_id).or_default().volume = Some(PendingVolume {
                         sent: desired,
                         queued: None,
                         started: Instant::now(),
@@ -1589,20 +1602,6 @@ impl PipeWireSource {
         }
     }
 
-    fn send_mute(&mut self, node: model::PipeWireNodeId, desired: bool) -> Result<(), String> {
-        if node.connection_generation != self.snapshot().connection_generation {
-            return Err("PipeWire mute target is stale".into());
-        }
-        self.transport
-            .as_ref()
-            .ok_or_else(|| "PipeWire transport is unavailable".to_owned())?
-            .set_node_mute(node.global_id, desired)?;
-        self.control_counters.mute_writes_sent =
-            self.control_counters.mute_writes_sent.saturating_add(1);
-        self.sync_control_counters();
-        Ok(())
-    }
-
     fn send_volume(
         &mut self,
         node: &model::PipeWireNodeSnapshot,
@@ -1644,38 +1643,8 @@ impl PipeWireSource {
                 .iter()
                 .find(|node| node.id == id)
                 .cloned();
-            if let Some(mut write) = coordinator.mute.take() {
-                self.reject_retargeted_controls(id, &mut write.controls);
-                if !write.controls.is_empty() {
-                    let state = node.as_ref().and_then(|node| node.audio.muted);
-                    if state.is_none() {
-                        self.finish_controls(write.controls, PipeWireControlState::Unavailable);
-                    } else if state == Some(write.sent) {
-                        if let Some(queued) =
-                            write.queued.take().filter(|queued| Some(*queued) != state)
-                        {
-                            if self.send_mute(id, queued).is_ok() {
-                                write.sent = queued;
-                                write.started = now;
-                                coordinator.mute = Some(write);
-                            } else {
-                                self.control_counters.writes_failed =
-                                    self.control_counters.writes_failed.saturating_add(1);
-                                self.finish_controls(write.controls, PipeWireControlState::Failed);
-                            }
-                        } else {
-                            self.control_counters.writes_confirmed =
-                                self.control_counters.writes_confirmed.saturating_add(1);
-                            self.finish_controls(write.controls, PipeWireControlState::Idle);
-                        }
-                    } else if now.duration_since(write.started) >= CONTROL_TIMEOUT {
-                        self.control_counters.writes_timed_out =
-                            self.control_counters.writes_timed_out.saturating_add(1);
-                        self.finish_controls(write.controls, PipeWireControlState::Failed);
-                    } else {
-                        coordinator.mute = Some(write);
-                    }
-                }
+            if let Some(write) = coordinator.mute.take() {
+                coordinator.mute = self.reconcile_mute(id, node.as_ref(), write, now);
             }
             if let Some(mut write) = coordinator.volume.take() {
                 self.reject_retargeted_controls(id, &mut write.controls);
@@ -1969,9 +1938,9 @@ impl PipeWireSource {
         }
     }
 
-    fn finish_controls(
+    fn finish_controls<T>(
         &mut self,
-        controls: BTreeMap<PipeWireControlIdentity, PipeWireAudioTarget>,
+        controls: BTreeMap<PipeWireControlIdentity, T>,
         state: PipeWireControlState,
     ) {
         self.control_outcomes.extend(
@@ -2260,6 +2229,8 @@ pub(crate) fn duration_to_timespec(duration: Duration) -> Timespec {
 
 #[cfg(test)]
 mod tests {
+    mod mute;
+
     use super::*;
     use htm_runtime::{ExperimentalDocumentIdentity, PipeWireControlLocator};
     use model::{PipeWireNodeId, RawNodeAudioInfo};
@@ -2290,6 +2261,18 @@ mod tests {
         control: PipeWireControlIdentity,
     ) -> BTreeMap<PipeWireControlIdentity, PipeWireAudioTarget> {
         BTreeMap::from([(control, item_target())])
+    }
+
+    fn pending_mute_control(
+        control: PipeWireControlIdentity,
+    ) -> BTreeMap<PipeWireControlIdentity, MuteOrigin> {
+        BTreeMap::from([(
+            control,
+            MuteOrigin {
+                target: item_target(),
+                guard: None,
+            },
+        )])
     }
 
     fn source_with_audio_node() -> PipeWireSource {
@@ -2329,6 +2312,7 @@ mod tests {
                     tracked: true,
                 },
                 PipeWireDelta::NodeAudioInfo(RawNodeAudioInfo {
+                    mute_readonly: false,
                     raw_id: 42,
                     channel_volumes: Some(vec![1.0, 0.125]),
                     channel_positions: Some(vec![3, 4]),
@@ -2350,6 +2334,7 @@ mod tests {
             .reconciler
             .apply([
                 PipeWireDelta::NodeInfo(model::RawNodeInfo {
+                    props_writable: Some(true),
                     raw_id: 42,
                     state: model::PipeWireNodeState::Running,
                     raw_state: pipewire::sys::pw_node_state_PW_NODE_STATE_RUNNING,
@@ -2387,6 +2372,7 @@ mod tests {
             self.reconciler
                 .apply([
                     PipeWireDelta::NodeInfo(model::RawNodeInfo {
+                        props_writable: Some(true),
                         raw_id: 42,
                         state: model::PipeWireNodeState::Running,
                         raw_state: pipewire::sys::pw_node_state_PW_NODE_STATE_RUNNING,
@@ -2400,6 +2386,7 @@ mod tests {
                         ])),
                     }),
                     PipeWireDelta::NodeAudioInfo(RawNodeAudioInfo {
+                        mute_readonly: false,
                         raw_id: 42,
                         channel_volumes: Some(vec![ratio.powi(3); 2]),
                         channel_positions: Some(vec![3, 4]),
@@ -2816,7 +2803,7 @@ mod tests {
             node,
             NodeWriteCoordinator {
                 mute: None,
-                volume: Some(PendingWrite {
+                volume: Some(PendingVolume {
                     sent: vec![model::FiniteVolume::new(0.5).unwrap(); 2],
                     queued: Some(vec![model::FiniteVolume::new(0.75).unwrap(); 2]),
                     started: Instant::now(),
@@ -2831,6 +2818,7 @@ mod tests {
         source
             .reconciler
             .apply([PipeWireDelta::NodeAudioInfo(RawNodeAudioInfo {
+                mute_readonly: false,
                 raw_id: 42,
                 channel_volumes: None,
                 channel_positions: Some(vec![4, 3]),
@@ -2976,14 +2964,13 @@ mod tests {
         source.writes.insert(
             node,
             NodeWriteCoordinator {
-                mute: Some(PendingWrite {
+                mute: Some(PendingMute {
                     sent: true,
                     queued: None,
                     started,
-                    layout_generation: None,
-                    controls: pending_control(mute.clone()),
+                    controls: pending_mute_control(mute.clone()),
                 }),
-                volume: Some(PendingWrite {
+                volume: Some(PendingVolume {
                     sent: vec![model::FiniteVolume::new(0.5).unwrap(); 2],
                     queued: None,
                     started,
@@ -2995,6 +2982,7 @@ mod tests {
         source
             .reconciler
             .apply([PipeWireDelta::NodeAudioInfo(RawNodeAudioInfo {
+                mute_readonly: false,
                 raw_id: 42,
                 channel_volumes: Some(vec![0.125, 0.125]),
                 channel_positions: Some(vec![3, 4]),
@@ -3028,12 +3016,11 @@ mod tests {
         source.writes.insert(
             node,
             NodeWriteCoordinator {
-                mute: Some(PendingWrite {
+                mute: Some(PendingMute {
                     sent: true,
                     queued: None,
                     started,
-                    layout_generation: None,
-                    controls: pending_control(timed_out.clone()),
+                    controls: pending_mute_control(timed_out.clone()),
                 }),
                 volume: None,
             },
@@ -3053,12 +3040,11 @@ mod tests {
         source.writes.insert(
             node,
             NodeWriteCoordinator {
-                mute: Some(PendingWrite {
+                mute: Some(PendingMute {
                     sent: true,
                     queued: None,
                     started,
-                    layout_generation: None,
-                    controls: pending_control(removed.clone()),
+                    controls: pending_mute_control(removed.clone()),
                 }),
                 volume: None,
             },
@@ -3081,7 +3067,7 @@ mod tests {
             node,
             NodeWriteCoordinator {
                 mute: None,
-                volume: Some(PendingWrite {
+                volume: Some(PendingVolume {
                     sent: vec![model::FiniteVolume::new(0.5).unwrap(); 2],
                     queued: None,
                     started,
@@ -3129,12 +3115,17 @@ mod tests {
         source.writes.insert(
             node,
             NodeWriteCoordinator {
-                mute: Some(PendingWrite {
+                mute: Some(PendingMute {
                     sent: true,
                     queued: None,
                     started: Instant::now(),
-                    layout_generation: None,
-                    controls: BTreeMap::from([(pending.clone(), PipeWireAudioTarget::DefaultSink)]),
+                    controls: BTreeMap::from([(
+                        pending.clone(),
+                        MuteOrigin {
+                            target: PipeWireAudioTarget::DefaultSink,
+                            guard: None,
+                        },
+                    )]),
                 }),
                 volume: None,
             },
@@ -3166,7 +3157,7 @@ mod tests {
             node,
             NodeWriteCoordinator {
                 mute: None,
-                volume: Some(PendingWrite {
+                volume: Some(PendingVolume {
                     sent: vec![model::FiniteVolume::new(0.75).unwrap(); 2],
                     queued: Some(vec![model::FiniteVolume::new(0.5).unwrap(); 2]),
                     started,
@@ -3218,7 +3209,7 @@ mod tests {
             node,
             NodeWriteCoordinator {
                 mute: None,
-                volume: Some(PendingWrite {
+                volume: Some(PendingVolume {
                     sent: source.snapshot().nodes[0].audio.channels.clone(),
                     queued: Some(vec![model::FiniteVolume::new(0.25).unwrap(); 2]),
                     started,
@@ -3264,14 +3255,13 @@ mod tests {
         source.writes.insert(
             node.id,
             NodeWriteCoordinator {
-                mute: Some(PendingWrite {
+                mute: Some(PendingMute {
                     sent: false,
-                    queued: Some(true),
+                    queued: Some((true, control("mute"))),
                     started,
-                    layout_generation: None,
-                    controls: pending_control(control("mute")),
+                    controls: pending_mute_control(control("mute")),
                 }),
-                volume: Some(PendingWrite {
+                volume: Some(PendingVolume {
                     sent: node.audio.channels.clone(),
                     queued: Some(vec![model::FiniteVolume::new(0.25).unwrap(); 2]),
                     started,
@@ -3314,7 +3304,7 @@ mod tests {
                 node,
                 NodeWriteCoordinator {
                     mute: None,
-                    volume: Some(PendingWrite {
+                    volume: Some(PendingVolume {
                         sent: vec![model::FiniteVolume::new(0.75).unwrap(); 2],
                         queued: Some(vec![model::FiniteVolume::new(0.5).unwrap(); 2]),
                         started,
@@ -3510,6 +3500,7 @@ mod tests {
         source
             .reconciler
             .apply([PipeWireDelta::NodeInfo(model::RawNodeInfo {
+                props_writable: Some(true),
                 raw_id: 42,
                 state: model::PipeWireNodeState::Running,
                 raw_state: 4,
@@ -3577,12 +3568,11 @@ mod tests {
         pub(crate) fn modeled_mute_deadline(start: Instant) -> (Self, Instant) {
             let mut source = source_with_audio_node();
             let node = source.snapshot().nodes[0].id;
-            source.writes.entry(node).or_default().mute = Some(PendingWrite {
+            source.writes.entry(node).or_default().mute = Some(PendingMute {
                 sent: true,
                 queued: None,
                 started: start,
-                layout_generation: None,
-                controls: pending_control(control("test")),
+                controls: pending_mute_control(control("test")),
             });
             (source, start + CONTROL_TIMEOUT)
         }
@@ -3721,6 +3711,7 @@ mod tests {
                     tracked: true,
                 },
                 PipeWireDelta::NodeInfo(model::RawNodeInfo {
+                    props_writable: Some(true),
                     raw_id,
                     state: model::PipeWireNodeState::Running,
                     raw_state: 4,

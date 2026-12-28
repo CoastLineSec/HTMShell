@@ -3,7 +3,8 @@
 The `HTMShell.Elements` module contains 8 immutable built-in behavior declarations.
 [Standalone HTML](../HTMShell/HtmlPanel.md) supports `clock-text`,
 three [read-only bindings](../HTMShell/HtmlReading.md) and `action-button`
-for [toggling and closing one overlay](../HTMShell/HtmlOverlay.md#routing).
+for [toggling and closing one overlay](../HTMShell/HtmlOverlay.md#routing)
+and [muting and unmuting default audio devices](../../guide/audio-actions.md).
 Inside [inline](../HTMShell/HtmlWidget.md#literal-inputs) and
 [imported](../HTMShell/HtmlLibrary.md) widgets, `state-text`,
 `state-token` and `state-value` can also display literal inputs.
@@ -13,7 +14,7 @@ Repeats, range controls and peak monitors require a manifest shell.
 
 - [`state-text`](state-text.md): Projects typed state into text content.
 - [`state-token`](state-token.md): Projects finite state into `data-htm-state`.
-- [`action-button`](action-button.md): Dispatches one approved pointer action.
+- [`action-button`](action-button.md): Dispatches one approved pointer or keyboard action.
 - [`clock-text`](clock-text.md): Formats one wall-clock instant in a semantic `time` element.
 - [`state-value`](state-value.md): Projects a numeric value into text and a `value` attribute.
 - [`repeat`](repeat.md): Expands a keyed service collection from an inert template.

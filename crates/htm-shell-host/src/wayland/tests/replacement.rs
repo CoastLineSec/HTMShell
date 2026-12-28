@@ -1,5 +1,7 @@
 use super::*;
 
+mod audio_actions;
+mod audio_gestures;
 mod images;
 mod libraries;
 mod linked_css;

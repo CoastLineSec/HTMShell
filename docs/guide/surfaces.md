@@ -4,7 +4,8 @@ In [standalone HTML](../types/HTMShell/HtmlPanel.md), put the surface ID
 and placement on each panel directly inside `body`. You can use
 [both edges in one file](single-file.md#add-a-bottom-panel) with independent
 heights and space reservations. Clicks pass through a panel unless they
-land on an [overlay button](../types/HTMShell/HtmlOverlay.md#input).
+land on an enabled [overlay button](../types/HTMShell/HtmlOverlay.md#input)
+or [audio mute button](audio-actions.md).
 
 An optional [Details card](single-file.md#open-a-details-card) starts
 closed. Its opener must name the card and match its output selection.

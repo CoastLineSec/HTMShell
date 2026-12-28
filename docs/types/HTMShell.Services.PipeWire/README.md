@@ -32,6 +32,7 @@ recording, persistent peak history, or spatial graph rendering.
 
 ## Examples
 
+- [Standalone mute buttons](../../../examples/audio-actions/minimal.html) and [Cadence](../../guide/audio-actions.md#try-cadence)
 - [`audio-basic`](../../../examples/audio-basic/shell.json)
 - [`audio-control-center`](../../../examples/audio-control-center/shell.json)
 - [`audio-inspector`](../../../examples/audio-inspector/shell.json)

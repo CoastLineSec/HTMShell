@@ -94,8 +94,8 @@ impl LiveDocument {
     pub(super) fn standalone_input_regions(&self) -> Result<Vec<LogicalRect>, RuntimeError> {
         let card = self.standalone_card()?;
         let mut regions = Vec::new();
-        let check_openers = card.is_none();
         let mut needs_opener = false;
+        let mut found_opener = false;
         for id in self.builtins.action_candidates() {
             let Some(target) = self
                 .builtins
@@ -104,7 +104,7 @@ impl LiveDocument {
                 continue;
             };
             let slot = target.node.slot;
-            if !matches!(
+            let routes_overlay = matches!(
                 (
                     card.is_some(),
                     target.action,
@@ -112,14 +112,17 @@ impl LiveDocument {
                 ),
                 (true, crate::ShellAction::OverlayClose, None)
                     | (false, crate::ShellAction::OverlayToggle, Some(_))
-            ) {
+            );
+            // Audio buttons can contribute panel input, never a way into
+            // or out of a card. A card already owns its entire input box.
+            if !routes_overlay && (card.is_some() || target.pipewire_target.is_none()) {
                 continue;
             }
             // Match the file's enabled-toggle rule. action_target skips
             // disabled buttons. Hidden/inert markup cannot open the card
             // either, but losing an enabled opener to CSS is a layout error.
             let Some(bounds) = self.standalone_button_box(slot) else {
-                if check_openers && !needs_opener {
+                if routes_overlay && card.is_none() && !needs_opener {
                     needs_opener = self
                         .document
                         .get_node(slot)
@@ -145,18 +148,14 @@ impl LiveDocument {
                 }
             } else {
                 self.validate_opener_shape(slot, id)?;
-                if check_openers {
-                    needs_opener = true;
-                    let center = rect(&bounds).center();
-                    let path = crate::hit::control_hit_path(
-                        &self.document,
-                        center.x as f32,
-                        center.y as f32,
-                    );
-                    if !self.control_is_hit(slot, &path) {
-                        continue;
-                    }
+                needs_opener |= routes_overlay;
+                let center = rect(&bounds).center();
+                let path =
+                    crate::hit::control_hit_path(&self.document, center.x as f32, center.y as f32);
+                if !self.control_is_hit(slot, &path) {
+                    continue;
                 }
+                found_opener |= routes_overlay;
                 // Separate regions, never a bounding union across button gaps.
                 regions.push(bounds);
             }
@@ -164,7 +163,7 @@ impl LiveDocument {
         if card.is_some() {
             return Err(unreachable_close());
         }
-        if needs_opener && regions.is_empty() {
+        if needs_opener && !found_opener {
             return Err(RuntimeError::InvalidMutationTarget(
                 "keep an enabled overlay.toggle button visible and unobstructed when readings change".into(),
             ));

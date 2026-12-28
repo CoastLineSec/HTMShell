@@ -32,7 +32,8 @@ a capability flag grants control of a device. These readers belong to
 the surface, including when passed through a [slot](HtmlWidget.md#slots-and-ownership).
 A widget definition cannot look up a service. Instead, a panel or card
 can [pass a typed reading](HtmlWidget.md#live-reading-inputs) from these
-tables. [Manifest shells](../HTMShell.Component/StateReferenceInput.md)
+tables. A [mute action](../../guide/audio-actions.md) is a separate
+permission, not a state binding. [Manifest shells](../HTMShell.Component/StateReferenceInput.md)
 also support other scopes, repeated items and controls.
 
 ## Availability and updates

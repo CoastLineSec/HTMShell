@@ -24,6 +24,7 @@ Follow the [step-by-step guide](guide/README.md) or go directly to a topic:
 - [Choose a widget's image](guide/widget-images.md)
 - [Give a widget a live reading](guide/widget-readings.md)
 - [Give a widget a button](guide/widget-actions.md)
+- [Mute the speaker or microphone](guide/audio-actions.md)
 - [Create a panel and overlay package](guide/first-shell.md)
 - [Lay out a panel and an overlay](guide/layout.md)
 - [Local packages](guide/packages.md)

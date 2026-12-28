@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Cadence</title>
+  <link rel="htm-library" href="controls" data-htm-alias="ui" data-htm-package="org.example.cadence">
+  <link rel="stylesheet" href="theme.css">
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="76">
+    <htm-resource name="speaker" src="art/speaker.png"></htm-resource>
+    <htm-resource name="mic" src="art/mic.svg"></htm-resource>
+    <htm-state name="out-status" source="pipewire.default_sink.mute_state" value-type="string"></htm-state>
+    <htm-state name="in-status" source="pipewire.default_source.mute_state" value-type="string"></htm-state>
+    <htm-state name="out-level" source="pipewire.default_sink.volume"></htm-state>
+    <htm-state name="in-level" source="pipewire.default_source.volume"></htm-state>
+    <htm-action name="out" source="pipewire.audio.toggle_mute" target="pipewire.default_sink"></htm-action>
+    <htm-action name="in" source="pipewire.audio.toggle_mute" target="pipewire.default_source"></htm-action>
+
+    <div class="rail">
+      <div class="identity">
+        <div class="wave"><i></i><i></i><i></i><i></i><i></i></div>
+        <div>
+          <div class="brand">CADENCE</div>
+          <time id="local" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+        </div>
+      </div>
+      <div class="channels">
+        <div id="speaker" class="output" data-htm-element="state-token" data-htm-bind="pipewire.default_sink.mute_state">
+          <htm-use component="ui.audio-button" input-label="Speaker" input-icon="resource:speaker"
+                   input-status="state:out-status" input-level="state:out-level" input-press="action:out"></htm-use>
+        </div>
+        <div id="microphone" class="input" data-htm-element="state-token" data-htm-bind="pipewire.default_source.mute_state">
+          <htm-use component="ui.audio-button" input-label="Microphone" input-icon="resource:mic"
+                   input-status="state:in-status" input-level="state:in-level" input-press="action:in"></htm-use>
+        </div>
+      </div>
+      <button id="open" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.toggle" data-htm-target="details">Details</button>
+    </div>
+  </header>
+
+  <aside id="details" data-htm-surface="overlay" data-htm-keyboard-interactivity="on-demand">
+    <div class="heading">
+      <div>
+        <div class="brand">CADENCE</div>
+        <strong>Sound desk</strong>
+      </div>
+      <button id="close" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.close">Close</button>
+    </div>
+    <div class="readings">
+      <div class="strip output" id="out-state" data-htm-element="state-token" data-htm-bind="pipewire.default_sink.mute_state">
+        <div class="device">
+          <img src="art/speaker.png" width="24" height="24" alt="">
+          <div>
+            <strong>Speaker</strong>
+            <span id="out-mute" data-htm-element="state-text" data-htm-bind="pipewire.default_sink.mute_state"></span>
+          </div>
+          <data id="out-volume" data-htm-element="state-value" data-htm-bind="pipewire.default_sink.volume"
+                data-htm-format="percent"></data>
+        </div>
+        <div class="switches">
+          <button id="mute-out" type="button" data-htm-element="action-button"
+                  data-htm-action="pipewire.audio.mute" data-htm-target="pipewire.default_sink">Mute</button>
+          <button id="unmute-out" type="button" data-htm-element="action-button"
+                  data-htm-action="pipewire.audio.unmute" data-htm-target="pipewire.default_sink">Unmute</button>
+        </div>
+      </div>
+      <div class="strip input" id="in-state" data-htm-element="state-token" data-htm-bind="pipewire.default_source.mute_state">
+        <div class="device">
+          <img src="art/mic.svg" width="24" height="24" alt="">
+          <div>
+            <strong>Microphone</strong>
+            <span id="in-mute" data-htm-element="state-text" data-htm-bind="pipewire.default_source.mute_state"></span>
+          </div>
+          <data id="in-volume" data-htm-element="state-value" data-htm-bind="pipewire.default_source.volume"
+                data-htm-format="percent"></data>
+        </div>
+        <div class="switches">
+          <button id="mute-in" type="button" data-htm-element="action-button"
+                  data-htm-action="pipewire.audio.mute" data-htm-target="pipewire.default_source">Mute</button>
+          <button id="unmute-in" type="button" data-htm-element="action-button"
+                  data-htm-action="pipewire.audio.unmute" data-htm-target="pipewire.default_source">Unmute</button>
+        </div>
+      </div>
+      <div class="power">
+        <div class="battery">
+          <img src="art/battery.svg" width="20" height="20" alt="">
+          <strong>Battery</strong>
+          <span id="status" data-htm-element="state-text" data-htm-bind="battery.status"></span>
+          <data id="charge" data-htm-element="state-value" data-htm-bind="battery.percentage"
+                data-htm-format="percent"></data>
+        </div>
+        <div class="profile">
+          <span>Power profile</span>
+          <span id="profile" data-htm-element="state-text" data-htm-bind="power_profile.current"></span>
+        </div>
+      </div>
+    </div>
+  </aside>
+</body>
+</html>

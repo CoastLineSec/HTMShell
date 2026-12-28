@@ -78,17 +78,20 @@ impl LiveDocument {
 
     // Losing eligibility cancels a held gesture even if another opener
     // remains reachable and this one becomes eligible again before release.
-    pub(super) fn reconcile_overlay_press(&mut self) -> bool {
-        let Some(PendingActivation {
-            node,
-            action: LiveAction::StandaloneOverlay { control, target },
-        }) = &self.pressed_action
-        else {
+    pub(super) fn reconcile_standalone_press(&mut self) -> bool {
+        let Some(PendingActivation { node, action }) = &self.pressed_action else {
             return false;
         };
-        if self.authorizes_overlay_control(control, target.as_deref())
-            && self.standalone_button_box(node.slot).is_some()
-        {
+        let authorized = match action {
+            LiveAction::StandaloneOverlay { control, target } => {
+                self.authorizes_overlay_control(control, target.as_deref())
+            }
+            LiveAction::StandaloneMute { request, guard } => {
+                self.authorizes_standalone_mute(request, *guard)
+            }
+            _ => return false,
+        };
+        if authorized && self.standalone_button_box(node.slot).is_some() {
             return false;
         }
         self.pressed_action = None;
@@ -294,6 +297,24 @@ impl LiveDocument {
                 };
                 if select(target.node) {
                     if self.markup == MarkupProfile::Standalone {
+                        if target.pipewire_target.is_some() {
+                            let control = PipeWireControlIdentity {
+                                document_generation: self.document_identity,
+                                locator: PipeWireControlLocator::Element(target.id.html_id.clone()),
+                            };
+                            let request = super::pipewire_mute_request(
+                                target.action,
+                                target.pipewire_target,
+                                control,
+                            )?;
+                            let Some(guard) = self.mute_guard(&request.target) else {
+                                continue;
+                            };
+                            return Ok(Some(PendingActivation {
+                                node: target.node,
+                                action: LiveAction::StandaloneMute { request, guard },
+                            }));
+                        }
                         match (&target.action, &target.overlay_target) {
                             (ShellAction::OverlayToggle, Some(_))
                             | (ShellAction::OverlayClose, None) => {}

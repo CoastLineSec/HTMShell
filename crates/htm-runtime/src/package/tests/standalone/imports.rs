@@ -480,6 +480,56 @@ fn mixed_exports_accept_the_same_authorized_action_directly_and_via_nested_forwa
     assert!(!error.contains("overlay.close"), "{error}");
 }
 
+#[test]
+fn imported_action_forwarder_preserves_distinct_caller_audio_roles() {
+    let (fixture, link) = mixed_library();
+    let body = "<htm-action name=sound source=pipewire.audio.toggle_mute target=pipewire.default_sink></htm-action>
+        <htm-action name=mic source=pipewire.audio.mute target=pipewire.default_source></htm-action>
+        <htm-use component=ui.action-forwarder input-activate=action:sound></htm-use>
+        <htm-use component=ui.action-forwarder input-activate=action:mic></htm-use>";
+    let shell = load(&fixture, &link, body).unwrap();
+    let bar = live(&shell, "bar");
+    let [speaker, mic] = bar.component_action_consumers() else {
+        panic!("two controls expected")
+    };
+    for (button, operation, role, guard) in [
+        (
+            speaker,
+            crate::ShellAction::PipeWireAudioToggleMute,
+            "pipewire.default_sink",
+            crate::StateBindingKey::PipeWireDefaultSinkCanSetMute,
+        ),
+        (
+            mic,
+            crate::ShellAction::PipeWireAudioMute,
+            "pipewire.default_source",
+            crate::StateBindingKey::PipeWireDefaultSourceCanSetMute,
+        ),
+    ] {
+        let reference = button.action_reference();
+        assert_eq!(reference.forwarding_provenance().len(), 1);
+        assert_eq!(reference.authorization().owner().surface_id(), "bar");
+        assert_eq!(reference.action(), operation);
+        assert_eq!(reference.target().as_str(), Some(role));
+        assert_eq!(bar.boolean_binding_target_count(guard), 1);
+    }
+    let invalid = body.replace("action:mic", "state:mic");
+    let message = load(&fixture, &link, &invalid)
+        .unwrap_err()
+        .html_diagnostic();
+    for expected in [
+        "desktop.html",
+        "ui.action-forwarder",
+        "input `activate`",
+        "read-only state reference cannot authorize an action",
+        "action-reference",
+        "state:mic",
+        "#bar",
+    ] {
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
 fn state_library(value_type: &str) -> Fixture {
     let fixture = Fixture::new();
     fixture.write_library(

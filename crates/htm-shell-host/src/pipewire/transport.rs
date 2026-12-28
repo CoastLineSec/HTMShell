@@ -15,11 +15,11 @@ use pipewire::node::{Node, NodeChangeMask, NodeListener};
 use pipewire::permissions::PermissionFlags;
 use pipewire::properties::PropertiesBox;
 use pipewire::registry::{GlobalObject, RegistryRc};
-use pipewire::spa::param::ParamType;
 use pipewire::spa::param::audio::{AudioFormat, AudioInfoRaw, AudioInfoRawFlags};
+use pipewire::spa::param::{ParamInfoFlags, ParamType};
 use pipewire::spa::pod::deserialize::PodDeserializer;
 use pipewire::spa::pod::serialize::PodSerializer;
-use pipewire::spa::pod::{Object, Pod, Property, Value, ValueArray};
+use pipewire::spa::pod::{Object, Pod, Property, PropertyFlags, Value, ValueArray};
 use pipewire::spa::utils::Direction;
 use pipewire::spa::utils::dict::DictRef;
 use pipewire::stream::{StreamFlags, StreamListener, StreamRc, StreamState};
@@ -1052,6 +1052,15 @@ fn bind_node_proxy(
                         .borrow_mut()
                         .push(PipeWireDelta::NodeInfo(RawNodeInfo {
                             raw_id,
+                            props_writable: info
+                                .change_mask()
+                                .contains(NodeChangeMask::PARAMS)
+                                .then(|| {
+                                    info.params().iter().any(|param| {
+                                        param.id() == ParamType::Props
+                                            && param.flags().contains(ParamInfoFlags::READWRITE)
+                                    })
+                                }),
                             state: node_state(raw.state),
                             raw_state: raw.state,
                             state_error,
@@ -1380,11 +1389,15 @@ fn parse_audio_properties(
         return Ok(None);
     }
     let mut muted = None;
+    let mut mute_readonly = false;
     let mut channel_volumes = None;
     let mut channel_positions = None;
     for property in object.properties {
         match (property.key, property.value) {
-            (pipewire::spa::sys::SPA_PROP_mute, Value::Bool(value)) => muted = Some(value),
+            (pipewire::spa::sys::SPA_PROP_mute, Value::Bool(value)) => {
+                muted = Some(value);
+                mute_readonly = property.flags.contains(PropertyFlags::READONLY);
+            }
             (
                 pipewire::spa::sys::SPA_PROP_channelVolumes,
                 Value::ValueArray(ValueArray::Float(values)),
@@ -1422,6 +1435,7 @@ fn parse_audio_properties(
     }
     Ok(Some(RawNodeAudioInfo {
         raw_id,
+        mute_readonly,
         channel_volumes,
         channel_positions,
         muted,
@@ -1581,6 +1595,18 @@ mod tests {
         assert_eq!(info.muted, Some(true));
         assert_eq!(info.channel_volumes, Some(vec![1.0, 0.125]));
         assert_eq!(info.channel_positions, Some(vec![3, 4]));
+    }
+
+    #[test]
+    fn read_only_mute_property_is_preserved_as_readable_not_writable() {
+        let mut mute = Property::new(pipewire::spa::sys::SPA_PROP_mute, Value::Bool(true));
+        mute.flags = PropertyFlags::READONLY;
+        let bytes = serialize_node_properties(vec![mute]).unwrap();
+        let parsed = parse_audio_properties(42, Pod::from_bytes(&bytes).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.muted, Some(true));
+        assert!(parsed.mute_readonly);
     }
 
     #[test]

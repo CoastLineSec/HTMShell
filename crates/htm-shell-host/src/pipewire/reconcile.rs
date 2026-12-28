@@ -11,6 +11,8 @@ use super::public::PipeWireNodeType;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod mute;
+
 const DEFAULT_AUDIO_SINK: &str = "default.audio.sink";
 const DEFAULT_AUDIO_SOURCE: &str = "default.audio.source";
 const DEFAULT_CONFIGURED_AUDIO_SINK: &str = "default.configured.audio.sink";
@@ -33,6 +35,8 @@ struct NodeRecord {
     muted: Option<bool>,
     audio_tracked: bool,
     writable: bool,
+    props_writable: bool,
+    mute_readonly: bool,
     ready: bool,
 }
 
@@ -65,6 +69,7 @@ pub(crate) struct PipeWireReconciler {
     metadata_generation: u64,
     metadata_writable: bool,
     metadata: BTreeMap<String, MetadataValue>,
+    mute: mute::MuteLeases,
     sequence: u64,
     resources: PipeWireResourceCounters,
     current: PipeWireSnapshot,
@@ -165,6 +170,7 @@ impl PipeWireReconciler {
         deltas: impl IntoIterator<Item = PipeWireDelta>,
     ) -> Result<(), PipeWireModelError> {
         for delta in deltas {
+            let changed_node = mute::affected_node(&delta);
             match delta {
                 PipeWireDelta::NodeAdded { raw_id, properties } => {
                     if !self.nodes.contains_key(&raw_id) && self.nodes.len() >= MAX_NODES {
@@ -190,6 +196,8 @@ impl PipeWireReconciler {
                             muted: None,
                             audio_tracked: false,
                             writable: false,
+                            props_writable: false,
+                            mute_readonly: false,
                             ready: false,
                         });
                 }
@@ -210,6 +218,7 @@ impl PipeWireReconciler {
                         node.input_ports = 0;
                         node.output_ports = 0;
                         node.ready = false;
+                        node.props_writable = false;
                     }
                 }
                 PipeWireDelta::NodeAudioInfo(info) => self.apply_node_audio_info(info)?,
@@ -285,6 +294,8 @@ impl PipeWireReconciler {
                 | PipeWireDelta::SourceError(_)
                 | PipeWireDelta::Diagnostic(_) => {}
             }
+            // Do not collapse an observed A -> B -> A into "nothing happened".
+            self.observe_mute_eligibility(changed_node);
         }
         Ok(())
     }
@@ -295,6 +306,9 @@ impl PipeWireReconciler {
         };
         if let Some(properties) = info.properties {
             node.detail_properties = Some(properties);
+        }
+        if let Some(writable) = info.props_writable {
+            node.props_writable = writable;
         }
         node.state = info.state;
         node.raw_state = info.raw_state;
@@ -369,6 +383,7 @@ impl PipeWireReconciler {
         }
         if let Some(muted) = info.muted {
             node.muted = Some(muted);
+            node.mute_readonly = info.mute_readonly;
         }
         node.audio_tracked = true;
         Ok(())
@@ -418,7 +433,8 @@ impl PipeWireReconciler {
 
     fn publish_if_changed(&mut self) -> Result<Option<PipeWireSnapshot>, PipeWireModelError> {
         let mut snapshot = self.build_snapshot()?;
-        if snapshot.same_content(&self.current) {
+        let lease_changed = self.refresh_mute_leases(&snapshot);
+        if !lease_changed && snapshot.same_content(&self.current) {
             self.resources.duplicate_publications_suppressed = self
                 .resources
                 .duplicate_publications_suppressed
@@ -734,6 +750,7 @@ mod tests {
                 properties: properties(&[("node.name", name), ("media.class", media_class)]),
             },
             PipeWireDelta::NodeInfo(RawNodeInfo {
+                props_writable: Some(true),
                 raw_id,
                 state: PipeWireNodeState::Running,
                 raw_state: 4,
@@ -842,6 +859,7 @@ mod tests {
             let linear = if index % 2 == 0 { 0.125 } else { 1.0 };
             reconciler
                 .apply([PipeWireDelta::NodeAudioInfo(RawNodeAudioInfo {
+                    mute_readonly: false,
                     raw_id: 9,
                     channel_volumes: Some(vec![linear, linear]),
                     channel_positions: Some(vec![3, 4]),
@@ -851,6 +869,7 @@ mod tests {
             assert_eq!(reconciler.current().nodes[0].id, identity);
         }
         let duplicate = PipeWireDelta::NodeAudioInfo(RawNodeAudioInfo {
+            mute_readonly: false,
             raw_id: 9,
             channel_volumes: Some(vec![1.0, 1.0]),
             channel_positions: Some(vec![3, 4]),
@@ -883,6 +902,7 @@ mod tests {
                 tracked: true,
             },
             PipeWireDelta::NodeAudioInfo(RawNodeAudioInfo {
+                mute_readonly: false,
                 raw_id: 12,
                 channel_volumes: Some(vec![1.0, 0.125]),
                 channel_positions: Some(vec![3, 4]),
@@ -896,6 +916,7 @@ mod tests {
 
         let volume_only = reconciler
             .apply([PipeWireDelta::NodeAudioInfo(RawNodeAudioInfo {
+                mute_readonly: false,
                 raw_id: 12,
                 channel_volumes: Some(vec![0.125, 1.0]),
                 channel_positions: None,
@@ -908,6 +929,7 @@ mod tests {
 
         let replacement = reconciler
             .apply([PipeWireDelta::NodeAudioInfo(RawNodeAudioInfo {
+                mute_readonly: false,
                 raw_id: 12,
                 channel_volumes: None,
                 channel_positions: Some(vec![4, 3]),
@@ -1065,6 +1087,7 @@ mod tests {
                         properties: properties(&[("node.name", "node")]),
                     },
                     PipeWireDelta::NodeInfo(RawNodeInfo {
+                        props_writable: Some(true),
                         raw_id,
                         state,
                         raw_state: index as i32,

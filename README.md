@@ -84,6 +84,12 @@ the card without changing your device settings.
 htmshell-live examples/widget-actions/desktop.html --watch
 ```
 
+To [mute or unmute your default speaker and microphone](docs/guide/audio-actions.md),
+start with [two buttons in one file](examples/audio-actions/minimal.html)
+or try [Cadence](examples/audio-actions/desktop.html). Unlike Beacon,
+**these audio buttons change real device settings**. Toggling a muted
+microphone can unmute it.
+
 See [running from source](docs/guide/running-from-source.md#run-a-single-html-file)
 if you haven't installed the executable.
 

@@ -31,6 +31,7 @@ struct ProviderStamp {
     clock: StateValueVersion,
     power: [(StateProviderIdentity, StateValueVersion); 2],
     audio: StateValueVersion,
+    mute_guards: [Option<u64>; 2],
 }
 
 impl ProviderStamp {
@@ -40,6 +41,7 @@ impl ProviderStamp {
             clock: State::clock_version(clock.generation, clock.sequence),
             power: state.power_versions(state.battery.current_snapshot()),
             audio: State::pipewire_version(state.pipewire.snapshot()),
+            mute_guards: state.mute_guards(),
         }
     }
 }
@@ -52,6 +54,8 @@ struct Readings {
     text: Vec<(StateBindingKey, String)>,
     tokens: Vec<(StateBindingKey, StateToken)>,
     values: Vec<(StateBindingKey, htm_runtime::NumericValue)>,
+    booleans: Vec<(StateBindingKey, Option<bool>)>,
+    mute_guards: Option<[Option<u64>; 2]>,
 }
 
 impl Readings {
@@ -91,6 +95,8 @@ impl Readings {
             readings
                 .versions
                 .push((StateProviderIdentity::PipeWire, stamp.audio));
+            readings.booleans.extend(projections.booleans);
+            readings.mute_guards = Some(stamp.mute_guards);
             readings.text.extend(projections.text);
             readings.tokens.extend(projections.tokens);
             readings.values.extend(projections.values);
@@ -253,6 +259,7 @@ impl State {
             if let Some(readings) = &readings
                 && !readings.versions.is_empty()
                 && (runtime.measurements().binding_count != 0
+                    || !runtime.pipewire_demand().is_empty()
                     || outputs.contains_key(&runtime.document_identity().serial))
             {
                 let clocks = outputs
@@ -263,6 +270,8 @@ impl State {
                     text: &readings.text,
                     tokens: &readings.tokens,
                     values: &readings.values,
+                    booleans: &readings.booleans,
+                    standalone_mute_guards: readings.mute_guards,
                     clocks: &clocks,
                     ..Default::default()
                 })?;

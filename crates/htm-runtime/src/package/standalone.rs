@@ -315,13 +315,13 @@ fn load(
         };
         if !surfaces
             .iter()
-            .any(|surface| surface.panel().is_some() && surface.has_standalone_controls())
+            .any(|surface| surface.panel().is_some() && surface.has_standalone_overlay_controls())
         {
             return Err(missing(format!(
                 "overlay #{id} needs an enabled panel action-button with data-htm-action=\"overlay.toggle\" data-htm-target=\"{id}\" or a widget with that action"
             )));
         }
-        if !card.has_standalone_controls() {
+        if !card.has_standalone_overlay_controls() {
             return Err(missing(format!(
                 "overlay #{id} needs an enabled action-button inside it with data-htm-action=\"overlay.close\" or a widget with that action"
             )));
@@ -413,10 +413,12 @@ struct SurfaceRoot {
     image_paths: BTreeSet<String>,
 }
 
+/// Compare the authorized operation and role, not the device currently
+/// assigned to it. Only the provider knows about concrete device lifetimes.
 #[derive(Debug, PartialEq, Eq)]
-enum OverlayRoute {
-    Toggle(String),
-    Close,
+struct ControlRoute {
+    action: crate::ShellAction,
+    target: ComponentActionTarget,
 }
 
 /// Root buttons have authored IDs. Widget controls have a logical path
@@ -427,23 +429,31 @@ struct WidgetButton {
     path: Vec<crate::component::WidgetActionStep>,
     fallback_slots: Vec<crate::component::ComponentSlotName>,
     grant: ComponentInputName,
-    route: OverlayRoute,
+    route: ControlRoute,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Controls {
-    direct: BTreeMap<String, OverlayRoute>,
+    direct: BTreeMap<String, ControlRoute>,
     widgets: Vec<WidgetButton>,
-    pub(super) enabled: bool,
+    pub(super) overlay_enabled: bool,
 }
 
 impl Controls {
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         self.direct.len() + self.widgets.len()
     }
 
     pub(super) fn compatible_with(&self, next: &Self) -> bool {
         self.direct == next.direct && self.widgets == next.widgets
+    }
+
+    fn record_eligibility(&mut self, route: &ControlRoute, enabled: bool) {
+        self.overlay_enabled |= enabled
+            && matches!(
+                route.action,
+                crate::ShellAction::OverlayToggle | crate::ShellAction::OverlayClose
+            );
     }
 
     pub(crate) fn register_widget(
@@ -458,24 +468,18 @@ impl Controls {
                 "at most {MAX_BUTTONS} action buttons are allowed per file after widget expansion, including disabled buttons"
             )));
         }
-        let route = match (grant.action(), grant.target()) {
-            (crate::ShellAction::OverlayToggle, ComponentActionTarget::Overlay(id)) => {
-                OverlayRoute::Toggle(id.to_string())
-            }
-            (crate::ShellAction::OverlayClose, ComponentActionTarget::None) => OverlayRoute::Close,
-            _ => {
-                return Err(invalid(
-                    "widget requires a panel toggle or a self-closing overlay action",
-                ));
-            }
+        // Only surface grants checked by push_action can reach this point.
+        let route = ControlRoute {
+            action: grant.action(),
+            target: grant.target().clone(),
         };
+        self.record_eligibility(&route, enabled);
         self.widgets.push(WidgetButton {
             path: path.to_vec(),
             fallback_slots: fallback_slots.to_vec(),
             grant: grant.name().clone(),
             route,
         });
-        self.enabled |= enabled;
         Ok(())
     }
 
@@ -483,9 +487,9 @@ impl Controls {
         self.direct
             .values()
             .chain(self.widgets.iter().map(|w| &w.route))
-            .find_map(|route| match route {
-                OverlayRoute::Toggle(id) => Some(id.as_str()),
-                OverlayRoute::Close => None,
+            .find_map(|route| match &route.target {
+                ComponentActionTarget::Overlay(id) => Some(id.as_ref()),
+                _ => None,
             })
     }
 }
@@ -637,7 +641,7 @@ impl Declarations {
             && !matches!(builtin, None | Some("clock-text" | "action-button"))
         {
             return Err(invalid(
-                "use clock-text, state-text, state-token, state-value or an overlay action-button; other built-ins require a manifest",
+                "use clock-text, state-text, state-token, state-value or an action-button; other built-ins require a manifest",
             ));
         }
         let id = attr("id");
@@ -694,6 +698,22 @@ impl Declarations {
                 _ => false,
             };
             if !supported {
+                if builtin == Some("action-button") {
+                    let hint = match key {
+                        TARGET => {
+                            "the calling surface supplies the target through the action input"
+                        }
+                        "data-htm-enabled-bind" => {
+                            "mute availability is automatic; use disabled for a permanently inactive control"
+                        }
+                        _ => {
+                            "standalone buttons take only an action and its required target, without parameters"
+                        }
+                    };
+                    return Err(invalid(format!(
+                        "unsupported `{key}` on action-button; {hint}"
+                    )));
+                }
                 return Err(invalid(format!(
                     "unsupported `{key}` on <{name}>; keep panel geometry on panels, keyboard settings on overlays and built-ins inside their surface"
                 )));
@@ -725,7 +745,7 @@ impl Declarations {
         } else if builtin == Some("action-button") {
             if name != "button" || attr("type") != Some("button") {
                 return Err(invalid(
-                    "use <button type=\"button\" data-htm-element=\"action-button\"> for an overlay control",
+                    "use <button type=\"button\" data-htm-element=\"action-button\"> for an overlay or audio control",
                 ));
             }
             if widget {
@@ -1087,8 +1107,8 @@ impl Declarations {
                         let enabled =
                             !unavailable && !element.has_attr(blitz_dom::local_name!("disabled"));
                         let controls = &mut roots[index].controls;
+                        controls.record_eligibility(&route, enabled);
                         controls.direct.insert(button.to_owned(), route);
-                        controls.enabled |= enabled;
                     }
                     _ => (),
                 }
@@ -1147,30 +1167,63 @@ impl Declarations {
     }
 }
 
+const STANDALONE_ACTIONS: &str = "overlay.toggle, overlay.close, pipewire.audio.mute, pipewire.audio.unmute or pipewire.audio.toggle_mute";
+
+fn is_mute_action(action: crate::ShellAction) -> bool {
+    matches!(
+        action,
+        crate::ShellAction::PipeWireAudioMute
+            | crate::ShellAction::PipeWireAudioUnmute
+            | crate::ShellAction::PipeWireAudioToggleMute
+    )
+}
+
+/// Shared by root buttons and widget grants. Never accept configured
+/// preferences, concrete device identifiers or a role inferred from a reading.
+fn mute_target(target: Option<&str>, attribute: &str) -> Result<ComponentActionTarget, String> {
+    match target {
+        Some("pipewire.default_sink") => Ok(ComponentActionTarget::PipeWireDefaultSink),
+        Some("pipewire.default_source") => Ok(ComponentActionTarget::PipeWireDefaultSource),
+        _ => Err(format!(
+            "invalid {attribute} `{}`; mute actions require {attribute}=\"pipewire.default_sink\" (speaker) or {attribute}=\"pipewire.default_source\" (microphone)",
+            target.unwrap_or("(missing)")
+        )),
+    }
+}
+
 fn validate_button(
     element: &blitz_dom::ElementData,
     owner: &SurfaceDeclaration,
     overlay: Option<&SurfaceDeclaration>,
     ids: &BTreeMap<String, Range<usize>>,
     source: &str,
-) -> Result<OverlayRoute, PackageLoadError> {
-    let action = element.attr(blitz_dom::LocalName::from(ACTION));
+) -> Result<ControlRoute, PackageLoadError> {
+    use crate::ShellAction::{OverlayClose, OverlayToggle};
+    let raw = element
+        .attr(blitz_dom::LocalName::from(ACTION))
+        .unwrap_or_default();
     let target = element.attr(blitz_dom::LocalName::from(TARGET));
-    match owner.preset {
-        SurfacePreset::Overlay(_) => {
-            if action != Some(crate::ShellAction::OverlayClose.as_str()) || target.is_some() {
+    let unsupported = || {
+        invalid(format!(
+            "surface #{}: unsupported {ACTION} `{raw}`; use {STANDALONE_ACTIONS}",
+            owner.id
+        ))
+    };
+    let action = raw
+        .parse::<crate::ShellAction>()
+        .map_err(|()| unsupported())?;
+    let target = match (action, &owner.preset) {
+        (action, _) if is_mute_action(action) => mute_target(target, TARGET)
+            .map_err(|detail| invalid(format!("surface #{}: {raw}: {detail}", owner.id)))?,
+        (OverlayClose, SurfacePreset::Overlay(_)) => {
+            if target.is_some() {
                 return Err(invalid(
-                    "an overlay button requires data-htm-action=\"overlay.close\" without data-htm-target",
+                    "remove data-htm-target; overlay.close closes its own card",
                 ));
             }
-            Ok(OverlayRoute::Close)
+            ComponentActionTarget::None
         }
-        SurfacePreset::Panel(_) => {
-            if action != Some(crate::ShellAction::OverlayToggle.as_str()) {
-                return Err(invalid(
-                    "a panel button requires data-htm-action=\"overlay.toggle\" and data-htm-target naming an overlay",
-                ));
-            }
+        (OverlayToggle, SurfacePreset::Panel(_)) => {
             let Some(card) = overlay else {
                 return Err(invalid(
                     "overlay.toggle needs a matching <aside data-htm-surface=\"overlay\"> inside body",
@@ -1190,9 +1243,16 @@ fn validate_button(
                     owner.id, card.id,
                 )));
             }
-            Ok(OverlayRoute::Toggle(card.id.clone()))
+            ComponentActionTarget::Overlay(Arc::from(card.id.as_str()))
         }
-    }
+        (OverlayClose | OverlayToggle, _) => {
+            return Err(invalid(
+                "use overlay.toggle on a panel and overlay.close on the overlay",
+            ));
+        }
+        _ => return Err(unsupported()),
+    };
+    Ok(ControlRoute { action, target })
 }
 
 fn validate_static_tag(name: &str) -> Result<(), PackageLoadError> {
@@ -1285,6 +1345,6 @@ fn validate_static_attribute(key: &str, value: &str) -> Result<(), PackageLoadEr
 
 fn interactive(feature: &str) -> PackageLoadError {
     invalid(format!(
-        "unsupported interaction `{feature}`; standalone panels are click-through except for explicit overlay.toggle action-buttons. Remove it or use a manifest for other controls"
+        "unsupported interaction `{feature}`; standalone panels are click-through except for eligible overlay and mute action-buttons. Remove it or use a manifest for other controls"
     ))
 }

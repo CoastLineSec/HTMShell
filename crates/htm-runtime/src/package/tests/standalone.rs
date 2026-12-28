@@ -1,6 +1,7 @@
 use super::*;
 
 mod action_grants;
+mod audio_actions;
 mod grants;
 mod images;
 mod imports;

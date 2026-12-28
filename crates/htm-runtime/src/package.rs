@@ -771,9 +771,18 @@ impl SurfaceTemplate {
         self.standalone_controls()?.overlay_target()
     }
 
-    /// A final, enabled control, not just a grant or a forwarded input.
+    /// A final control needs a seat even if it starts unavailable or disabled:
+    /// provider recovery or a compatible edit can enable it. Unused grants
+    /// and forwarded inputs without a button do not count.
     pub fn has_standalone_controls(&self) -> bool {
-        self.standalone_controls().is_some_and(|c| c.enabled)
+        self.standalone_controls().is_some_and(|c| c.count() != 0)
+    }
+
+    /// A statically enabled opener (panel) or dismissal (overlay). Audio
+    /// controls must never substitute for either of these routes.
+    pub fn has_standalone_overlay_controls(&self) -> bool {
+        self.standalone_controls()
+            .is_some_and(|c| c.overlay_enabled)
     }
 
     pub fn id(&self) -> &str {
@@ -1484,6 +1493,7 @@ fn validate_snapshot_runtime_bindings(
                     SurfaceProfile::Package => None,
                     SurfaceProfile::Standalone { positions, .. } => Some(positions),
                 },
+                standalone: surface.is_standalone(),
                 standalone_overlay_target: surface.standalone_overlay_target(),
             },
             &instantiated.input_consumers,
@@ -1660,7 +1670,7 @@ impl ValidatedManifest {
                 && !current.compatible_with(replacement)
             {
                 return Err(incompatible(format!(
-                    "restart to change action-button IDs, widget control paths, grants or overlay routes on surface #{}",
+                    "restart to change action-button IDs, widget control paths, grants, operations or targets on surface #{}",
                     surface.id()
                 )));
             }

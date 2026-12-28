@@ -1,0 +1,19 @@
+button {
+  display: flex; align-items: center; justify-content: center; gap: var(--button-gap, 12px);
+  box-sizing: border-box; width: var(--button-width, 224px); height: 54px;
+  padding: 0 var(--button-inset, 14px); border: 2px solid transparent; border-radius: 14px;
+  background: #1d2240; color: white;
+  text-align: var(--button-align, left); font: 14px "DejaVu Sans", sans-serif;
+}
+img { display: var(--icon-display, block); }
+.readout { width: 98px; }
+.label { display: block; font-weight: bold; }
+.status { display: block; margin-top: 2px; font-size: 13px; color: var(--signal, #cbd4ff); }
+data { display: var(--level-display, block); width: 54px; text-align: right; font-size: 15px; font-weight: bold; }
+data:not([value]) { color: #bcbdd1; }
+button:hover { background: #323b64; }
+button:active { background: #11162c; }
+button:disabled { background: #42445a; color: #eeeeff; }
+button[data-htm-state="pending"] { border-color: #ffca4d; }
+button[data-htm-state="failed"] { border-color: #ff7687; }
+button:focus { outline: 3px solid #7250cb; }

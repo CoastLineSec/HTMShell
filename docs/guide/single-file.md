@@ -89,7 +89,7 @@ not whether every CSS property will paint as expected.
 | Change an [inline widget](widgets.md), its label, reading or scoped styles | Save with `--watch` running. All uses must still be valid. |
 | Edit an [imported library](widget-libraries.md) | Save with `--watch` running. Nested library files are watched too. |
 | Add, remove or rename a surface, change its output, edge, thickness, space reservation or keyboard policy | Stop and restart the shell. A watch run keeps the previous configuration. |
-| Add, remove, rename or retarget an overlay control, or change a [widget button's authorization](widget-actions.md) | Stop and restart the shell. Changing the text on a button is fine with `--watch`. |
+| Add, remove, rename or retarget a control, or change a [widget button's authorization](widget-actions.md) | Stop and restart the shell. Changing the text on a button is fine with `--watch`. |
 
 ## Add a bottom panel
 
@@ -329,10 +329,11 @@ To reuse markup within this file, [define an inline widget](widgets.md).
 To let each panel pick a widget's icon, [use a slot or an image input](widget-images.md).
 To let each copy follow a different reading, [pass a state input](widget-readings.md).
 To give a widget a working Details or Close button, [pass an overlay action](widget-actions.md).
+To mute your default speaker or microphone, [add an audio control](audio-actions.md).
 To share it between desktops, [import a local widget library](widget-libraries.md).
 None of these requires a desktop manifest.
 
-For device lists, device controls or more actions, start with the
+For device lists, volume sliders or more actions, start with the
 [manifest walkthrough](first-shell.md). A
 manifest defines one panel and one overlay, not two panels. Copy
 the `time` element into its panel, keeping its ID unique. You can keep
@@ -343,4 +344,5 @@ Move the native settings to the manifest's [panel entry](surfaces.md#panels):
 Manifests require `"outputs": "all"`; there is no named-output equivalent.
 Remove the surface attributes from the HTML. Keep the manifest's required
 controls. In a manifest panel, `overlay.toggle` uses the paired overlay
-implicitly: omit `data-htm-target`.
+implicitly: omit `data-htm-target`. For direct mute buttons, add the
+[matching enabled binding](audio.md) for the selected default role.

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Imported mute buttons</title>
+  <link rel="htm-library" href="controls" data-htm-alias="ui" data-htm-package="org.example.cadence">
+  <style>
+    body { margin: 0; }
+    header {
+      height: 100vh; display: flex; align-items: center;
+      justify-content: center; gap: 10px; background: #efecff;
+    }
+    .speaker { --signal: #91d6ff; }
+    .microphone { --signal: #ffc49f; }
+    @media (max-width: 500px) {
+      header { --button-width: 116px; --button-inset: 4px; --button-align: center; --icon-display: none; --level-display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="72">
+    <htm-resource name="speaker" src="art/speaker.png"></htm-resource>
+    <htm-resource name="mic" src="art/mic.svg"></htm-resource>
+    <htm-state name="out-status" source="pipewire.default_sink.mute_state" value-type="string"></htm-state>
+    <htm-state name="in-status" source="pipewire.default_source.mute_state" value-type="string"></htm-state>
+    <htm-state name="out-level" source="pipewire.default_sink.volume"></htm-state>
+    <htm-state name="in-level" source="pipewire.default_source.volume"></htm-state>
+    <htm-action name="out" source="pipewire.audio.toggle_mute" target="pipewire.default_sink"></htm-action>
+    <htm-action name="in" source="pipewire.audio.toggle_mute" target="pipewire.default_source"></htm-action>
+
+    <div class="speaker">
+      <htm-use component="ui.audio-button" input-label="Speaker" input-icon="resource:speaker"
+               input-status="state:out-status" input-level="state:out-level" input-press="action:out"></htm-use>
+    </div>
+    <div class="microphone">
+      <htm-use component="ui.audio-button" input-label="Microphone" input-icon="resource:mic"
+               input-status="state:in-status" input-level="state:in-level" input-press="action:in"></htm-use>
+    </div>
+  </header>
+</body>
+</html>

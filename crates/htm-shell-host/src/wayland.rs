@@ -2601,7 +2601,16 @@ impl State {
         }
     }
 
+    fn mute_guards(&self) -> [Option<u64>; 2] {
+        use htm_runtime::PipeWireAudioTarget::{DefaultSink, DefaultSource};
+        [
+            self.pipewire.mute_guard(&DefaultSink),
+            self.pipewire.mute_guard(&DefaultSource),
+        ]
+    }
+
     fn fanout_pipewire_snapshot(&mut self, snapshot: &PipeWireSnapshot, demand: &PipeWireDemand) {
+        let guards = self.mute_guards();
         let mut dismiss = Vec::new();
         let peak_projections = self.pipewire.peak_projections();
         let projections = Self::pipewire_projections(snapshot, demand, &peak_projections);
@@ -2624,6 +2633,7 @@ impl State {
                     tokens: &projections.tokens,
                     values: &projections.values,
                     booleans: &projections.booleans,
+                    standalone_mute_guards: Some(guards),
                     repeats: &projections.repeats,
                     peaks: Some((&peak_projections, surface.mapped)),
                     ..Default::default()
@@ -2945,6 +2955,12 @@ impl State {
         }
         self.keyboard_unmap(owner);
         let mut surface = self.surfaces.swap_remove(index);
+        if let Some(runtime) = &surface.runtime
+            && runtime.has_standalone_controls()
+        {
+            self.pipewire
+                .retire_mute_document(runtime.document_identity());
+        }
         surface.lifecycle.output_lost();
         surface.desired_mapped = false;
         surface.mapped = false;
@@ -4090,16 +4106,25 @@ impl State {
         release_started: Option<Instant>,
     ) {
         let owner = self.surfaces[index].owner;
-        if let LiveAction::StandaloneOverlay { control, target } = &action {
+        if matches!(
+            action,
+            LiveAction::StandaloneOverlay { .. } | LiveAction::StandaloneMute { .. }
+        ) {
             let surface = &self.surfaces[index];
             if !surface.mapped
                 || !surface.desired_mapped
                 || surface.awaiting_replacement_commit
                 || surface.presentation_failed
-                || !surface
-                    .runtime
-                    .as_ref()
-                    .is_some_and(|doc| doc.authorizes_overlay_control(control, target.as_deref()))
+                || !surface.runtime.as_ref().is_some_and(|doc| match &action {
+                    LiveAction::StandaloneOverlay { control, target } => {
+                        doc.authorizes_overlay_control(control, target.as_deref())
+                    }
+                    LiveAction::StandaloneMute { request, guard } => {
+                        self.pipewire.mute_guard(&request.target) == Some(*guard)
+                            && doc.authorizes_standalone_mute(request, *guard)
+                    }
+                    _ => false,
+                })
             {
                 // An event retired with its document is not a host failure.
                 return;
@@ -4165,7 +4190,7 @@ impl State {
             return self.handle_manifest_action(owner, action);
         }
         match action {
-            LiveAction::StandaloneOverlay { .. } => {
+            LiveAction::StandaloneOverlay { .. } | LiveAction::StandaloneMute { .. } => {
                 return Err(ShellHostError::Wayland(
                     "standalone route outside an HTML document".into(),
                 ));
@@ -4272,6 +4297,13 @@ impl State {
             return Ok(());
         }
         let (control, result) = match action {
+            LiveAction::StandaloneMute { request, guard } => {
+                let control = request.control.clone();
+                (
+                    control,
+                    self.pipewire.request_standalone_mute(request, guard),
+                )
+            }
             LiveAction::PipeWireAudio(request) => {
                 let control = request.control.clone();
                 (control, self.pipewire.request_control(request))
@@ -4296,9 +4328,15 @@ impl State {
             } else {
                 htm_runtime::PipeWireControlState::Failed
             };
-            if let Some(runtime) = self.surfaces[index].runtime.as_mut() {
-                let _ = runtime.apply_pipewire_control_state(&control, state);
+            if let Some(runtime) = self.surfaces[index].runtime.as_mut()
+                && runtime
+                    .apply_pipewire_control_state(&control, state)
+                    .unwrap_or(false)
+            {
+                let mut dismiss = Vec::new();
+                self.surfaces[index].check_reading_input(&mut dismiss);
                 self.surfaces[index].scheduler.mark_dirty();
+                self.dismiss_unsafe_cards(dismiss);
             }
             self.fanout_current_pipewire_snapshot();
             eprintln!("htmshell-live: PipeWire request was contained: {error}");
@@ -4311,6 +4349,7 @@ impl State {
     fn fanout_pipewire_results(&mut self, snapshot_changed: bool) -> bool {
         let outcomes = self.pipewire.take_control_outcomes();
         let had_outcomes = !outcomes.is_empty();
+        let mut dismiss = Vec::new();
         let mut restore_authoritative_values = false;
         for outcome in outcomes {
             restore_authoritative_values |= matches!(
@@ -4323,12 +4362,16 @@ impl State {
                     continue;
                 };
                 match runtime.apply_pipewire_control_state(&outcome.control, outcome.state) {
-                    Ok(true) if surface.desired_mapped => surface.scheduler.mark_dirty(),
+                    Ok(true) if surface.desired_mapped => {
+                        surface.check_reading_input(&mut dismiss);
+                        surface.scheduler.mark_dirty();
+                    }
                     Ok(_) => {}
                     Err(_) => {}
                 }
             }
         }
+        self.dismiss_unsafe_cards(dismiss);
         if snapshot_changed || restore_authoritative_values {
             self.fanout_current_pipewire_snapshot();
         }
@@ -4439,7 +4482,9 @@ impl State {
                 self.refresh_manifest_surface_bindings(overlay_owner)?;
                 self.refresh_manifest_surface_bindings(panel_owner)?;
             }
-            LiveAction::StandaloneOverlay { .. } | LiveAction::SingleOverlayActivate => {
+            LiveAction::StandaloneOverlay { .. }
+            | LiveAction::StandaloneMute { .. }
+            | LiveAction::SingleOverlayActivate => {
                 return Err(ShellHostError::Wayland(
                     "single-overlay action is invalid in manifest mode".into(),
                 ));
@@ -4483,6 +4528,18 @@ impl State {
             return Err(ShellHostError::Wayland(
                 "HTML action source is not active".into(),
             ));
+        }
+        if let LiveAction::StandaloneMute { request, guard } = &action {
+            if !self.surfaces.iter().any(|surface| {
+                surface.owner == owner
+                    && surface
+                        .runtime
+                        .as_ref()
+                        .is_some_and(|doc| doc.authorizes_standalone_mute(request, *guard))
+            }) {
+                return Ok(());
+            }
+            return self.handle_pipewire_action(owner, action);
         }
         let target = match (source.kind, action) {
             (
@@ -4647,6 +4704,13 @@ impl State {
             #[cfg(feature = "gpu-renderer")]
             self.release_gpu_surface(index, true);
             let surface = &mut self.surfaces[index];
+            if let Some(runtime) = &mut surface.runtime
+                && runtime.has_standalone_controls()
+            {
+                self.pipewire
+                    .retire_mute_document(runtime.document_identity());
+                runtime.retire_standalone_mute_feedback()?;
+            }
             if surface
                 .runtime
                 .as_mut()
@@ -5887,7 +5951,7 @@ fn validate_manifest_action_source(
     overlay_open: bool,
 ) -> Result<(), &'static str> {
     match action {
-        LiveAction::StandaloneOverlay { .. } => {
+        LiveAction::StandaloneOverlay { .. } | LiveAction::StandaloneMute { .. } => {
             Err("standalone overlay routes are invalid in a package")
         }
         LiveAction::ToggleOverlay if owner == panel_owner => Ok(()),

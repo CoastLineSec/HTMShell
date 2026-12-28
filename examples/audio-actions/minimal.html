@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Audio controls</title>
+  <style>
+    body { margin: 0; }
+    header { display: flex; align-items: center; justify-content: center; gap: 8px; height: 100vh; }
+  </style>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel">
+    <button id="speaker" type="button" data-htm-element="action-button"
+            data-htm-action="pipewire.audio.toggle_mute"
+            data-htm-target="pipewire.default_sink">Toggle speaker mute</button>
+    <button id="microphone" type="button" data-htm-element="action-button"
+            data-htm-action="pipewire.audio.toggle_mute"
+            data-htm-target="pipewire.default_source">Toggle mic mute</button>
+  </header>
+</body>
+</html>

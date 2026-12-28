@@ -88,6 +88,7 @@ lets you style the whole group. Add these rules inside your `style` block:
 
 If you change mute in your usual audio controls, the text and color
 follow the device. Clicking the reading itself doesn't change the setting.
+For an actual control, [add a mute button](audio-actions.md).
 
 ## Power profile and time
 

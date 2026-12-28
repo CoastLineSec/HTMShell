@@ -6,11 +6,13 @@
 
 ## Usage
 
-The example below uses a manifest panel. In [standalone HTML](../HTMShell/HtmlOverlay.md#routing),
-only `overlay.toggle` and `overlay.close` are available. Give direct
-buttons a unique ID and `type="button"`. On a direct toggle set
-`data-htm-target` to the overlay ID. For a [widget button](../HTMShell/HtmlWidget.md#action-inputs),
-put the target on the toggle declaration instead. Close never takes a target.
+The example below uses a manifest panel. In standalone HTML, use an
+[overlay button](../HTMShell/HtmlOverlay.md#routing) or a
+[mute button](../../guide/audio-actions.md). Give direct buttons a
+unique ID and `type="button"`. Set `data-htm-target` to the overlay ID
+for `overlay.toggle`, or to the exact default device role for mute actions.
+For a [widget button](../HTMShell/HtmlWidget.md#action-inputs), put the
+target on the action declaration instead. Close never takes a target.
 
 ```html
 <button id="overlay-toggle"
@@ -31,7 +33,7 @@ put the target on the toggle declaration instead. Close never takes a target.
 | `data-htm-element` | Must be `action-button` |
 | `data-htm-action` | Required approved action |
 | `data-htm-target` | Required for direct standalone overlay toggles, clock and external PipeWire audio actions, forbidden on component buttons or where the action defines no target |
-| `data-htm-enabled-bind` | Boolean availability binding. Required for direct mute and preferred-default actions; forbidden for peak actions. |
+| `data-htm-enabled-bind` | Boolean availability binding. Required for direct mute and preferred-default actions in manifests; forbidden in standalone HTML and for peak actions. |
 | `disabled` | Optional HTML boolean attribute |
 
 The action must be permitted from the document's surface kind. Other HTMShell behavior attributes are rejected.
@@ -77,7 +79,12 @@ Clock actions resolve `data-htm-target` as an exact `id` in the same document. T
 
 ### Mute a default device
 
-A root button using `pipewire.audio.mute`, `pipewire.audio.unmute` or
+In standalone HTML, `data-htm-target` supplies the actual default role.
+HTMShell derives `can_set_mute` automatically. Use `:disabled` for
+availability styling and [request feedback](../HTMShell.Actions/PipeWireAudio.md#confirmation)
+for pending operations.
+
+In a manifest, a root button using `pipewire.audio.mute`, `pipewire.audio.unmute` or
 `pipewire.audio.toggle_mute` outside a repeat must name both the actual
 default device and its matching enabled binding:
 
@@ -96,6 +103,8 @@ bindings, raw IDs and configured defaults are rejected. A component using
 an [action reference](#component-consumption) gets this guard automatically.
 
 ### Current node and preferences
+
+These controls and peak monitoring require a manifest.
 
 Inside [`pipewire.nodes`](repeat.md#pipewire-node-controls), mute actions
 target the current item and require `item.can_set_mute`. Omit `data-htm-target`.

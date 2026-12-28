@@ -155,7 +155,7 @@ impl Grants {
             return Err(PackageLoadError::new(
                 malformed,
                 format!(
-                    "surface #{id}: use an empty <htm-action> with name, source and (for overlay.toggle only) target; close it with </htm-action>"
+                    "surface #{id}: use an empty <htm-action> with name, source and (except for overlay.close) target; close it with </htm-action>. No parameters or availability overrides are allowed"
                 ),
             ));
         }
@@ -190,10 +190,12 @@ impl Grants {
         let source = raw.parse::<crate::ShellAction>().map_err(|()| {
             fail(
                 PackageErrorKind::SurfaceActionSourceUnknown,
-                &format!("unknown source `{raw}`; use overlay.toggle or overlay.close"),
+                &format!("unknown source `{raw}`; use {STANDALONE_ACTIONS}"),
             )
         })?;
         let target = match (source, preset) {
+            (action, _) if is_mute_action(action) => mute_target(target, "target")
+                .map_err(|detail| fail(PackageErrorKind::SurfaceActionTargetInvalid, &detail))?,
             (OverlayToggle, SurfacePreset::Panel(_)) => {
                 let Some(id) = target.filter(|id| validate_v1_id("target", id).is_ok()) else {
                     return Err(fail(
@@ -221,9 +223,7 @@ impl Grants {
             _ => {
                 return Err(fail(
                     PackageErrorKind::SurfaceActionSourceIneligible,
-                    &format!(
-                        "standalone HTML cannot invoke `{raw}`; use overlay.toggle or overlay.close"
-                    ),
+                    &format!("standalone HTML cannot invoke `{raw}`; use {STANDALONE_ACTIONS}"),
                 ));
             }
         };

@@ -37,7 +37,8 @@ the roots does not exchange their settings. See [Two panels](../../../examples/s
 
 Reservation asks the compositor to leave the panel's height free. With
 `false` windows may extend behind the bar. With either setting, clicks
-pass through even opaque backgrounds except over [overlay buttons](HtmlOverlay.md#input).
+pass through even opaque backgrounds except over eligible [overlay buttons](HtmlOverlay.md#input)
+and [mute buttons](../../guide/audio-actions.md).
 A panel never takes keyboard focus. CSS dimensions do not resize the native
 surface. The same [scaling rules](../../guide/surfaces.md#outputs-and-scaling)
 apply as for a manifest panel.
@@ -84,6 +85,8 @@ For a custom clock use
 [`clock-text`](../HTMShell.Elements/clock-text.md) on a child `time`
 with its own `id` and `data-htm-format`. Zone and enabled settings apply
 as usual. To open an overlay use an [explicit toggle button](HtmlOverlay.md#routing).
+To mute a default audio device, use an [audio button](../HTMShell.Actions/PipeWireAudio.md#mute-actions).
+No overlay or separate availability binding is required.
 The file can contain up to 64 clocks and 64 action buttons in total,
 counting expanded widgets and disabled controls before display replication.
 [Inline](HtmlWidget.md) and [imported](HtmlLibrary.md) widgets can display
@@ -91,7 +94,7 @@ literal inputs, [images](HtmlWidget.md#image-inputs) and
 [live readings](HtmlWidget.md#live-reading-inputs) chosen by the panel.
 Declare the latter with `htm-state` before the panel's visible content.
 Slots also accept panel-owned clocks and readings. Give a widget a
-[toggle action](HtmlWidget.md#action-inputs) with `htm-action` before
+[toggle or mute action](HtmlWidget.md#action-inputs) with `htm-action` before
 the panel's visible content. Other built-ins at the root, scripts, event handlers,
 hyperlinks, ordinary buttons and
 form controls are not supported. Use a [manifest](ShellManifest.md) for
@@ -227,5 +230,7 @@ run, creating the file triggers a retry. Replacing a damaged image at its
 original path also triggers a retry. Fix an invalid path in the HTML itself.
 Each surface presents on its own schedule. Restart to add, remove or rename
 a panel or change its output selection, edge, thickness or reservation.
+Changing a button's operation or authorized device role also requires a
+restart. A system default device change doesn't.
 See [the walkthrough](../../guide/single-file.md#add-a-bottom-panel)
 and [overlay reload rules](HtmlOverlay.md#lifecycle).

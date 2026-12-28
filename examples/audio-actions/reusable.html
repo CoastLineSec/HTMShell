@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Reusable mute buttons</title>
+  <style>
+    body { margin: 0; }
+    header {
+      display: flex; align-items: center; justify-content: center;
+      height: 100vh; gap: 10px; background: #12162d;
+    }
+    .speaker { --accent: #a1dbff; }
+    .microphone { --accent: #ffc8ac; }
+  </style>
+
+  <template data-htm-component="audio-pill">
+    <htm-input name="label" required></htm-input>
+    <htm-input name="status" type="state-reference" value-type="string" required></htm-input>
+    <htm-input name="press" type="action-reference" required></htm-input>
+    <style>
+      button {
+        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+        box-sizing: border-box; width: 148px; height: 48px; border: none; border-radius: 12px;
+        background: var(--accent, white); color: #12162d; font: 14px sans-serif;
+      }
+      span { display: block; }
+      .name { font-weight: bold; }
+      button:hover { background: white; }
+      button:active { background: #bec1e3; }
+      button:disabled { color: #c4c7df; background: #30344e; }
+      button[data-htm-state="pending"] { outline: 2px solid #ffcb63; }
+      button[data-htm-state="failed"] { outline: 2px solid #ff7281; }
+    </style>
+    <button type="button" data-htm-element="action-button" data-htm-action="input:press">
+      <span class="name" data-htm-element="state-text" data-htm-bind="input.label"></span>
+      <span data-htm-element="state-text" data-htm-bind="input.status"></span>
+    </button>
+  </template>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="64">
+    <htm-state name="speaker-status" source="pipewire.default_sink.mute_state" value-type="string"></htm-state>
+    <htm-state name="mic-status" source="pipewire.default_source.mute_state" value-type="string"></htm-state>
+    <htm-action name="speaker-mute" source="pipewire.audio.toggle_mute" target="pipewire.default_sink"></htm-action>
+    <htm-action name="mic-mute" source="pipewire.audio.toggle_mute" target="pipewire.default_source"></htm-action>
+
+    <div class="speaker">
+      <htm-use component="audio-pill" input-label="Speaker"
+               input-status="state:speaker-status" input-press="action:speaker-mute"></htm-use>
+    </div>
+    <div class="microphone">
+      <htm-use component="audio-pill" input-label="Microphone"
+               input-status="state:mic-status" input-press="action:mic-mute"></htm-use>
+    </div>
+  </header>
+</body>
+</html>

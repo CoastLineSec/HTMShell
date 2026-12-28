@@ -703,6 +703,8 @@ impl PipeWireSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RawNodeInfo {
     pub raw_id: u32,
+    /// None when this info event did not update the parameter descriptors.
+    pub props_writable: Option<bool>,
     pub state: PipeWireNodeState,
     pub raw_state: i32,
     pub state_error: Option<String>,
@@ -714,6 +716,8 @@ pub(crate) struct RawNodeInfo {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RawNodeAudioInfo {
     pub raw_id: u32,
+    /// Applies only when this Props event supplied a mute value.
+    pub mute_readonly: bool,
     pub channel_volumes: Option<Vec<f32>>,
     pub channel_positions: Option<Vec<u32>>,
     pub muted: Option<bool>,

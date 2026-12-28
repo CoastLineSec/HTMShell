@@ -3,7 +3,10 @@
 ## Overview
 
 Just want a readout? [Show speaker and microphone levels](native-readings.md#speaker-and-microphone)
-in one HTML file. The lists, controls and peak monitors below require a manifest.
+in one HTML file. To [mute the speaker or microphone](audio-actions.md)
+in standalone HTML, name the actual default target. HTMShell adds its
+availability check automatically. The examples below use manifests,
+where direct mute buttons must also supply the matching enabled binding.
 
 HTMShell presents PipeWire nodes, default audio relationships, volume, mute
 state, ordered channels, the read-only routing graph, preferred-default

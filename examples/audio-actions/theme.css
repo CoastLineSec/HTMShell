@@ -1,0 +1,101 @@
+:root {
+  --ink: #1d2240;
+  --iris: #5234ba;
+  --paper: #fff8ec;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px "DejaVu Sans", sans-serif; color: var(--ink); }
+.output { --signal: #91d6ff; }
+.input { --signal: #ffc49f; }
+[data-htm-state="muted"] { --signal: #ff99b5; }
+[data-htm-state="unavailable"] { --signal: #d0d0e1; }
+.rail, .identity, .channels, .wave, .heading, .strip, .device, .switches, .battery, .profile {
+  display: flex; align-items: center;
+}
+.rail, .heading, .strip, .profile { justify-content: space-between; }
+button {
+  border: 2px solid transparent; border-radius: 12px; padding: 0;
+  width: 84px; height: 38px; font: bold 14px "DejaVu Sans", sans-serif;
+  background: var(--iris); color: white;
+}
+button:hover { background: #7152d9; }
+button:active { background: var(--ink); }
+button:focus { outline: 3px solid #e85529; }
+
+/* Panel: each channel is a complete button, separate from Details. */
+#bar {
+  height: 100vh; background: linear-gradient(110deg, #e7dfff, var(--paper) 60%, #ffdcc4);
+  border-bottom: 1px solid #c7bed7;
+}
+.rail { width: 960px; max-width: 96%; height: 100%; margin: 0 auto; }
+.identity { width: 156px; gap: 12px; }
+.wave { gap: 3px; }
+.wave i { width: 5px; height: 14px; border-radius: 3px; background: var(--iris); }
+.wave i:nth-child(2) { height: 28px; }
+.wave i:nth-child(3) { height: 42px; }
+.wave i:nth-child(4) { height: 24px; }
+.wave i:nth-child(5) { background: #e85529; }
+.brand { font-size: 11px; letter-spacing: 3px; color: var(--iris); font-weight: bold; }
+time { display: block; margin-top: 3px; font-size: 20px; font-weight: bold; }
+.channels { gap: 12px; }
+#open { width: 92px; height: 44px; }
+
+/* Keep Close above, not inside, the scrolling content. */
+#details {
+  display: flex; flex-direction: column; width: 432px; max-width: 96%;
+  max-height: calc(100vh - 100px); margin: 88px auto 0; padding: 18px;
+  border: 1px solid #c7bed7; border-radius: 22px;
+  background: linear-gradient(150deg, var(--paper), #f0eaff);
+}
+.heading { flex-shrink: 0; padding: 0 2px; margin-bottom: 16px; }
+.heading strong { display: block; margin-top: 3px; font-size: 22px; }
+.readings { min-height: 0; overflow: auto; }
+.strip, .power {
+  border-radius: 14px; padding: 14px; color: white; background: var(--ink);
+}
+.strip { margin-bottom: 10px; gap: 8px; }
+.device { flex-grow: 1; gap: 10px; }
+.device span { display: block; margin-top: 3px; font-size: 13px; color: var(--signal); }
+.device data { margin-left: auto; margin-right: 6px; font-weight: bold; }
+.switches { gap: 5px; padding: 4px; }
+.switches button { width: 65px; font-size: 13px; background: #383e60; }
+.switches button + button { width: 76px; }
+.switches button:hover { color: var(--ink); background: #faf6ff; }
+.switches button:active { color: var(--ink); background: #cdc3ff; }
+.switches button:disabled { color: #c3c5db; background: #2b304e; }
+.switches button[data-htm-state="pending"] { border-color: #ffca4d; }
+.switches button[data-htm-state="failed"] { border-color: #ff7687; }
+.switches button:focus { outline-color: #ffe39c; }
+.power { font-size: 13px; background: #30345b; }
+.battery, .profile { gap: 8px; flex-wrap: wrap; }
+#status { margin-left: auto; }
+#charge, #profile { color: #b8f2d9; font-weight: bold; }
+.profile { margin-top: 10px; padding-top: 10px; border-top: 1px solid #5e6083; }
+
+@media (max-width: 780px) {
+  .wave { display: none; }
+  .identity { width: 110px; }
+}
+@media (max-width: 740px) {
+  .channels { --button-width: 160px; --button-gap: 8px; --button-inset: 8px; --level-display: none; }
+}
+@media (max-width: 590px) {
+  .identity { width: 80px; }
+  .identity .brand { display: none; }
+  time { font-size: 15px; }
+  .channels { gap: 6px; }
+  #open { width: 72px; }
+}
+@media (max-width: 550px) {
+  .channels { --button-width: 116px; --button-inset: 4px; --button-align: center; --icon-display: none; }
+}
+@media (max-width: 440px) {
+  .identity { display: none; }
+  #details { padding: 12px; }
+  .strip { align-items: stretch; flex-direction: column; gap: 4px; padding: 10px; }
+  .switches button, .switches button + button { width: 48%; }
+  .switches { justify-content: space-between; }
+}
+@media (max-width: 335px) {
+  .channels { display: none; }
+}

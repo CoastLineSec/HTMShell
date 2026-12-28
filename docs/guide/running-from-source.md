@@ -33,6 +33,8 @@ cargo build -p htm-headless --locked
 Running native surfaces additionally requires a Wayland compositor with layer
 shell and an ARGB8888 shared-memory buffer format. Interactive shells need
 a seat with a pointer; a standalone HTML file without controls does not.
+Even initially disabled or unavailable buttons count. An unused action
+declaration or a forwarded action with no final button doesn't count.
 Install the libxkbcommon runtime for [overlay keyboard navigation](surfaces.md#keyboard-navigation)
 and the full workspace tests. The host loads it dynamically for opted-in
 overlays. A pointer-only session does not need it.
@@ -132,10 +134,21 @@ cargo run -p htmshell-live --release --locked -- \
   examples/widget-actions/desktop.html --watch
 ```
 
-Click a volume reading to open the card. The reading is informational;
-clicking doesn't set the volume. Stop with Ctrl+C.
+In Beacon click a volume reading to open the card. The reading is
+informational; clicking doesn't set the volume. Stop with Ctrl+C.
 
-For the same card with a [separate local theme](single-file.md#link-a-local-stylesheet),
+To check [Cadence](audio-actions.md#try-cadence) without opening any
+windows or changing device state:
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  examples/audio-actions/desktop.html --validate-live
+```
+
+Omit `--validate-live` to run it. Unlike Beacon, Cadence's speaker and
+microphone buttons can **mute and unmute your actual default devices**.
+
+For the UTC card with a [separate local theme](single-file.md#link-a-local-stylesheet),
 keep `theme.css` beside `details.html`. The filename on the command line
 is still the HTML entry:
 

@@ -253,6 +253,11 @@ pub enum LiveAction {
         control: ElementInstanceId,
         target: Option<Arc<str>>,
     },
+    /// Only valid for this document, operation and observed default lifetime.
+    StandaloneMute {
+        request: PipeWireControlRequest,
+        guard: u64,
+    },
     ToggleOverlay,
     CloseOverlay,
     ActivateOverlay,
@@ -576,6 +581,9 @@ pub struct ProviderUpdateBatch<'a> {
     pub tokens: &'a [(StateBindingKey, StateToken)],
     pub values: &'a [(StateBindingKey, NumericValue)],
     pub booleans: &'a [(StateBindingKey, Option<bool>)],
+    /// Observed eligible default lifetimes in [sink, source] order. Only the
+    /// audio provider supplies these; absence means this isn't its batch.
+    pub standalone_mute_guards: Option<[Option<u64>; 2]>,
     pub repeats: &'a [RepeatSourceSnapshot],
     /// PipeWire snapshots supply the actual default node keys here even without peak streams.
     pub peaks: Option<(&'a PipeWirePeakProjectionSet, bool)>,
@@ -722,6 +730,8 @@ pub struct LiveDocument {
     scrolled_nodes: BTreeSet<ExperimentalNodeIdentity>,
     keyboard_focus: Option<ExperimentalNodeIdentity>,
     pressed_action: Option<PendingActivation>,
+    mute_sink_guard: Option<u64>,
+    mute_source_guard: Option<u64>,
     pressed_range: Option<PendingRange>,
     default_range_sink_key: Option<String>,
     default_range_source_key: Option<String>,
@@ -1489,6 +1499,7 @@ impl LiveDocument {
             crate::builtin::DeclarationSource {
                 path: &source.display().to_string(),
                 positions: None,
+                standalone: markup == MarkupProfile::Standalone,
                 standalone_overlay_target: surface
                     .and_then(crate::SurfaceTemplate::standalone_overlay_target),
             },
@@ -1638,6 +1649,8 @@ impl LiveDocument {
             scrolled_nodes: BTreeSet::new(),
             keyboard_focus: None,
             pressed_action: None,
+            mute_sink_guard: None,
+            mute_source_guard: None,
             pressed_range: None,
             default_range_sink_key: None,
             default_range_source_key: None,
@@ -1688,7 +1701,7 @@ impl LiveDocument {
             (StateBindingKey::PowerProfileAvailability, None),
             (StateBindingKey::PowerProfilePerformanceAvailable, None),
         ])?;
-        // A component action starts with unknown availability until its existing
+        // A guarded standalone or component action starts unavailable until its
         // provider snapshot supplies the resolved Boolean guard. This is live
         // activation only; it creates no new source or provider subscription.
         let component_action_guards = live
@@ -1696,10 +1709,11 @@ impl LiveDocument {
             .declarations()
             .into_iter()
             .filter(|declaration| {
-                declaration
-                    .id
-                    .html_id
-                    .starts_with(COMPONENT_ACTION_BINDING_ID_PREFIX)
+                markup == MarkupProfile::Standalone
+                    || declaration
+                        .id
+                        .html_id
+                        .starts_with(COMPONENT_ACTION_BINDING_ID_PREFIX)
             })
             .filter_map(|declaration| declaration.enabled_binding)
             .collect::<BTreeSet<_>>()
@@ -2260,6 +2274,77 @@ impl LiveDocument {
 
     pub fn take_routed_action(&mut self) -> Option<LiveAction> {
         self.pending_action.take()
+    }
+
+    fn mute_guard(&self, target: &PipeWireAudioTarget) -> Option<u64> {
+        match target {
+            PipeWireAudioTarget::DefaultSink => self.mute_sink_guard,
+            PipeWireAudioTarget::DefaultSource => self.mute_source_guard,
+            _ => None,
+        }
+    }
+
+    /// A provider lifetime is independent of the displayed values. Compare
+    /// the compiled operation too: an enabled control is not a general grant.
+    pub fn authorizes_standalone_mute(&self, request: &PipeWireControlRequest, guard: u64) -> bool {
+        let PipeWireControlLocator::Element(id) = &request.control.locator else {
+            return false;
+        };
+        self.markup == MarkupProfile::Standalone
+            && request.control.document_generation == self.document_identity
+            && self.mute_guard(&request.target) == Some(guard)
+            && self
+                .builtins
+                .action_target(id, &self.document, &self.identities)
+                .is_ok_and(|target| {
+                    target.is_some_and(|target| {
+                        pipewire_mute_request(
+                            target.action,
+                            target.pipewire_target,
+                            request.control.clone(),
+                        )
+                        .is_ok_and(|expected| expected == *request)
+                    })
+                })
+    }
+
+    // A retained card may outlive its request. Retire feedback without
+    // changing the authoritative reading or disabling a still-usable device.
+    pub fn retire_standalone_mute_feedback(&mut self) -> Result<bool, RuntimeError> {
+        self.reset_mute_feedback(true, true)
+    }
+
+    fn reset_mute_feedback(&mut self, sink: bool, source: bool) -> Result<bool, RuntimeError> {
+        if self.markup != MarkupProfile::Standalone {
+            return Ok(false);
+        }
+        let mut changed = false;
+        for (reset, key) in [
+            (sink, StateBindingKey::PipeWireDefaultSinkCanSetMute),
+            (source, StateBindingKey::PipeWireDefaultSourceCanSetMute),
+        ] {
+            if !reset {
+                continue;
+            }
+            for id in self
+                .builtins
+                .binding_targets(key, StateValueKind::Boolean)
+                .to_vec()
+            {
+                if let Some(node) = self.builtins.indexed_node(&id)
+                    && matches!(
+                        self.node_attribute(node, STATE_ATTRIBUTE)?.as_deref(),
+                        Some("pending" | "failed")
+                    )
+                {
+                    changed |= self.apply_attribute_to_node(node, STATE_ATTRIBUTE, Some("idle"))?;
+                }
+            }
+        }
+        if changed {
+            self.resolve();
+        }
+        Ok(changed)
     }
 
     /// Recheck an activation against the current document, not just the
@@ -3545,11 +3630,28 @@ impl LiveDocument {
         }
         self.provider_batch_pending_resolve = Some(false);
         let result = (|| {
+            let mut retired = false;
+            if self.markup == MarkupProfile::Standalone
+                && let Some([sink, source]) = batch.standalone_mute_guards
+            {
+                let reset_sink = self.mute_sink_guard != sink;
+                let reset_source = self.mute_source_guard != source;
+                self.mute_sink_guard = sink;
+                self.mute_source_guard = source;
+                if reset_sink || reset_source {
+                    retired = self.reset_mute_feedback(reset_sink, reset_source)?;
+                    if self.reconcile_standalone_press() {
+                        self.resolve();
+                        retired = true;
+                    }
+                }
+            }
             let state = self.apply_bound_state(batch.text, batch.tokens)?;
             let values = self.apply_bound_values(batch.values)?;
             let booleans = self.apply_bound_booleans(batch.booleans)?;
             let mut changed = state
                 .changed_elements
+                .saturating_add(usize::from(retired))
                 .saturating_add(values.changed_elements)
                 .saturating_add(booleans.changed_elements);
             for (repeat, plan) in batch.repeats.iter().zip(plan.repeats) {
@@ -4029,10 +4131,20 @@ impl LiveDocument {
                             "control `#{html_id}` disappeared"
                         ))
                     })?;
+                    let guarded = self.markup != MarkupProfile::Standalone
+                        || match key {
+                            StateBindingKey::PipeWireDefaultSinkCanSetMute => {
+                                self.mute_sink_guard.is_some()
+                            }
+                            StateBindingKey::PipeWireDefaultSourceCanSetMute => {
+                                self.mute_source_guard.is_some()
+                            }
+                            _ => true,
+                        };
                     if self.apply_control_availability(
                         node,
                         declaration.disabled,
-                        *value == Some(true),
+                        guarded && *value == Some(true),
                     )? {
                         #[cfg(feature = "gpu-renderer")]
                         {
@@ -5738,7 +5850,7 @@ impl LiveDocument {
         self.resolve_layout(time);
         let scrolled = self.clamp_scrolled_nodes();
         let blurred = self.reconcile_keyboard_focus();
-        let cancelled = self.reconcile_overlay_press();
+        let cancelled = self.reconcile_standalone_press();
         if scrolled || blurred || cancelled {
             // A shorter list can expose a different hover target and move
             // hoisted paint children. A hidden or disabled button loses focus.

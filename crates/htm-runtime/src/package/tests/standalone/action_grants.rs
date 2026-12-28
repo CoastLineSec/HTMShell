@@ -106,7 +106,11 @@ fn unused_action_grants_validate_the_exact_source_target_and_surface() {
     for action in crate::ShellAction::ALL {
         if !matches!(
             action,
-            crate::ShellAction::OverlayToggle | crate::ShellAction::OverlayClose
+            crate::ShellAction::OverlayToggle
+                | crate::ShellAction::OverlayClose
+                | crate::ShellAction::PipeWireAudioMute
+                | crate::ShellAction::PipeWireAudioUnmute
+                | crate::ShellAction::PipeWireAudioToggleMute
         ) {
             let grant = OPEN.replace("overlay.toggle", action.as_str());
             assert_eq!(

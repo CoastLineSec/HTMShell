@@ -245,14 +245,20 @@ binds a button, starts a service or performs an action.
 | Attribute | Rule |
 | --- | --- |
 | `name` | Required [input-style name](../HTMShell.Component/Input.md#name), unique among this surface's actions. |
-| `source` | Exactly `overlay.toggle` on a panel or `overlay.close` on an overlay. |
-| `target` | Required for toggle: the exact ID of this file's overlay, without `#`. Forbidden for close. |
+| `source` | `overlay.toggle` on a panel, `overlay.close` on an overlay, or `pipewire.audio.mute`, `pipewire.audio.unmute`, `pipewire.audio.toggle_mute` on either. |
+| `target` | For `overlay.toggle`, the exact overlay ID without `#`. Forbidden for `overlay.close`. For every audio action, exactly `pipewire.default_sink` or `pipewire.default_source`. |
 
-The panel and the overlay must have the same [output selection](HtmlPanel.md#output-selection).
+For `overlay.toggle`, the panel and overlay must have the same [output selection](HtmlPanel.md#output-selection).
 This applies even to unused declarations and disconnected displays.
 Toggle affects only the card on the button's display. Close dismisses
-its own card. There is no general action lookup, service control,
-command, event handler or parameter support.
+its own card.
+
+For a [speaker or microphone button](../../guide/audio-actions.md#reuse-one-button),
+the final button automatically checks the actual default's `can_set_mute`.
+For example, `<htm-action name="silence" source="pipewire.audio.mute" target="pipewire.default_source"></htm-action>`
+authorizes only a mute request, never unmute or toggle. A later system
+default change can affect the next click, not redirect a held press.
+There is no general action lookup, command, event handler or parameter support.
 
 ### Pass an action
 
@@ -357,5 +363,5 @@ To share a widget, export it as a [manifest component](../HTMShell.Component/REA
 and [import its library](HtmlLibrary.md) in each desktop. The library manifest
 owns input, slot, stylesheet and image declarations; do not put this
 standalone declaration syntax in packaged templates. Boolean state
-references and actions beyond the two overlay operations require a
+references and actions beyond the [five standalone operations](#action-declarations) require a
 manifest on the consuming side too.
