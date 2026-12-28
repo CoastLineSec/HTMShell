@@ -17,6 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::{Duration, Instant};
 
+mod selection;
+use selection::{ProfileAuthority, ProfileLeases, ProfileRequests, signal_support};
+
 const UPOWER_SERVICE: &str = "org.freedesktop.UPower";
 const UPOWER_PATH: &str = "/org/freedesktop/UPower";
 const UPOWER_INTERFACE: &str = "org.freedesktop.UPower";
@@ -377,6 +380,17 @@ pub enum PowerProfile {
 }
 
 impl PowerProfile {
+    /// Provider and standalone button guards use this fixed order. The
+    /// read-only Unknown projection can never authorize a write.
+    pub(crate) const fn guard_index(self) -> Option<usize> {
+        match self {
+            Self::PowerSaver => Some(0),
+            Self::Balanced => Some(1),
+            Self::Performance => Some(2),
+            Self::Unknown => None,
+        }
+    }
+
     pub const ALL: [Self; 4] = [
         Self::PowerSaver,
         Self::Balanced,
@@ -1361,6 +1375,12 @@ enum PowerTransportEvent {
         connection_generation: u64,
         snapshot: RawProfilesSnapshot,
     },
+    // Observe losses immediately, even if GetAll later reports the same list.
+    ProfileSupportSignal {
+        connection_generation: u64,
+        source_generation: u64,
+        supported: [bool; 3],
+    },
     ProfileRequestResult {
         connection_generation: u64,
         source_generation: u64,
@@ -1429,6 +1449,7 @@ struct PowerTransport {
     profile_epoch: u64,
     upower_source_generation: u64,
     profile_source_generation: u64,
+    profiles_dirty: bool,
     raw_upower: RawUPowerSnapshot,
     root_ready: bool,
     display_ready: bool,
@@ -1456,9 +1477,24 @@ struct TransportDispatch {
 }
 
 impl PowerTransport {
-    fn connect(connection_generation: u64) -> Result<Self, String> {
-        let mut channel = Channel::get_private(BusType::System)
-            .map_err(|error| format!("connect to system bus: {error}"))?;
+    fn connect(
+        connection_generation: u64,
+        #[cfg(test)] private: Option<&str>,
+    ) -> Result<Self, String> {
+        let system = || {
+            Channel::get_private(BusType::System)
+                .map_err(|error| format!("connect to system bus: {error}"))
+        };
+        #[cfg(test)]
+        let mut channel = if let Some(address) = private {
+            let mut channel = Channel::open_private(address).map_err(|e| e.to_string())?;
+            channel.register().map_err(|e| e.to_string())?;
+            channel
+        } else {
+            system()?
+        };
+        #[cfg(not(test))]
+        let mut channel = system()?;
         channel.set_watch_enabled(true);
         let mut transport = Self {
             channel,
@@ -1472,6 +1508,7 @@ impl PowerTransport {
             profile_epoch: 0,
             upower_source_generation: 0,
             profile_source_generation: 0,
+            profiles_dirty: false,
             raw_upower: RawUPowerSnapshot::default(),
             root_ready: false,
             display_ready: false,
@@ -1678,6 +1715,9 @@ impl PowerTransport {
             .values()
             .any(|request| matches!(request, PendingRequest::Profiles { .. }))
         {
+            // Coalesce bursts, but a read started before the last signal
+            // cannot restore a choice revoked by that signal.
+            self.profiles_dirty = true;
             return Ok(());
         }
         self.read_profiles(None)
@@ -1685,6 +1725,7 @@ impl PowerTransport {
 
     fn read_profiles(&mut self, confirming: Option<PowerProfile>) -> Result<(), String> {
         let owner = self.profile_owner.clone().ok_or("no profile owner")?;
+        self.profiles_dirty = false;
         if confirming.is_some() {
             // A signal-triggered GetAll predating Set's reply cannot confirm it.
             // Retire that serial before issuing a fresh read on the same owner.
@@ -1692,12 +1733,12 @@ impl PowerTransport {
                 .retain(|_, r| !matches!(r, PendingRequest::Profiles { .. }));
         }
         self.send_get_all(
-            PROFILE_SERVICE,
+            &owner,
             PROFILE_PATH,
             PROFILE_INTERFACE,
             PendingRequest::Profiles {
                 epoch: self.profile_epoch,
-                owner,
+                owner: owner.clone(),
                 started: Instant::now(),
                 confirming,
             },
@@ -1709,15 +1750,24 @@ impl PowerTransport {
             return Err("cannot request an unknown power profile".into());
         }
         if self.pending.values().any(|request| {
-            matches!(request, PendingRequest::SetProfile { profile: pending, .. } if *pending == profile)
+            matches!(
+                request,
+                PendingRequest::SetProfile { .. }
+                    | PendingRequest::Profiles {
+                        confirming: Some(_),
+                        ..
+                    }
+            )
         }) {
-            return Ok(());
+            return Err("a power profile selection is still in flight".into());
         }
         let Some(owner) = self.profile_owner.clone() else {
             return Err("power-profiles-daemon is unavailable".into());
         };
+        // An owner change that has not reached this client must not route
+        // a previously authorized selection to a different service.
         let mut message =
-            Message::new_method_call(PROFILE_SERVICE, PROFILE_PATH, PROPERTIES_INTERFACE, "Set")
+            Message::new_method_call(owner.as_str(), PROFILE_PATH, PROPERTIES_INTERFACE, "Set")
                 .map_err(|error| format!("construct profile Set: {error}"))?
                 .append3(
                     PROFILE_INTERFACE,
@@ -1911,6 +1961,13 @@ impl PowerTransport {
         {
             let _ = self.request_device(&path);
         } else if path == PROFILE_PATH {
+            if let Some(supported) = signal_support(&message) {
+                events.push(PowerTransportEvent::ProfileSupportSignal {
+                    connection_generation: self.connection_generation,
+                    source_generation: self.profile_source_generation,
+                    supported,
+                });
+            }
             let _ = self.request_profiles();
         }
     }
@@ -2062,6 +2119,15 @@ impl PowerTransport {
                 self.last_profiles_read_us = elapsed_us(started);
                 self.last_property_read_us = self.last_profiles_read_us;
                 if epoch != self.profile_epoch || self.profile_owner.as_deref() != Some(&owner) {
+                    return;
+                }
+                if self.profiles_dirty {
+                    if self.read_profiles(confirming).is_err() {
+                        events.push(PowerTransportEvent::ProfilesUnavailable {
+                            connection_generation: self.connection_generation,
+                            source_generation: self.profile_source_generation,
+                        });
+                    }
                     return;
                 }
                 let map = self
@@ -2395,14 +2461,23 @@ fn complete_profile_read(
     if confirming.is_some()
         && snapshot
             .as_ref()
-            .and_then(|s| s.active_profile.as_ref())
-            .is_none()
+            .and_then(|s| s.active_profile.as_deref())
+            .is_none_or(str::is_empty)
     {
         events.push(PowerTransportEvent::ProfilesUnavailable {
             connection_generation,
             source_generation,
         });
         return;
+    }
+    if snapshot.is_none() {
+        // This may be an ordinary refresh while Set is still pending.
+        // Suspend further writes without losing its serialization guard.
+        events.push(PowerTransportEvent::ProfileSupportSignal {
+            connection_generation,
+            source_generation,
+            supported: [false; 3],
+        });
     }
     if let Some(snapshot) = snapshot {
         events.push(PowerTransportEvent::ProfilesSnapshot {
@@ -2420,14 +2495,23 @@ fn complete_profile_read(
     }
 }
 
+// In a variant, libdbus represents aa{sv} as a dynamic array. A concrete
+// Vec<PropMap> downcast only works before the properties cross the wire.
+fn property_rows<'a>(map: &'a PropMap, key: &str) -> Option<impl Iterator<Item = &'a PropMap>> {
+    let rows = &map.get(key)?.0;
+    if &*rows.signature() != "aa{sv}" {
+        return None;
+    }
+    Some((0..).map_while(|i| arg::cast::<PropMap>(rows.as_static_inner(i)?)))
+}
+
 fn decode_profiles_map(map: &PropMap, source_generation: u64) -> RawProfilesSnapshot {
     let mut malformed_fields = 0u64;
     let active_profile = typed_property_string(map, "ActiveProfile", &mut malformed_fields);
     let degradation = typed_property_string(map, "PerformanceDegraded", &mut malformed_fields);
-    let profiles = arg::prop_cast::<Vec<PropMap>>(map, "Profiles")
+    let profiles = property_rows(map, "Profiles")
         .map(|profiles| {
             profiles
-                .iter()
                 .filter_map(|profile| arg::prop_cast::<String>(profile, "Profile").cloned())
                 .collect()
         })
@@ -2435,14 +2519,17 @@ fn decode_profiles_map(map: &PropMap, source_generation: u64) -> RawProfilesSnap
             malformed_fields = malformed_fields.saturating_add(1);
             Vec::new()
         });
-    let holds = arg::prop_cast::<Vec<PropMap>>(map, "ActiveProfileHolds")
+    let holds = property_rows(map, "ActiveProfileHolds")
         .map(|holds| {
+            let holds: Vec<_> = holds
+                .take(MAX_POWER_PROFILE_HOLDS_PER_PROCESS + 1)
+                .collect();
             if holds.len() > MAX_POWER_PROFILE_HOLDS_PER_PROCESS {
                 malformed_fields = malformed_fields.saturating_add(1);
                 return Vec::new();
             }
             holds
-                .iter()
+                .into_iter()
                 .filter_map(|hold| {
                     let profile = arg::prop_cast::<String>(hold, "Profile")?.clone();
                     let application_id = arg::prop_cast::<String>(hold, "ApplicationId")?.clone();
@@ -2506,6 +2593,7 @@ enum DeadlineMode {
 struct PowerDeadline {
     fd: OwnedFd,
     mode: Option<DeadlineMode>,
+    request_expires: Option<Instant>,
 }
 
 impl PowerDeadline {
@@ -2515,10 +2603,15 @@ impl PowerDeadline {
             TimerfdFlags::CLOEXEC | TimerfdFlags::NONBLOCK,
         )
         .map_err(|error| format!("create power deadline timerfd: {error}"))?;
-        Ok(Self { fd, mode: None })
+        Ok(Self {
+            fd,
+            mode: None,
+            request_expires: None,
+        })
     }
 
     fn arm(&mut self, duration: Duration, mode: DeadlineMode) -> Result<(), String> {
+        let now = Instant::now();
         let seconds = i64::try_from(duration.as_secs())
             .map_err(|_| "power deadline seconds exceed timerfd range".to_owned())?;
         timerfd_settime(
@@ -2537,6 +2630,7 @@ impl PowerDeadline {
         )
         .map_err(|error| format!("arm power deadline timerfd: {error}"))?;
         self.mode = Some(mode);
+        self.request_expires = (mode == DeadlineMode::RequestTimeout).then_some(now + duration);
         Ok(())
     }
 
@@ -2557,6 +2651,7 @@ impl PowerDeadline {
         )
         .map_err(|error| format!("disarm power deadline timerfd: {error}"))?;
         self.mode = None;
+        self.request_expires = None;
         Ok(())
     }
 
@@ -2683,6 +2778,7 @@ struct PowerCore {
     profile_generation: ServiceGenerationFence,
     raw_upower: RawUPowerSnapshot,
     raw_profiles: RawProfilesSnapshot,
+    profile_leases: ProfileLeases,
     snapshot: PowerSnapshot,
     summary: PowerServiceSummary,
 }
@@ -2698,6 +2794,7 @@ impl Default for PowerCore {
             profile_generation: ServiceGenerationFence::default(),
             raw_upower: RawUPowerSnapshot::default(),
             raw_profiles: RawProfilesSnapshot::default(),
+            profile_leases: ProfileLeases::default(),
             snapshot: PowerSnapshot::unavailable(),
             summary: PowerServiceSummary {
                 transport: "shared-libdbus-watch".into(),
@@ -2721,6 +2818,7 @@ impl PowerCore {
         // The connection fence still rejects all events from earlier epochs.
         self.upower_generation.transport = 0;
         self.profile_generation.transport = 0;
+        self.profile_leases.clear();
         self.connection_generation
     }
 
@@ -2751,6 +2849,10 @@ impl PowerCore {
                 connection_generation,
                 ..
             }
+            | PowerTransportEvent::ProfileSupportSignal {
+                connection_generation,
+                ..
+            }
             | PowerTransportEvent::BusDisconnected {
                 connection_generation,
                 ..
@@ -2761,6 +2863,7 @@ impl PowerCore {
                 self.summary.stale_events_contained.saturating_add(1);
             return None;
         }
+        let guards = self.profile_leases.guards;
         match event {
             PowerTransportEvent::UPowerUnavailable {
                 source_generation, ..
@@ -2829,6 +2932,7 @@ impl PowerCore {
                     source_generation: visible_generation,
                     ..RawProfilesSnapshot::default()
                 };
+                self.profile_leases.clear();
             }
             PowerTransportEvent::ProfilesSnapshot { mut snapshot, .. } => {
                 let prior_transport = self.profile_generation.transport;
@@ -2849,9 +2953,28 @@ impl PowerCore {
                         self.summary.owner_replacements.saturating_add(1);
                 }
                 snapshot.source_generation = visible_generation;
+                if snapshot.source_generation != self.raw_profiles.source_generation {
+                    self.profile_leases.clear();
+                }
+                self.profile_leases.refresh(&snapshot);
                 self.raw_profiles = snapshot;
                 self.summary.refreshes = self.summary.refreshes.saturating_add(1);
                 self.summary.profile_source_generation = self.raw_profiles.source_generation;
+            }
+            PowerTransportEvent::ProfileSupportSignal {
+                source_generation,
+                supported,
+                ..
+            } => {
+                if !self.profile_reply_is_current(connection_generation, source_generation) {
+                    self.summary.stale_events_contained =
+                        self.summary.stale_events_contained.saturating_add(1);
+                    return None;
+                }
+                self.profile_leases.revoke_missing(supported);
+                if guards == self.profile_leases.guards {
+                    return None;
+                }
             }
             PowerTransportEvent::ProfileRequestResult {
                 source_generation,
@@ -2870,6 +2993,7 @@ impl PowerCore {
                 return None;
             }
             PowerTransportEvent::BusDisconnected { reason, .. } => {
+                self.profile_leases.clear();
                 let _ = reason;
                 self.summary.bus_disconnects = self.summary.bus_disconnects.saturating_add(1);
                 self.raw_upower = RawUPowerSnapshot {
@@ -2889,7 +3013,7 @@ impl PowerCore {
         self.summary.last_normalization_us = elapsed_us(started);
         self.summary.last_refresh_us = self.summary.last_normalization_us;
         self.summary.malformed_values = self.summary.malformed_values.saturating_add(malformed);
-        if self.snapshot.semantically_eq(&snapshot) {
+        if guards == self.profile_leases.guards && self.snapshot.semantically_eq(&snapshot) {
             self.summary.duplicate_snapshots_suppressed = self
                 .summary
                 .duplicate_snapshots_suppressed
@@ -2944,6 +3068,11 @@ pub(crate) struct PowerService {
     reconnect_index: usize,
     pending_profile: Option<PowerProfile>,
     queued_profile: Option<PowerProfile>,
+    selections: ProfileRequests,
+    #[cfg(test)]
+    modeled: bool,
+    #[cfg(test)]
+    private: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2992,6 +3121,14 @@ fn profile_request_decision(
 }
 
 impl PowerService {
+    #[cfg(test)]
+    pub(crate) fn private_bus(address: String) -> Self {
+        Self {
+            private: Some(address),
+            ..Default::default()
+        }
+    }
+
     /// Exercise the normal version fence and projection path without opening
     /// the system bus. None means service loss; false means no battery.
     #[cfg(test)]
@@ -2999,7 +3136,7 @@ impl PowerService {
         assert!(self.transport.is_none());
         self.core.upower_subscribers = self.core.upower_subscribers.max(1);
         if self.core.connection_generation == 0
-            || (present.is_some() && !self.core.raw_upower.available)
+            || (!self.modeled && present.is_some() && !self.core.raw_upower.available)
         {
             self.core.next_connection_generation();
         }
@@ -3034,6 +3171,7 @@ impl PowerService {
     /// request cannot overtake it or consume its acknowledgement.
     pub(crate) fn retire_document_requests(&mut self) {
         self.queued_profile = None;
+        self.selections = ProfileRequests::default();
     }
 
     // User invocation failures are contained outcomes, not host-fatal errors.
@@ -3114,36 +3252,23 @@ impl PowerService {
     }
 
     pub(crate) fn request_profile(&mut self, profile: PowerProfile) -> Result<bool, String> {
-        match profile_request_decision(
-            &self.core.snapshot.profiles,
-            self.pending_profile,
-            self.queued_profile,
-            profile,
-        )? {
-            ProfileRequestDecision::Ignore => return Ok(false),
-            ProfileRequestDecision::CancelQueued => {
-                self.queued_profile = None;
-                return Ok(true);
-            }
-            ProfileRequestDecision::Queue => {
-                self.queued_profile = Some(profile);
-                return Ok(true);
-            }
-            ProfileRequestDecision::Send => {}
-        }
-        self.transport
-            .as_mut()
-            .ok_or_else(|| "system-bus transport is unavailable".to_owned())?
-            .set_profile(profile)?;
-        self.pending_profile = Some(profile);
-        self.core.summary.profile_requests = self.core.summary.profile_requests.saturating_add(1);
-        self.sync_request_deadline();
-        Ok(true)
+        self.select_profile(profile, ProfileAuthority::Package)
     }
 
     pub(crate) fn handle_bus_ready(&mut self) -> Option<PowerSnapshot> {
-        let started = Instant::now();
+        self.handle_bus_ready_at(Instant::now())
+    }
+
+    fn handle_bus_ready_at(&mut self, started: Instant) -> Option<PowerSnapshot> {
+        // A reply and timerfd can both be readable in the same poll. Do
+        // not let a late reply send the queued choice or disarm the timer.
+        if self.request_expired(started) {
+            return self.request_timeout();
+        }
         let dispatch = self.transport.as_mut()?.process_ready();
+        if self.request_expired(Instant::now()) {
+            return self.request_timeout();
+        }
         self.core.summary.messages_drained = self
             .core
             .summary
@@ -3199,16 +3324,17 @@ impl PowerService {
         }
         if disconnected {
             self.transport = None;
-            self.pending_profile = None;
-            self.queued_profile = None;
             self.schedule_retry();
         } else {
-            if self.pending_profile.is_none()
-                && let Some(profile) = self.queued_profile.take()
-            {
-                let _ = self.request_profile(profile);
+            if self.request_expired(Instant::now()) {
+                return self.request_timeout();
             }
-            self.sync_request_deadline();
+            // A previously queued selection can lose its originating card
+            // when the host applies this snapshot. Keep its deadline until
+            // post-fanout ownership validation, even if Set just completed.
+            if self.queued_profile.is_none() {
+                self.sync_request_deadline();
+            }
         }
         latest
     }
@@ -3222,31 +3348,39 @@ impl PowerService {
                 connection_generation,
                 source_generation,
             } if *connection_generation == current && *source_generation >= owner => {
-                self.pending_profile = None;
-                self.queued_profile = None;
+                self.lose_profile_owner();
             }
             PowerTransportEvent::ProfilesSnapshot {
                 connection_generation,
                 snapshot,
             } if *connection_generation == current && snapshot.source_generation > owner => {
-                self.pending_profile = None;
-                self.queued_profile = None;
+                self.lose_profile_owner();
+            }
+            PowerTransportEvent::BusDisconnected {
+                connection_generation,
+                ..
+            } if *connection_generation == current => {
+                self.lose_profile_owner();
             }
             PowerTransportEvent::ProfileRequestResult {
                 connection_generation,
                 source_generation,
                 profile,
-                ..
+                succeeded,
             } if self
                 .core
                 .profile_reply_is_current(*connection_generation, *source_generation)
                 && self.pending_profile == Some(*profile) =>
             {
-                self.pending_profile = None;
+                self.finish_selection(
+                    *succeeded && self.core.snapshot.profiles.current == *profile,
+                );
             }
             _ => {}
         }
-        self.core.apply_event(event)
+        let snapshot = self.core.apply_event(event);
+        self.prune_selections();
+        snapshot
     }
 
     pub(crate) fn handle_immediate_dispatch(&mut self) -> Option<PowerSnapshot> {
@@ -3259,9 +3393,7 @@ impl PowerService {
     ) -> Option<PowerSnapshot> {
         let generation = self.core.connection_generation;
         self.transport = None;
-        self.pending_profile = None;
-        self.queued_profile = None;
-        let snapshot = self.core.apply_event(PowerTransportEvent::BusDisconnected {
+        let snapshot = self.apply_service_event(PowerTransportEvent::BusDisconnected {
             connection_generation: generation,
             reason: reason.into(),
         });
@@ -3283,11 +3415,7 @@ impl PowerService {
             .as_mut()
             .and_then(|deadline| deadline.consume().ok().flatten())?;
         match mode {
-            DeadlineMode::RequestTimeout => {
-                self.core.summary.request_timeouts =
-                    self.core.summary.request_timeouts.saturating_add(1);
-                self.handle_bus_failure("power D-Bus request timed out")
-            }
+            DeadlineMode::RequestTimeout => self.request_timeout(),
             DeadlineMode::Retry => {
                 self.core.summary.retry_wakeups = self.core.summary.retry_wakeups.saturating_add(1);
                 self.start_transport(true);
@@ -3330,13 +3458,18 @@ impl PowerService {
         self.transport = None;
         self.deadline = None;
         self.pending_profile = None;
-        self.queued_profile = None;
+        self.retire_document_requests();
+        self.core.profile_leases.clear();
         self.core.upower_subscribers = 0;
         self.core.profile_subscribers = 0;
         self.core.summary.lifecycle_state = "dormant".into();
     }
 
     fn start_transport(&mut self, reconnect: bool) {
+        #[cfg(test)]
+        if self.modeled {
+            return;
+        }
         if self.core.subscriber_count() == 0 {
             return;
         }
@@ -3347,7 +3480,11 @@ impl PowerService {
         let started = Instant::now();
         let generation = self.core.next_connection_generation();
         self.core.summary.lifecycle_state = "connecting".into();
-        match PowerTransport::connect(generation) {
+        match PowerTransport::connect(
+            generation,
+            #[cfg(test)]
+            self.private.as_deref(),
+        ) {
             Ok(transport) => {
                 self.transport = Some(transport);
                 self.core.summary.system_bus_connections =
@@ -3425,7 +3562,8 @@ impl PowerService {
         self.deadline = None;
         self.reconnect_index = 0;
         self.pending_profile = None;
-        self.queued_profile = None;
+        self.retire_document_requests();
+        self.core.profile_leases.clear();
         self.core.raw_upower = RawUPowerSnapshot::default();
         self.core.raw_profiles = RawProfilesSnapshot::default();
         self.core.snapshot = PowerSnapshot::unavailable();

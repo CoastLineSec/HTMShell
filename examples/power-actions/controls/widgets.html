@@ -1,0 +1,25 @@
+<!doctype html>
+<template data-htm-component="profile-strip">
+  <div class="strip">
+    <span class="mode" data-htm-element="state-token" data-htm-bind="input.mode"></span>
+    <div class="save">
+      <htm-use component="profile-choice" input-label="Power saver"
+               input-icon="input:leaf" input-press="input:save"></htm-use>
+    </div>
+    <div class="normal">
+      <htm-use component="profile-choice" input-label="Balanced"
+               input-icon="input:balance" input-press="input:normal"></htm-use>
+    </div>
+    <div class="fast">
+      <htm-use component="profile-choice" input-label="Performance"
+               input-icon="input:bolt" input-press="input:fast"></htm-use>
+    </div>
+  </div>
+</template>
+
+<template data-htm-component="profile-choice">
+  <button type="button" data-htm-element="action-button" data-htm-action="input:press">
+    <img src="input:icon" width="19" height="19" alt="">
+    <span data-htm-element="state-text" data-htm-bind="input.label"></span>
+  </button>
+</template>

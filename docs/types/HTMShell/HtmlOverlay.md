@@ -33,8 +33,8 @@ The card can share [inline widgets](HtmlWidget.md) and
 [imported widgets](HtmlLibrary.md) with the panel. To [pass an image](HtmlWidget.md#image-inputs)
 from the card, declare it with `htm-resource` inside the card.
 To [pass a reading](HtmlWidget.md#live-reading-inputs), declare it
-with `htm-state` there too. A widget can also receive an
-[overlay or audio action](HtmlWidget.md#action-inputs) declared with `htm-action`.
+with `htm-state` there too. A widget can also receive a
+[surface action](HtmlWidget.md#action-inputs) declared with `htm-action`.
 None of the panel's names carry over to the card.
 
 ## Members
@@ -66,9 +66,10 @@ These routes open and close the card:
 For a [widget button](../../guide/widget-actions.md), put the same route
 on an `htm-action` using `source` and, for toggle only, `target`. Pass it
 as an action input. The widget button has no ID and names only its input.
-Both forms can coexist. Either surface can also contain [mute controls](../../guide/audio-actions.md).
-An audio action requires its own default device target and never
-counts as an opener or a Close button.
+Both forms can coexist. Either surface can contain
+[mute controls](../../guide/audio-actions.md) with a default device target
+or [profile choices](../../guide/power-actions.md) without a target.
+Neither counts as an opener or a Close button.
 
 Every panel with a toggle must match the overlay's output selection:
 omit it on both, or give both the same name. This is checked even if
@@ -81,7 +82,7 @@ off an enabled button; even `disabled="false"` disables it.
 
 ## Input
 
-- On the panel, only the individual eligible opener and mute button rectangles take
+- On the panel, only the individual eligible button rectangles take
   pointer input. Leave gaps between buttons for clicks to pass through.
   Keep the buttons and their ancestors free of rotation, skew and `clip-path`.
   Hidden, fully clipped or `pointer-events: none` buttons don't provide a
@@ -124,8 +125,8 @@ including rules that match `data-htm-state`.
   If a live change blocks all enabled openers or makes the input
   shape invalid, the panel lets clicks through. Readings continue to update.
   Input can return when the layout is valid again.
-- A panel with only unavailable mute buttons remains valid and
-  click-through. Input returns as devices become eligible. A mute
+- A panel with only unavailable mute or profile buttons remains valid and
+  click-through. Input returns as choices become available. A service
   button can change size through `:disabled` styling, so check both
   states when placing Close or Details next to one.
 - In watch mode the shell checks a proposed edit with current readings

@@ -23,6 +23,7 @@ If you know Quickshell, [compare common tasks and limits](from-quickshell.md).
 - [Give a widget a live reading](widget-readings.md): build one percentage display for the battery, speaker and microphone.
 - [Give a widget a button](widget-actions.md): reuse Details and Close controls in a single file or a library.
 - [Mute the speaker or microphone](audio-actions.md): add a button in standalone HTML, then reuse it for both devices.
+- [Choose a power profile](power-actions.md): request a supported mode from a panel or card and show the confirmed selection.
 - [Local packages](packages.md): manifests, libraries, dependencies and asset paths.
 - [Components](components.md): templates, inputs, slots, scoped styles and images.
 - [Theme a reusable button](components.md#give-one-button-two-palettes): caller colors, typography, labels and shared icons.

@@ -89,6 +89,11 @@ impl LiveDocument {
             LiveAction::StandaloneMute { request, guard } => {
                 self.authorizes_standalone_mute(request, *guard)
             }
+            LiveAction::StandaloneProfile {
+                action,
+                control,
+                guard,
+            } => self.authorizes_standalone_profile(*action, control, *guard),
             _ => return false,
         };
         if authorized && self.standalone_button_box(node.slot).is_some() {
@@ -297,6 +302,22 @@ impl LiveDocument {
                 };
                 if select(target.node) {
                     if self.markup == MarkupProfile::Standalone {
+                        if target.action.standalone_profile().is_some() {
+                            let Some(guard) = self.profile_guard(target.action) else {
+                                continue;
+                            };
+                            return Ok(Some(PendingActivation {
+                                node: target.node,
+                                action: LiveAction::StandaloneProfile {
+                                    action: target.action,
+                                    control: PipeWireControlIdentity {
+                                        document_generation: self.document_identity,
+                                        locator: PipeWireControlLocator::Element(target.id.html_id),
+                                    },
+                                    guard,
+                                },
+                            }));
+                        }
                         if target.pipewire_target.is_some() {
                             let control = PipeWireControlIdentity {
                                 document_generation: self.document_identity,

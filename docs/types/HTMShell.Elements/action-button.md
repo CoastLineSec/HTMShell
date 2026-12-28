@@ -7,12 +7,15 @@
 ## Usage
 
 The example below uses a manifest panel. In standalone HTML, use an
-[overlay button](../HTMShell/HtmlOverlay.md#routing) or a
-[mute button](../../guide/audio-actions.md). Give direct buttons a
+[overlay button](../HTMShell/HtmlOverlay.md#routing), a
+[mute button](../../guide/audio-actions.md) or a
+[profile button](../../guide/power-actions.md). Give direct buttons a
 unique ID and `type="button"`. Set `data-htm-target` to the overlay ID
 for `overlay.toggle`, or to the exact default device role for mute actions.
 For a [widget button](../HTMShell/HtmlWidget.md#action-inputs), put the
-target on the action declaration instead. Close never takes a target.
+target on the action declaration instead. Close and profile actions never
+take a target. Availability checks for mute and profile controls in a
+standalone file are automatic. See [profile feedback and confirmation](../HTMShell.Actions/PowerProfile.md).
 
 ```html
 <button id="overlay-toggle"
@@ -73,7 +76,7 @@ Actions cannot execute arbitrary methods, shell commands, files, or network requ
 
 Clock actions resolve `data-htm-target` as an exact `id` in the same document. The target must be a live [`clock-text`](clock-text.md) declaration. Target identity is checked again at dispatch.
 
-`data-htm-enabled-bind` controls the runtime portion of the effective disabled state. Unknown, unavailable, or false values disable the button. An author-provided `disabled` attribute is permanent and is never removed by a binding.
+In manifests, `data-htm-enabled-bind` controls the runtime portion of the effective disabled state. Unknown, unavailable, or false values disable the button. An author-provided `disabled` attribute is never removed by a binding.
 
 ## PipeWire buttons
 

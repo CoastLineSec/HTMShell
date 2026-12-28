@@ -47,7 +47,7 @@ absolute paths, escapes, URLs, queries, fragments or symbolic links.
   yourself with its correct directory and ID.
 - [Literal inputs](HtmlWidget.md#literal-inputs), [image inputs](HtmlWidget.md#image-inputs),
   [live readings](HtmlWidget.md#live-reading-inputs),
-  [overlay actions](HtmlWidget.md#action-inputs) and slots work across packages.
+  [action inputs](HtmlWidget.md#action-inputs) and slots work across packages.
   The library manifest declares its inputs, slots, styles and
   images. Its [component images](../HTMShell.Component/Resource.md) use
   `resource:name`, not paths relative to the desktop. For an image chosen
@@ -82,8 +82,9 @@ An interactive widget can take a required `action-reference`. Declare
 it in the library manifest, then pass `action:name` in the desktop.
 The panel or card supplies the authority with `htm-action`. See
 [Controls](../../guide/widget-actions.md#import-a-pair-of-buttons)
-for a nested example with an image, a number and an action, or
-[Cadence](../../guide/audio-actions.md#import-a-control) for mute controls.
+for a nested example with an image, a number and an action,
+[Cadence](../../guide/audio-actions.md#import-a-control) for mute controls
+or [Solstice](../../guide/power-actions.md#import-a-control) for power profiles.
 Boolean state references and actions outside the [standalone set](HtmlWidget.md#action-declarations)
 require a [manifest shell](../../guide/first-shell.md).
 

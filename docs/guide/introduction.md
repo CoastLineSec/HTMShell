@@ -12,7 +12,8 @@ You can also [use local images](single-file.md#show-a-local-image),
 levels, [add native readings](native-readings.md) directly in the HTML.
 To open a card from a reusable button, [pass an overlay action](widget-actions.md).
 To control your default speaker or microphone, [add a mute button](audio-actions.md).
-Choose a manifest for device lists, volume controls or power profile buttons.
+To change power modes, [add profile buttons](power-actions.md).
+Choose a manifest for device lists or volume sliders.
 
 An HTMShell package is a local directory with a manifest, HTML documents,
 CSS and optional assets:

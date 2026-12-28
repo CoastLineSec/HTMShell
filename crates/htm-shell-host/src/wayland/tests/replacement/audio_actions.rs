@@ -1,6 +1,6 @@
 //! Two output roles on a private Wayland socket and the modeled PipeWire
 //! reconciler. The actual desktop and its audio server are not involved.
-use super::super::standalone::{overlay, session_in};
+use super::super::standalone::session_in;
 use super::*;
 use htm_runtime::PipeWireAudioTarget::{DefaultSink, DefaultSource};
 use std::fs;
@@ -63,52 +63,6 @@ fn start(html: &str, writable: bool) -> (TestPackage, LayerEventFixture, State) 
 fn present(events: &LayerEventFixture, state: &mut State) {
     drain(events, state);
     assert!(state.pipewire.modeled_mute_writes().is_empty());
-}
-
-fn drain(events: &LayerEventFixture, state: &mut State) {
-    overlay::present(events, state);
-    assert!(state.running && state.failure.is_none());
-    for s in &mut state.surfaces {
-        // The test socket has no compositor releasing buffers.
-        let pool = s.pool.stats();
-        for offset in 0..pool.active_buffers {
-            s.pool.release(pool.allocations - offset as u64);
-        }
-        assert!(!s.scheduler.dirty() && !s.scheduler.frame_callback_outstanding());
-        assert_eq!(s.summary.frame_callbacks, s.summary.frames_committed);
-    }
-}
-
-fn surface(state: &State, owner: u64) -> &ShellSurfaceState {
-    &state.surfaces[state.surface_index_by_owner(owner).unwrap()]
-}
-
-fn live(state: &State, owner: u64) -> &LiveDocument {
-    surface(state, owner).runtime.as_ref().unwrap()
-}
-
-fn frame(state: &mut State, owner: u64) -> htm_runtime::LiveFrame {
-    let index = state.surface_index_by_owner(owner).unwrap();
-    assert!(state.surfaces[index].mapped);
-    state.surfaces[index]
-        .runtime
-        .as_mut()
-        .unwrap()
-        .render()
-        .unwrap()
-}
-
-fn hover(state: &mut State, owner: u64, id: &str) {
-    let r = live(state, owner).element_bounds(id).unwrap();
-    state.clear_pointer_focus();
-    state.pointer_focus = Some(owner);
-    state.pointer_move(owner, (r.x + 10.).into(), (r.y + 10.).into());
-}
-
-fn click(state: &mut State, owner: u64, id: &str) {
-    hover(state, owner, id);
-    state.pointer_button(owner, true);
-    state.pointer_button(owner, false);
 }
 
 fn sink_writable(state: &mut State, value: bool) {

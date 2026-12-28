@@ -294,6 +294,26 @@ fn standalone_images_are_required_relative_to_the_entry_and_reported_once() {
 }
 
 #[test]
+fn standalone_service_buttons_report_input_without_an_overlay_or_running_provider() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for file in [
+        "power-actions/minimal.html",
+        "power-actions/reusable.html",
+        "power-actions/imported.html",
+        "audio-actions/minimal.html",
+    ] {
+        let output = offline_command()
+            .current_dir(&examples)
+            .args([file, "--validate-live"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{file}: {output:?}");
+        let report = String::from_utf8(output.stdout).unwrap();
+        assert!(report.ends_with(" input=buttons\n"), "{file}: {report}");
+    }
+}
+
+#[test]
 fn standalone_overlay_reports_named_route_and_keyboard_without_a_seat() {
     let fixture = fixture();
     let example =

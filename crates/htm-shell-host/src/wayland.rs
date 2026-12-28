@@ -2665,21 +2665,57 @@ impl State {
     }
 
     fn handle_battery_bus_ready(&mut self) {
-        if let Some(snapshot) = self.battery.handle_bus_ready() {
-            self.fanout_battery_snapshot(&snapshot);
-        }
+        let snapshot = self.battery.handle_bus_ready();
+        self.fanout_power_results(snapshot);
     }
 
     fn handle_battery_immediate_dispatch(&mut self) {
-        if let Some(snapshot) = self.battery.handle_immediate_dispatch() {
-            self.fanout_battery_snapshot(&snapshot);
-        }
+        let snapshot = self.battery.handle_immediate_dispatch();
+        self.fanout_power_results(snapshot);
     }
 
     fn handle_battery_deadline_ready(&mut self) {
-        if let Some(snapshot) = self.battery.handle_deadline_ready() {
+        let snapshot = self.battery.handle_deadline_ready();
+        self.fanout_power_results(snapshot);
+    }
+
+    // A denied operation, a duplicate or a completion can change feedback
+    // without changing any property on the service.
+    fn fanout_power_results(&mut self, snapshot: Option<PowerSnapshot>) {
+        if let Some(snapshot) = snapshot {
             self.fanout_battery_snapshot(&snapshot);
         }
+        // Either the snapshot or its feedback may dismiss an unsafe overlay.
+        // Retire its authority before considering a waiting selection.
+        self.apply_profile_feedback();
+        self.battery.submit_queued_profile();
+        self.apply_profile_feedback();
+    }
+
+    fn apply_profile_feedback(&mut self) {
+        let mut dismiss = Vec::new();
+        for (control, feedback) in self.battery.take_profile_outcomes() {
+            for surface in &mut self.surfaces {
+                let Some(runtime) = surface.runtime.as_mut() else {
+                    continue;
+                };
+                if runtime.document_identity() != control.document_generation {
+                    continue;
+                }
+                match runtime.apply_profile_control_state(&control, feedback) {
+                    Ok(true) if surface.desired_mapped => {
+                        surface.check_reading_input(&mut dismiss);
+                        surface.scheduler.mark_dirty();
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        eprintln!("htmshell-live: profile feedback was contained: {error}")
+                    }
+                }
+                break;
+            }
+        }
+        self.dismiss_unsafe_cards(dismiss);
     }
 
     fn power_versions(
@@ -2708,6 +2744,7 @@ impl State {
     fn fanout_battery_snapshot(&mut self, snapshot: &PowerSnapshot) {
         let mut dismiss = Vec::new();
         let versions = self.power_versions(snapshot);
+        let profile_guards = self.battery.profile_guards();
         let started = Instant::now();
         let projection_started = Instant::now();
         let projections = snapshot.projections();
@@ -2739,6 +2776,7 @@ impl State {
                 tokens: &projections.tokens,
                 values: &projections.values,
                 booleans: &projections.booleans,
+                standalone_profile_guards: Some(profile_guards),
                 repeats: &projections.repeats,
                 ..Default::default()
             });
@@ -2960,6 +2998,8 @@ impl State {
         {
             self.pipewire
                 .retire_mute_document(runtime.document_identity());
+            self.battery
+                .retire_profile_document(runtime.document_identity());
         }
         surface.lifecycle.output_lost();
         surface.desired_mapped = false;
@@ -4108,7 +4148,9 @@ impl State {
         let owner = self.surfaces[index].owner;
         if matches!(
             action,
-            LiveAction::StandaloneOverlay { .. } | LiveAction::StandaloneMute { .. }
+            LiveAction::StandaloneOverlay { .. }
+                | LiveAction::StandaloneMute { .. }
+                | LiveAction::StandaloneProfile { .. }
         ) {
             let surface = &self.surfaces[index];
             if !surface.mapped
@@ -4123,6 +4165,13 @@ impl State {
                         self.pipewire.mute_guard(&request.target) == Some(*guard)
                             && doc.authorizes_standalone_mute(request, *guard)
                     }
+                    LiveAction::StandaloneProfile {
+                        action,
+                        control,
+                        guard,
+                    } => self
+                        .authorized_profile(doc, *action, control, *guard)
+                        .is_some(),
                     _ => false,
                 })
             {
@@ -4190,7 +4239,9 @@ impl State {
             return self.handle_manifest_action(owner, action);
         }
         match action {
-            LiveAction::StandaloneOverlay { .. } | LiveAction::StandaloneMute { .. } => {
+            LiveAction::StandaloneOverlay { .. }
+            | LiveAction::StandaloneMute { .. }
+            | LiveAction::StandaloneProfile { .. } => {
                 return Err(ShellHostError::Wayland(
                     "standalone route outside an HTML document".into(),
                 ));
@@ -4241,6 +4292,24 @@ impl State {
             | LiveAction::PipeWirePeak(_) => unreachable!("handled above"),
         }
         Ok(())
+    }
+
+    fn authorized_profile(
+        &self,
+        doc: &LiveDocument,
+        action: htm_runtime::ShellAction,
+        control: &htm_runtime::PipeWireControlIdentity,
+        guard: u64,
+    ) -> Option<PowerProfile> {
+        let profile = match action {
+            htm_runtime::ShellAction::PowerProfileSetPowerSaver => PowerProfile::PowerSaver,
+            htm_runtime::ShellAction::PowerProfileSetBalanced => PowerProfile::Balanced,
+            htm_runtime::ShellAction::PowerProfileSetPerformance => PowerProfile::Performance,
+            _ => return None,
+        };
+        (self.battery.profile_guards()[profile.guard_index()?] == Some(guard)
+            && doc.authorizes_standalone_profile(action, control, guard))
+        .then_some(profile)
     }
 
     fn handle_power_profile_action(
@@ -4484,6 +4553,7 @@ impl State {
             }
             LiveAction::StandaloneOverlay { .. }
             | LiveAction::StandaloneMute { .. }
+            | LiveAction::StandaloneProfile { .. }
             | LiveAction::SingleOverlayActivate => {
                 return Err(ShellHostError::Wayland(
                     "single-overlay action is invalid in manifest mode".into(),
@@ -4528,6 +4598,26 @@ impl State {
             return Err(ShellHostError::Wayland(
                 "HTML action source is not active".into(),
             ));
+        }
+        if let LiveAction::StandaloneProfile {
+            action,
+            control,
+            guard,
+        } = action
+        {
+            let Some(profile) = self
+                .surfaces
+                .iter()
+                .find(|surface| surface.owner == owner)
+                .and_then(|surface| surface.runtime.as_ref())
+                .and_then(|doc| self.authorized_profile(doc, action, &control, guard))
+            else {
+                return Ok(());
+            };
+            self.battery
+                .request_standalone_profile(profile, control, guard);
+            self.fanout_power_results(None);
+            return Ok(());
         }
         if let LiveAction::StandaloneMute { request, guard } = &action {
             if !self.surfaces.iter().any(|surface| {
@@ -4709,7 +4799,10 @@ impl State {
             {
                 self.pipewire
                     .retire_mute_document(runtime.document_identity());
+                self.battery
+                    .retire_profile_document(runtime.document_identity());
                 runtime.retire_standalone_mute_feedback()?;
+                runtime.retire_standalone_profile_feedback()?;
             }
             if surface
                 .runtime
@@ -5750,12 +5843,10 @@ fn wait_for_event_sources(
     }
     if let Some(events) = battery_bus_events {
         if events.intersects(PollFlags::NVAL) {
-            if let Some(snapshot) = state
+            let snapshot = state
                 .battery
-                .handle_bus_failure("battery system-bus descriptor became invalid")
-            {
-                state.fanout_battery_snapshot(&snapshot);
-            }
+                .handle_bus_failure("battery system-bus descriptor became invalid");
+            state.fanout_power_results(snapshot);
         } else if events
             .intersects(PollFlags::IN | PollFlags::OUT | PollFlags::ERR | PollFlags::HUP)
         {
@@ -5764,12 +5855,10 @@ fn wait_for_event_sources(
     }
     if let Some(events) = battery_deadline_events {
         if events.intersects(PollFlags::NVAL) {
-            if let Some(snapshot) = state
+            let snapshot = state
                 .battery
-                .handle_deadline_failure("battery deadline descriptor became invalid")
-            {
-                state.fanout_battery_snapshot(&snapshot);
-            }
+                .handle_deadline_failure("battery deadline descriptor became invalid");
+            state.fanout_power_results(snapshot);
         } else if events.intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP) {
             state.handle_battery_deadline_ready();
         }
@@ -5951,9 +6040,9 @@ fn validate_manifest_action_source(
     overlay_open: bool,
 ) -> Result<(), &'static str> {
     match action {
-        LiveAction::StandaloneOverlay { .. } | LiveAction::StandaloneMute { .. } => {
-            Err("standalone overlay routes are invalid in a package")
-        }
+        LiveAction::StandaloneOverlay { .. }
+        | LiveAction::StandaloneMute { .. }
+        | LiveAction::StandaloneProfile { .. } => Err("standalone routes are invalid in a package"),
         LiveAction::ToggleOverlay if owner == panel_owner => Ok(()),
         LiveAction::ToggleOverlay => Err("overlay toggle came from a non-panel instance"),
         LiveAction::CloseOverlay | LiveAction::ActivateOverlay if owner != overlay_owner => {

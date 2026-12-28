@@ -113,9 +113,13 @@ impl LiveDocument {
                 (true, crate::ShellAction::OverlayClose, None)
                     | (false, crate::ShellAction::OverlayToggle, Some(_))
             );
-            // Audio buttons can contribute panel input, never a way into
+            // Service buttons can contribute panel input, never a way into
             // or out of a card. A card already owns its entire input box.
-            if !routes_overlay && (card.is_some() || target.pipewire_target.is_none()) {
+            if !routes_overlay
+                && (card.is_some()
+                    || (target.pipewire_target.is_none()
+                        && target.action.standalone_profile().is_none()))
+            {
                 continue;
             }
             // Match the file's enabled-toggle rule. action_target skips

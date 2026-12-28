@@ -155,7 +155,7 @@ impl Grants {
             return Err(PackageLoadError::new(
                 malformed,
                 format!(
-                    "surface #{id}: use an empty <htm-action> with name, source and (except for overlay.close) target; close it with </htm-action>. No parameters or availability overrides are allowed"
+                    "surface #{id}: use an empty <htm-action> with name, source and target only for overlay.toggle or audio; close it with </htm-action>. No parameters or availability overrides are allowed"
                 ),
             ));
         }
@@ -194,6 +194,14 @@ impl Grants {
             )
         })?;
         let target = match (source, preset) {
+            (action, _) if action.standalone_profile().is_some() => {
+                profile_target(target, "target").map_err(|detail| {
+                    fail(
+                        PackageErrorKind::SurfaceActionTargetInvalid,
+                        &format!("{raw}: {detail}"),
+                    )
+                })?
+            }
             (action, _) if is_mute_action(action) => mute_target(target, "target")
                 .map_err(|detail| fail(PackageErrorKind::SurfaceActionTargetInvalid, &detail))?,
             (OverlayToggle, SurfacePreset::Panel(_)) => {
@@ -287,13 +295,16 @@ impl Grants {
             .iter()
             .enumerate()
             .map(|(ordinal, a)| {
-                Arc::new(SurfaceActionReferenceAuthorization::new(
-                    owner.clone(),
-                    a.name.clone(),
-                    a.source,
-                    a.target.clone(),
-                    u16::try_from(ordinal).expect("at most 64 action declarations per surface"),
-                ))
+                Arc::new(
+                    SurfaceActionReferenceAuthorization::new(
+                        owner.clone(),
+                        a.name.clone(),
+                        a.source,
+                        a.target.clone(),
+                        u16::try_from(ordinal).expect("at most 64 action declarations per surface"),
+                    )
+                    .with_standalone_guards(),
+                )
             })
             .collect()
     }

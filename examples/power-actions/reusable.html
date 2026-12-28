@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Reusable power choices</title>
+  <style>
+    body { margin: 0; font: 14px "DejaVu Sans", sans-serif; }
+    header { height: 100vh; background: #162732; color: white; display: flex; align-items: center; justify-content: center; gap: 16px; }
+    #choices { display: flex; gap: 6px; }
+    #choices[data-htm-state="power-saver"] .save,
+    #choices[data-htm-state="balanced"] .normal,
+    #choices[data-htm-state="performance"] .fast { --fill: #a8efcf; --ink: #162732; }
+    @media (max-width: 600px) {
+      header { flex-direction: column; gap: 6px; --size: 12px; --inset: 7px; }
+    }
+  </style>
+  <template data-htm-component="profile-button">
+    <htm-input name="label" required></htm-input>
+    <htm-input name="press" type="action-reference" required></htm-input>
+    <style>
+      button {
+        padding: 6px var(--inset, 14px); border-radius: 18px; border: 2px solid transparent;
+        background: var(--fill, #314856); color: var(--ink, white);
+        font: bold var(--size, 14px) "DejaVu Sans", sans-serif;
+      }
+      button:hover { border-color: #76bbed; }
+      button:disabled { opacity: 0.55; }
+      button[data-htm-state="pending"] { border-color: #ffce69; }
+      button[data-htm-state="failed"] { border-color: #f3648d; }
+    </style>
+    <button type="button" data-htm-element="action-button" data-htm-action="input:press">
+      <span data-htm-element="state-text" data-htm-bind="input.label"></span>
+    </button>
+  </template>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="76">
+    <htm-action name="save" source="power_profile.set_power_saver"></htm-action>
+    <htm-action name="balanced" source="power_profile.set_balanced"></htm-action>
+    <htm-action name="performance" source="power_profile.set_performance"></htm-action>
+
+    <span id="current" data-htm-element="state-text" data-htm-bind="power_profile.current"></span>
+    <div id="choices" data-htm-element="state-token" data-htm-bind="power_profile.current">
+      <div class="save">
+        <htm-use component="profile-button" input-label="Power saver" input-press="action:save"></htm-use>
+      </div>
+      <div class="normal">
+        <htm-use component="profile-button" input-label="Balanced" input-press="action:balanced"></htm-use>
+      </div>
+      <div class="fast">
+        <htm-use component="profile-button" input-label="Performance" input-press="action:performance"></htm-use>
+      </div>
+    </div>
+  </header>
+</body>
+</html>

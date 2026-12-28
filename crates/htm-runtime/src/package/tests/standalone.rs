@@ -6,6 +6,7 @@ mod grants;
 mod images;
 mod imports;
 mod libraries;
+mod power_actions;
 mod readings;
 mod state_grants;
 mod state_widgets;

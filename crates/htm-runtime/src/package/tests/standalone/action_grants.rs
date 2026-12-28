@@ -104,7 +104,20 @@ fn unused_action_grants_validate_the_exact_source_target_and_surface() {
         );
     }
     for action in crate::ShellAction::ALL {
-        if !matches!(
+        if matches!(
+            action,
+            crate::ShellAction::PowerProfileSetPowerSaver
+                | crate::ShellAction::PowerProfileSetBalanced
+                | crate::ShellAction::PowerProfileSetPerformance
+        ) {
+            // These three sources are now supported but must still reject
+            // OPEN's explicit target, even without a final consumer.
+            let grant = OPEN.replace("overlay.toggle", action.as_str());
+            assert_eq!(
+                read(&with(&grant)).unwrap_err().kind(),
+                PackageErrorKind::SurfaceActionTargetInvalid
+            );
+        } else if !matches!(
             action,
             crate::ShellAction::OverlayToggle
                 | crate::ShellAction::OverlayClose

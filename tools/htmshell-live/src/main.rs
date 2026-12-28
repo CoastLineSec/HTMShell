@@ -278,10 +278,11 @@ fn run_entry(
                     htm_shell_host::OutputScope::Named(name) => format!(" output={name:?}"),
                 };
                 if let Some(panel) = surface.panel() {
-                    let input = surface.standalone_overlay_target().map_or_else(
-                        || "passive".to_owned(),
-                        |target| format!("buttons target={target}"),
-                    );
+                    let input = match surface.standalone_overlay_target() {
+                        Some(target) => format!("buttons target={target}"),
+                        None if surface.has_standalone_controls() => "buttons".to_owned(),
+                        None => "passive".to_owned(),
+                    };
                     println!(
                         "surface={} kind=Panel edge={:?} thickness={} reserve_space={} input={input}{output}",
                         surface.id(),

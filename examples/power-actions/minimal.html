@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Power profiles</title>
+  <style>
+    body { margin: 0; font: 14px sans-serif; }
+    header {
+      height: 100vh; display: flex; align-items: center; justify-content: center;
+      gap: 8px; background: #f2f6f9; color: #142a36;
+    }
+    button { font: inherit; }
+    @media (max-width: 560px) {
+      header { flex-wrap: wrap; gap: 4px; }
+      #current { width: 100%; text-align: center; }
+    }
+  </style>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="64">
+    <span id="current" data-htm-element="state-text" data-htm-bind="power_profile.current"></span>
+    <button id="save" type="button" data-htm-element="action-button"
+            data-htm-action="power_profile.set_power_saver">Power saver</button>
+    <button id="balanced" type="button" data-htm-element="action-button"
+            data-htm-action="power_profile.set_balanced">Balanced</button>
+    <button id="performance" type="button" data-htm-element="action-button"
+            data-htm-action="power_profile.set_performance">Performance</button>
+  </header>
+</body>
+</html>

@@ -90,6 +90,16 @@ or try [Cadence](examples/audio-actions/desktop.html). Unlike Beacon,
 **these audio buttons change real device settings**. Toggling a muted
 microphone can unmute it.
 
+To [choose the system power profile](docs/guide/power-actions.md),
+try [three buttons in one file](examples/power-actions/minimal.html).
+[Solstice](examples/power-actions/desktop.html) combines the same choices
+with a clock, mute buttons and a Details card. Only profiles the service
+offers are selectable. Validation alone won't change a setting:
+
+```sh
+htmshell-live examples/power-actions/desktop.html --validate-live
+```
+
 See [running from source](docs/guide/running-from-source.md#run-a-single-html-file)
 if you haven't installed the executable.
 

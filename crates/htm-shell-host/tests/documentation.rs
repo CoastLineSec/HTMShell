@@ -56,6 +56,8 @@ use std::path::{Path, PathBuf};
 
 #[path = "documentation/audio_actions.rs"]
 mod audio_actions;
+#[path = "documentation/power_actions.rs"]
+mod power_actions;
 #[path = "documentation/readings.rs"]
 mod readings;
 #[path = "documentation/widget_actions.rs"]

@@ -1276,6 +1276,20 @@ pub enum ShellAction {
 }
 
 impl ShellAction {
+    /// The broad Boolean projection and exact advertised-choice lease are
+    /// both required. Keep this policy local to standalone documents; packages
+    /// retain their authored enabled bindings.
+    pub(crate) fn standalone_profile(self) -> Option<(usize, StateBindingKey)> {
+        match self {
+            Self::PowerProfileSetPowerSaver => Some((0, StateBindingKey::PowerProfileAvailability)),
+            Self::PowerProfileSetBalanced => Some((1, StateBindingKey::PowerProfileAvailability)),
+            Self::PowerProfileSetPerformance => {
+                Some((2, StateBindingKey::PowerProfilePerformanceAvailable))
+            }
+            _ => None,
+        }
+    }
+
     pub const ALL: [Self; 21] = [
         Self::OverlayToggle,
         Self::OverlayClose,
@@ -2089,7 +2103,17 @@ impl BuiltInElementIndex {
                             "`data-htm-enabled-bind` requires a Boolean state key",
                         ));
                     }
-                    let enabled_binding = if origin.standalone && pipewire_mute_action {
+                    let enabled_binding = if origin.standalone
+                        && let Some((_, key)) = action.standalone_profile()
+                    {
+                        if enabled_binding.is_some() {
+                            return Err(invalid_declaration(
+                                &context,
+                                "standalone profile buttons derive availability automatically; remove data-htm-enabled-bind",
+                            ));
+                        }
+                        Some(key)
+                    } else if origin.standalone && pipewire_mute_action {
                         if enabled_binding.is_some() {
                             return Err(invalid_declaration(
                                 &context,
@@ -2624,6 +2648,12 @@ impl BuiltInElementIndex {
                     Ok(reference.source())
                 })
                 .transpose()?;
+            if origin.standalone && authored_enabled_binding.is_some() {
+                return Err(component_action_binding_error(format!(
+                    "standalone action input `{}` cannot override automatic availability",
+                    consumer.input()
+                )));
+            }
             if mandatory_enabled_binding.is_some()
                 && authored_enabled_binding.is_some()
                 && mandatory_enabled_binding != authored_enabled_binding

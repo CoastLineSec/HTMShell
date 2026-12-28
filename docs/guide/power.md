@@ -3,8 +3,8 @@
 HTMShell reads UPower and Power Profiles through one event-driven system bus connection. Both services are optional.
 
 Try the [standalone HTML examples](native-readings.md) to read charge and
-profile without a manifest. A manifest is needed for device lists and
-profile switching.
+profile without a manifest. You can also [choose a profile](power-actions.md)
+from standalone HTML. Use a manifest for device lists and hold rows.
 
 ## Aggregate state
 
@@ -64,7 +64,10 @@ and tracks owner changes through the system bus.
 When choices change quickly, [the latest selection](../types/HTMShell.Actions/PowerProfile.md)
 supersedes any queued choice. No button changes the displayed profile directly.
 
-`power_profile.current` presents the active profile. Profile changes use typed actions:
+`power_profile.current` presents the active profile. In standalone HTML,
+use [targetless profile buttons](power-actions.md) without an enabled
+binding. HTMShell checks each advertised choice independently. In a
+**manifest shell**, you can specify an availability binding:
 
 ```html
 <button id="performance"

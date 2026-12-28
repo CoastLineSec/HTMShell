@@ -72,6 +72,7 @@ pub struct SurfaceActionReferenceAuthorization {
     name: ComponentInputName,
     action: ShellAction,
     target: ComponentActionTarget,
+    standalone_profile_binding: Option<crate::StateBindingKey>,
     ordinal: u16,
 }
 
@@ -88,8 +89,16 @@ impl SurfaceActionReferenceAuthorization {
             name,
             action,
             target,
+            standalone_profile_binding: None,
             ordinal,
         }
+    }
+
+    /// Manifest component actions keep their authored profile guards. Only a
+    /// standalone surface derives one from its fixed choice at grant time.
+    pub(crate) fn with_standalone_guards(mut self) -> Self {
+        self.standalone_profile_binding = self.action.standalone_profile().map(|(_, key)| key);
+        self
     }
 
     pub fn owner(&self) -> &SurfaceActionReferenceOwner {
@@ -128,7 +137,7 @@ impl SurfaceActionReferenceAuthorization {
             (ShellAction::PipeWireDefaultsClearPreferredSource, _) => {
                 Some(crate::StateBindingKey::PipeWireConfiguredSourceCanClear)
             }
-            _ => None,
+            _ => self.standalone_profile_binding,
         }
     }
 

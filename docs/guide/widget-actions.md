@@ -181,5 +181,6 @@ Try this while the card is open:
 See the [action input rules](../types/HTMShell/HtmlWidget.md#action-inputs)
 and [overlay input and reload rules](../types/HTMShell/HtmlOverlay.md).
 For a widget that changes a device setting instead of opening a card,
-see [mute the speaker or microphone](audio-actions.md). Other device
-controls require [manifest packages](state-and-actions.md).
+see [mute the speaker or microphone](audio-actions.md) or
+[choose a power profile](power-actions.md). Other device controls
+require [manifest packages](state-and-actions.md).

@@ -37,8 +37,8 @@ the roots does not exchange their settings. See [Two panels](../../../examples/s
 
 Reservation asks the compositor to leave the panel's height free. With
 `false` windows may extend behind the bar. With either setting, clicks
-pass through even opaque backgrounds except over eligible [overlay buttons](HtmlOverlay.md#input)
-and [mute buttons](../../guide/audio-actions.md).
+pass through even opaque backgrounds except over eligible [overlay buttons](HtmlOverlay.md#input),
+[mute buttons](../../guide/audio-actions.md) and [power profile buttons](../../guide/power-actions.md).
 A panel never takes keyboard focus. CSS dimensions do not resize the native
 surface. The same [scaling rules](../../guide/surfaces.md#outputs-and-scaling)
 apply as for a manifest panel.
@@ -86,7 +86,8 @@ For a custom clock use
 with its own `id` and `data-htm-format`. Zone and enabled settings apply
 as usual. To open an overlay use an [explicit toggle button](HtmlOverlay.md#routing).
 To mute a default audio device, use an [audio button](../HTMShell.Actions/PipeWireAudio.md#mute-actions).
-No overlay or separate availability binding is required.
+To request a power profile, use a [profile button](../HTMShell.Actions/PowerProfile.md).
+Neither service needs an overlay or a separate availability binding.
 The file can contain up to 64 clocks and 64 action buttons in total,
 counting expanded widgets and disabled controls before display replication.
 [Inline](HtmlWidget.md) and [imported](HtmlLibrary.md) widgets can display
@@ -94,7 +95,7 @@ literal inputs, [images](HtmlWidget.md#image-inputs) and
 [live readings](HtmlWidget.md#live-reading-inputs) chosen by the panel.
 Declare the latter with `htm-state` before the panel's visible content.
 Slots also accept panel-owned clocks and readings. Give a widget a
-[toggle or mute action](HtmlWidget.md#action-inputs) with `htm-action` before
+[toggle, mute or profile action](HtmlWidget.md#action-inputs) with `htm-action` before
 the panel's visible content. Other built-ins at the root, scripts, event handlers,
 hyperlinks, ordinary buttons and
 form controls are not supported. Use a [manifest](ShellManifest.md) for

@@ -32,6 +32,7 @@ struct ProviderStamp {
     power: [(StateProviderIdentity, StateValueVersion); 2],
     audio: StateValueVersion,
     mute_guards: [Option<u64>; 2],
+    profile_guards: [Option<u64>; 3],
 }
 
 impl ProviderStamp {
@@ -42,6 +43,7 @@ impl ProviderStamp {
             power: state.power_versions(state.battery.current_snapshot()),
             audio: State::pipewire_version(state.pipewire.snapshot()),
             mute_guards: state.mute_guards(),
+            profile_guards: state.battery.profile_guards(),
         }
     }
 }
@@ -56,6 +58,7 @@ struct Readings {
     values: Vec<(StateBindingKey, htm_runtime::NumericValue)>,
     booleans: Vec<(StateBindingKey, Option<bool>)>,
     mute_guards: Option<[Option<u64>; 2]>,
+    profile_guards: Option<[Option<u64>; 3]>,
 }
 
 impl Readings {
@@ -82,6 +85,8 @@ impl Readings {
         if power {
             let projections = state.battery.current_snapshot().projections();
             readings.versions.extend(stamp.power);
+            readings.booleans.extend(projections.booleans);
+            readings.profile_guards = Some(stamp.profile_guards);
             readings.text.extend(projections.text);
             readings.tokens.extend(projections.tokens);
             readings.values.extend(projections.values);
@@ -272,6 +277,7 @@ impl State {
                     values: &readings.values,
                     booleans: &readings.booleans,
                     standalone_mute_guards: readings.mute_guards,
+                    standalone_profile_guards: readings.profile_guards,
                     clocks: &clocks,
                     ..Default::default()
                 })?;

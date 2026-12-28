@@ -135,4 +135,5 @@ To share definitions between files, [import a local library](widget-libraries.md
 To let a widget format a live reading, [pass a state input](widget-readings.md).
 To reuse a Details or Close button, [pass an overlay action](widget-actions.md).
 To control a default audio device, [pass a mute action](audio-actions.md#reuse-one-button).
+To request a specific power mode, [pass a profile action](power-actions.md#reuse-one-button).
 For other actions use [package components](components.md) in a manifest shell.

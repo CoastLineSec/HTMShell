@@ -1,0 +1,30 @@
+{
+  "version": 2,
+  "package": { "id": "org.example.solstice", "kind": "library" },
+  "components": [
+    {
+      "name": "profile-strip",
+      "source": "widgets.html",
+      "styles": ["strip.css"],
+      "inputs": [
+        { "name": "mode", "type": "state-reference", "valueType": "token", "required": true },
+        { "name": "leaf", "type": "resource-reference", "resourceTypes": ["raster", "svg"], "required": true },
+        { "name": "balance", "type": "resource-reference", "resourceTypes": ["raster", "svg"], "required": true },
+        { "name": "bolt", "type": "resource-reference", "resourceTypes": ["raster", "svg"], "required": true },
+        { "name": "save", "type": "action-reference", "required": true },
+        { "name": "normal", "type": "action-reference", "required": true },
+        { "name": "fast", "type": "action-reference", "required": true }
+      ]
+    },
+    {
+      "name": "profile-choice",
+      "source": "widgets.html",
+      "styles": ["choice.css"],
+      "inputs": [
+        { "name": "label", "type": "string", "required": true },
+        { "name": "icon", "type": "resource-reference", "resourceTypes": ["raster", "svg"], "required": true },
+        { "name": "press", "type": "action-reference", "required": true }
+      ]
+    }
+  ]
+}

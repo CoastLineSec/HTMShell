@@ -1,0 +1,15 @@
+button {
+  display: flex; justify-content: center; align-items: center;
+  flex-direction: var(--direction, row); gap: 5px; box-sizing: border-box;
+  width: var(--choice-width, 133px); height: var(--choice-height, 44px); padding: 0;
+  background: var(--tile, #243849); color: #f8fbff;
+  border: 2px solid var(--rim, transparent); border-radius: 12px;
+  font: bold var(--choice-size, 13px) "DejaVu Sans", sans-serif;
+}
+button:hover { background: #3a5466; }
+button:active { background: #0a212e; }
+button:disabled { color: #b8c4cc; background: #1c2c39; }
+button:disabled img { opacity: 0.4; }
+button[data-htm-state="pending"] { border-color: #ffc178; background: #6c431d; }
+button[data-htm-state="failed"] { border-color: #ff839d; background: #6b2e43; }
+button:focus { outline: 2px solid white; }

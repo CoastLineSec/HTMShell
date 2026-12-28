@@ -258,6 +258,12 @@ pub enum LiveAction {
         request: PipeWireControlRequest,
         guard: u64,
     },
+    /// Fixed, targetless profile choice for this service and support lifetime.
+    StandaloneProfile {
+        action: ShellAction,
+        control: PipeWireControlIdentity,
+        guard: u64,
+    },
     ToggleOverlay,
     CloseOverlay,
     ActivateOverlay,
@@ -584,6 +590,9 @@ pub struct ProviderUpdateBatch<'a> {
     /// Observed eligible default lifetimes in [sink, source] order. Only the
     /// audio provider supplies these; absence means this isn't its batch.
     pub standalone_mute_guards: Option<[Option<u64>; 2]>,
+    /// The three eligible lifetimes in [power saver, balanced, performance]
+    /// order. None means this is not a Power Profiles update.
+    pub standalone_profile_guards: Option<[Option<u64>; 3]>,
     pub repeats: &'a [RepeatSourceSnapshot],
     /// PipeWire snapshots supply the actual default node keys here even without peak streams.
     pub peaks: Option<(&'a PipeWirePeakProjectionSet, bool)>,
@@ -732,6 +741,7 @@ pub struct LiveDocument {
     pressed_action: Option<PendingActivation>,
     mute_sink_guard: Option<u64>,
     mute_source_guard: Option<u64>,
+    profile_guards: [Option<u64>; 3],
     pressed_range: Option<PendingRange>,
     default_range_sink_key: Option<String>,
     default_range_source_key: Option<String>,
@@ -1651,6 +1661,7 @@ impl LiveDocument {
             pressed_action: None,
             mute_sink_guard: None,
             mute_source_guard: None,
+            profile_guards: [None; 3],
             pressed_range: None,
             default_range_sink_key: None,
             default_range_source_key: None,
@@ -2274,6 +2285,95 @@ impl LiveDocument {
 
     pub fn take_routed_action(&mut self) -> Option<LiveAction> {
         self.pending_action.take()
+    }
+
+    fn profile_guard(&self, action: ShellAction) -> Option<u64> {
+        self.profile_guards[action.standalone_profile()?.0]
+    }
+
+    pub fn authorizes_standalone_profile(
+        &self,
+        action: ShellAction,
+        control: &PipeWireControlIdentity,
+        guard: u64,
+    ) -> bool {
+        let PipeWireControlLocator::Element(id) = &control.locator else {
+            return false;
+        };
+        self.markup == MarkupProfile::Standalone
+            && control.document_generation == self.document_identity
+            && self.profile_guard(action) == Some(guard)
+            && self
+                .builtins
+                .action_target(id, &self.document, &self.identities)
+                .is_ok_and(|target| target.is_some_and(|target| target.action == action))
+    }
+
+    /// The control locator and feedback vocabulary are shared with audio,
+    /// but only profile buttons can receive profile results.
+    pub fn apply_profile_control_state(
+        &mut self,
+        identity: &PipeWireControlIdentity,
+        state: PipeWireControlState,
+    ) -> Result<bool, RuntimeError> {
+        let PipeWireControlLocator::Element(id) = &identity.locator else {
+            return Ok(false);
+        };
+        if self.markup != MarkupProfile::Standalone
+            || identity.document_generation != self.document_identity
+        {
+            return Ok(false);
+        }
+        let Some(target) = self
+            .builtins
+            .action_target(id, &self.document, &self.identities)?
+        else {
+            return Ok(false);
+        };
+        if self.profile_guard(target.action).is_none() {
+            return Ok(false);
+        }
+        let changed =
+            self.apply_attribute_to_node(target.node, STATE_ATTRIBUTE, Some(state.as_str()))?;
+        if changed {
+            self.resolve();
+        }
+        Ok(changed)
+    }
+
+    pub fn retire_standalone_profile_feedback(&mut self) -> Result<bool, RuntimeError> {
+        self.reset_profile_feedback([true; 3])
+    }
+
+    fn reset_profile_feedback(&mut self, reset: [bool; 3]) -> Result<bool, RuntimeError> {
+        if self.markup != MarkupProfile::Standalone {
+            return Ok(false);
+        }
+        let nodes = self
+            .builtins
+            .action_candidates()
+            .filter_map(|id| {
+                let (index, _) = self.builtins.element(id)?.action?.standalone_profile()?;
+                if reset[index] {
+                    self.builtins.indexed_node(id)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut changed = false;
+        for node in nodes {
+            if matches!(
+                self.node_attribute(node, STATE_ATTRIBUTE)?.as_deref(),
+                Some("pending" | "failed")
+            ) {
+                changed |= self.apply_attribute_to_node(node, STATE_ATTRIBUTE, Some("idle"))?;
+            }
+        }
+        if changed {
+            self.resolve();
+        }
+        Ok(changed)
     }
 
     fn mute_guard(&self, target: &PipeWireAudioTarget) -> Option<u64> {
@@ -3646,6 +3746,18 @@ impl LiveDocument {
                     }
                 }
             }
+            if self.markup == MarkupProfile::Standalone
+                && let Some(guards) = batch.standalone_profile_guards
+                && guards != self.profile_guards
+            {
+                let reset = std::array::from_fn(|i| self.profile_guards[i] != guards[i]);
+                self.profile_guards = guards;
+                retired |= self.reset_profile_feedback(reset)?;
+                if self.reconcile_standalone_press() {
+                    self.resolve();
+                    retired = true;
+                }
+            }
             let state = self.apply_bound_state(batch.text, batch.tokens)?;
             let values = self.apply_bound_values(batch.values)?;
             let booleans = self.apply_bound_booleans(batch.booleans)?;
@@ -4121,7 +4233,12 @@ impl LiveDocument {
                         "Boolean binding target `#{html_id}` disappeared"
                     ))
                 })?;
-                if declaration.kind == BuiltInElementKind::RangeControl
+                let profile = declaration
+                    .action
+                    .and_then(ShellAction::standalone_profile)
+                    .filter(|_| self.markup == MarkupProfile::Standalone);
+                if profile.is_some()
+                    || declaration.kind == BuiltInElementKind::RangeControl
                     || declaration
                         .action
                         .is_some_and(|action| action.as_str().starts_with("pipewire."))
@@ -4138,6 +4255,10 @@ impl LiveDocument {
                             }
                             StateBindingKey::PipeWireDefaultSourceCanSetMute => {
                                 self.mute_source_guard.is_some()
+                            }
+                            StateBindingKey::PowerProfileAvailability
+                            | StateBindingKey::PowerProfilePerformanceAvailable => {
+                                profile.is_some_and(|(i, _)| self.profile_guards[i].is_some())
                             }
                             _ => true,
                         };

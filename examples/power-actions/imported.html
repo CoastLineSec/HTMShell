@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Imported power choices</title>
+  <link rel="htm-library" href="controls" data-htm-alias="ui" data-htm-package="org.example.solstice">
+  <style>
+    body { margin: 0; }
+    header {
+      display: flex; justify-content: center; align-items: center;
+      height: 100vh; background: #0f2330;
+    }
+    @media (max-width: 460px) {
+      header { --direction: column; --choice-width: 30vw; --choice-height: 54px; --choice-size: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="72">
+    <htm-resource name="leaf" src="art/leaf.svg"></htm-resource>
+    <htm-resource name="balance" src="art/balance.svg"></htm-resource>
+    <htm-resource name="bolt" src="art/bolt.svg"></htm-resource>
+    <htm-state name="mode" source="power_profile.current" value-type="token"></htm-state>
+    <htm-action name="save" source="power_profile.set_power_saver"></htm-action>
+    <htm-action name="normal" source="power_profile.set_balanced"></htm-action>
+    <htm-action name="fast" source="power_profile.set_performance"></htm-action>
+
+    <htm-use component="ui.profile-strip" input-mode="state:mode"
+               input-leaf="resource:leaf" input-balance="resource:balance" input-bolt="resource:bolt"
+               input-save="action:save" input-normal="action:normal" input-fast="action:fast"></htm-use>
+  </header>
+</body>
+</html>

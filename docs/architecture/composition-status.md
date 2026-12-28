@@ -37,12 +37,16 @@ The surface can also supply a [native reading](../guide/native-readings.md)
 through a slot or [pass a typed reading](../guide/widget-readings.md).
 Only the surface can choose the source. Forwarding preserves its units
 and gives no widget access to the service. A standalone surface can
-independently pass an [overlay action](../guide/widget-actions.md)
-or a [mute operation](../guide/audio-actions.md). The final button
+independently pass an [overlay action](../guide/widget-actions.md),
+a [mute operation](../guide/audio-actions.md) or a
+[profile selection](../guide/power-actions.md). The final button
 receives one action and, where required, its exact target. A card
 belongs to one display. Audio buttons on multiple displays share
 the same process-wide default role. A pointer press belongs to one
 instance and one observed device lifetime, not the role alone.
+Profile requests share a single provider. An observed service owner change
+or loss of the selected choice retires that choice's held press. A waiting
+selection remains tied to the authorizing control, not just the profile name.
 For live value changes see [input safety](../types/HTMShell/HtmlOverlay.md#layout-with-changing-readings).
 Only schema 2 packages export components. Neither entry point enables
 dynamic input rebinding. Replacement preserves compatible

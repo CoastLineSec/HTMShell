@@ -3,8 +3,9 @@
 The `HTMShell.Elements` module contains 8 immutable built-in behavior declarations.
 [Standalone HTML](../HTMShell/HtmlPanel.md) supports `clock-text`,
 three [read-only bindings](../HTMShell/HtmlReading.md) and `action-button`
-for [toggling and closing one overlay](../HTMShell/HtmlOverlay.md#routing)
-and [muting and unmuting default audio devices](../../guide/audio-actions.md).
+for [toggling and closing one overlay](../HTMShell/HtmlOverlay.md#routing),
+[muting and unmuting default audio devices](../../guide/audio-actions.md)
+and [selecting a power profile](../../guide/power-actions.md).
 Inside [inline](../HTMShell/HtmlWidget.md#literal-inputs) and
 [imported](../HTMShell/HtmlLibrary.md) widgets, `state-text`,
 `state-token` and `state-value` can also display literal inputs.

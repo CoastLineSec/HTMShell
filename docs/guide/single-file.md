@@ -330,7 +330,8 @@ To let each panel pick a widget's icon, [use a slot or an image input](widget-im
 To let each copy follow a different reading, [pass a state input](widget-readings.md).
 To give a widget a working Details or Close button, [pass an overlay action](widget-actions.md).
 To mute your default speaker or microphone, [add an audio control](audio-actions.md).
-To share it between desktops, [import a local widget library](widget-libraries.md).
+To choose a power mode, [add profile buttons](power-actions.md).
+To share your widgets between desktops, [import a local library](widget-libraries.md).
 None of these requires a desktop manifest.
 
 For device lists, volume sliders or more actions, start with the

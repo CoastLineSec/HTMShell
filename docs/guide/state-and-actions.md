@@ -10,8 +10,9 @@ The panel's `overlay.toggle` needs the card ID: use `data-htm-target` on
 a direct button, or `target` on an [`htm-action` passed to a widget](widget-actions.md).
 The card's `overlay.close` takes no target. Either surface can also
 [mute or unmute a default audio device](audio-actions.md) using
-`pipewire.default_sink` or `pipewire.default_source`. The rest of this guide
-describes manifest shells, where the overlay is implicit.
+`pipewire.default_sink` or `pipewire.default_source`, or
+[choose a power profile](power-actions.md) without a target. The rest of
+this guide describes manifest shells, where the overlay is implicit.
 
 ## Text state
 

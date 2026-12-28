@@ -6,7 +6,8 @@ In [standalone HTML](native-readings.md) and manifest shells, use
 or [`state-token`](../types/HTMShell.Elements/state-token.md) for CSS.
 Standalone HTML reads [specific process-wide keys](../types/HTMShell/HtmlReading.md).
 Pass one to an inline or imported widget with [`htm-state`](widget-readings.md).
-Grant a [mute action](audio-actions.md) separately to control a default device.
+Grant a [mute action](audio-actions.md) or [power profile selection](power-actions.md)
+separately to request a change.
 A manifest adds output and surface state, device lists and more controls.
 
 ## Clock

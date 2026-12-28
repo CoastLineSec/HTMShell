@@ -1,6 +1,7 @@
 # `HTMShell.Services.UPower`
 
 The `HTMShell.Services.UPower` module provides process-scoped UPower and Power Profiles state.
+For standalone controls, see [choose a power profile](../../guide/power-actions.md).
 
 ## Types
 

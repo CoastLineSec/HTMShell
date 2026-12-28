@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Solstice</title>
+  <link rel="htm-library" href="controls" data-htm-alias="ui" data-htm-package="org.example.solstice">
+  <link rel="stylesheet" href="theme.css">
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="76">
+    <htm-resource name="leaf" src="art/leaf.svg"></htm-resource>
+    <htm-resource name="balance" src="art/balance.svg"></htm-resource>
+    <htm-resource name="bolt" src="art/bolt.svg"></htm-resource>
+    <htm-state name="mode" source="power_profile.current" value-type="token"></htm-state>
+    <htm-action name="save" source="power_profile.set_power_saver"></htm-action>
+    <htm-action name="normal" source="power_profile.set_balanced"></htm-action>
+    <htm-action name="fast" source="power_profile.set_performance"></htm-action>
+
+    <div class="rail">
+      <div class="identity">
+        <img src="art/dawn.svg" width="38" height="38" alt="">
+        <div>
+          <div class="brand">SOLSTICE</div>
+          <time id="clock" data-htm-element="clock-text" data-htm-format="%H:%M:%S"></time>
+        </div>
+      </div>
+      <div class="quick">
+        <htm-use component="ui.profile-strip" input-mode="state:mode"
+               input-leaf="resource:leaf" input-balance="resource:balance" input-bolt="resource:bolt"
+               input-save="action:save" input-normal="action:normal" input-fast="action:fast"></htm-use>
+      </div>
+      <div class="audio">
+        <button id="speaker" type="button" data-htm-element="action-button"
+                data-htm-action="pipewire.audio.toggle_mute" data-htm-target="pipewire.default_sink">
+          <img src="art/speaker.png" width="20" height="20" alt="">
+          <span>
+            <strong>Speaker</strong>
+            <span id="out-mute" data-htm-element="state-text" data-htm-bind="pipewire.default_sink.mute_state"></span>
+          </span>
+          <data id="out-level" data-htm-element="state-value" data-htm-bind="pipewire.default_sink.volume"
+                data-htm-format="percent"></data>
+        </button>
+        <button id="microphone" type="button" data-htm-element="action-button"
+                data-htm-action="pipewire.audio.toggle_mute" data-htm-target="pipewire.default_source">
+          <img src="art/mic.svg" width="20" height="20" alt="">
+          <span>
+            <strong>Microphone</strong>
+            <span id="in-mute" data-htm-element="state-text" data-htm-bind="pipewire.default_source.mute_state"></span>
+          </span>
+          <data id="in-level" data-htm-element="state-value" data-htm-bind="pipewire.default_source.volume"
+                data-htm-format="percent"></data>
+        </button>
+      </div>
+      <button id="open" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.toggle" data-htm-target="details">Details</button>
+    </div>
+  </header>
+
+  <aside id="details" data-htm-surface="overlay" data-htm-keyboard-interactivity="on-demand">
+    <htm-resource name="leaf" src="art/leaf.svg"></htm-resource>
+    <htm-resource name="balance" src="art/balance.svg"></htm-resource>
+    <htm-resource name="bolt" src="art/bolt.svg"></htm-resource>
+    <htm-state name="mode" source="power_profile.current" value-type="token"></htm-state>
+    <htm-action name="save" source="power_profile.set_power_saver"></htm-action>
+    <htm-action name="normal" source="power_profile.set_balanced"></htm-action>
+    <htm-action name="fast" source="power_profile.set_performance"></htm-action>
+
+    <div class="heading">
+      <img src="art/dawn.svg" width="32" height="32" alt="">
+      <strong>Power desk</strong>
+      <button id="close" type="button" data-htm-element="action-button" data-htm-action="overlay.close">Close</button>
+    </div>
+    <div class="readings">
+      <div class="mode">
+        <div class="brand">ACTIVE PROFILE</div>
+        <span id="profile" data-htm-element="state-text" data-htm-bind="power_profile.current"></span>
+      </div>
+      <div class="choices">
+        <htm-use component="ui.profile-strip" input-mode="state:mode"
+               input-leaf="resource:leaf" input-balance="resource:balance" input-bolt="resource:bolt"
+               input-save="action:save" input-normal="action:normal" input-fast="action:fast"></htm-use>
+      </div>
+      <div class="legend">
+        <span class="on">Active</span>
+        <span class="wait">Pending</span>
+        <span class="error">Failed</span>
+        <span class="off">Unavailable</span>
+      </div>
+      <div class="supply">
+        <div class="line">
+          <strong>Source</strong>
+          <span id="source" data-htm-element="state-text" data-htm-bind="upower.on_battery"></span>
+        </div>
+        <div class="line">
+          <strong>Battery</strong>
+          <span id="battery" data-htm-element="state-text" data-htm-bind="battery.status"></span>
+          <data id="charge" data-htm-element="state-value" data-htm-bind="battery.percentage"
+                data-htm-format="percent"></data>
+        </div>
+      </div>
+    </div>
+  </aside>
+</body>
+</html>

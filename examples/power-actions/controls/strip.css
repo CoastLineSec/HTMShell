@@ -1,0 +1,9 @@
+.strip { display: flex; gap: var(--choice-gap, 6px); }
+.mode { display: none; }
+/* Only the actual profile reading selects a tile. */
+.mode[data-htm-state="power-saver"] ~ .save,
+.mode[data-htm-state="balanced"] ~ .normal,
+.mode[data-htm-state="performance"] ~ .fast {
+  --tile: #145f58;
+  --rim: #86edd3;
+}

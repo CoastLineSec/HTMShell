@@ -103,6 +103,7 @@ current power mode next to the local time. Here is the panel content:
 ```
 
 The profile can be unavailable even on a laptop that shows a charge.
+To request a change, [add separate profile buttons](power-actions.md).
 Change the format to `%H:%M:%S` to show seconds. See [clocks and dates](clock.md).
 
 ## Try Tide

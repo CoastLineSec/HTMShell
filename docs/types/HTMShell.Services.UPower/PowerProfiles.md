@@ -16,7 +16,13 @@
 
 Availability text and tokens are `available` and `unavailable`.
 
-Performance availability text and tokens are `true`, `false`, or `unavailable`. Its Boolean projection is true only when performance can be selected.
+Performance availability text and tokens are `true`, `false`, or `unavailable`.
+The Boolean projection indicates advertised support, not permission to
+change a system setting. Boolean bindings are for manifest shells.
+[Standalone buttons](../../guide/power-actions.md) automatically check
+the service and each choice's availability, including Power saver and
+Balanced. A missing battery, performance degradation or a hold doesn't
+tell you which profiles are offered.
 
 ## Updates
 

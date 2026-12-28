@@ -4,6 +4,7 @@ use crate::ValidatedManifest;
 pub(crate) mod images;
 mod independent;
 mod overlay;
+mod power_actions;
 pub(crate) mod widgets;
 
 // Drop the source before instantiation. The prepared template, not another

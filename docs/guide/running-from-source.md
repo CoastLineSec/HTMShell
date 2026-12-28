@@ -148,6 +148,16 @@ cargo run -p htmshell-live --release --locked -- \
 Omit `--validate-live` to run it. Unlike Beacon, Cadence's speaker and
 microphone buttons can **mute and unmute your actual default devices**.
 
+You can also check [Solstice](power-actions.md#try-solstice) without
+changing the system power profile. When launched without validation,
+its profile buttons can request a system change and its audio buttons
+can toggle mute.
+
+```sh
+cargo run -p htmshell-live --release --locked -- \
+  examples/power-actions/desktop.html --validate-live
+```
+
 For the UTC card with a [separate local theme](single-file.md#link-a-local-stylesheet),
 keep `theme.css` beside `details.html`. The filename on the command line
 is still the HTML entry:

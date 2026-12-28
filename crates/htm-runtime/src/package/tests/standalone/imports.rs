@@ -530,6 +530,43 @@ fn imported_action_forwarder_preserves_distinct_caller_audio_roles() {
     }
 }
 
+#[test]
+fn imported_profile_forwarding_preserves_choice_and_targetless_authority() {
+    let (fixture, link) = mixed_library();
+    let body = "<htm-action name=fast source=power_profile.set_performance></htm-action>
+        <htm-action name=slow source=power_profile.set_power_saver></htm-action>
+        <htm-use component=ui.action-forwarder input-activate=action:fast></htm-use>
+        <htm-use component=ui.action-forwarder input-activate=action:slow></htm-use>";
+    let shell = load(&fixture, &link, body).unwrap();
+    let bar = live(&shell, "bar");
+    let [fast, slow] = bar.component_action_consumers() else {
+        panic!("two controls expected")
+    };
+    for (button, operation, guard) in [
+        (
+            fast,
+            crate::ShellAction::PowerProfileSetPerformance,
+            crate::StateBindingKey::PowerProfilePerformanceAvailable,
+        ),
+        (
+            slow,
+            crate::ShellAction::PowerProfileSetPowerSaver,
+            crate::StateBindingKey::PowerProfileAvailability,
+        ),
+    ] {
+        let reference = button.action_reference();
+        assert_eq!(reference.forwarding_provenance().len(), 1);
+        assert_eq!(reference.authorization().owner().surface_id(), "bar");
+        assert_eq!(reference.action(), operation);
+        assert_eq!(reference.target().as_str(), None);
+        assert_eq!(
+            reference.authorization().required_enabled_binding(),
+            Some(guard)
+        );
+        assert_eq!(bar.boolean_binding_target_count(guard), 1);
+    }
+}
+
 fn state_library(value_type: &str) -> Fixture {
     let fixture = Fixture::new();
     fixture.write_library(

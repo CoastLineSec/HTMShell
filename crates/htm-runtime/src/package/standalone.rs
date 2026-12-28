@@ -704,10 +704,10 @@ impl Declarations {
                             "the calling surface supplies the target through the action input"
                         }
                         "data-htm-enabled-bind" => {
-                            "mute availability is automatic; use disabled for a permanently inactive control"
+                            "service availability is automatic; use disabled for a permanently inactive control"
                         }
                         _ => {
-                            "standalone buttons take only an action and its required target, without parameters"
+                            "standalone buttons take only an action and a target where required, without parameters"
                         }
                     };
                     return Err(invalid(format!(
@@ -745,7 +745,7 @@ impl Declarations {
         } else if builtin == Some("action-button") {
             if name != "button" || attr("type") != Some("button") {
                 return Err(invalid(
-                    "use <button type=\"button\" data-htm-element=\"action-button\"> for an overlay or audio control",
+                    "use <button type=\"button\" data-htm-element=\"action-button\"> for an overlay, audio or power profile control",
                 ));
             }
             if widget {
@@ -1167,7 +1167,22 @@ impl Declarations {
     }
 }
 
-const STANDALONE_ACTIONS: &str = "overlay.toggle, overlay.close, pipewire.audio.mute, pipewire.audio.unmute or pipewire.audio.toggle_mute";
+const STANDALONE_ACTIONS: &str = "overlay.toggle, overlay.close, pipewire.audio.mute, pipewire.audio.unmute, pipewire.audio.toggle_mute, power_profile.set_power_saver, power_profile.set_balanced or power_profile.set_performance";
+
+fn profile_target(target: Option<&str>, attribute: &str) -> Result<ComponentActionTarget, String> {
+    if let Some(target) = target {
+        let hint = match target {
+            "pipewire.default_sink" | "pipewire.default_source" => {
+                "; for this audio target use a mute action such as pipewire.audio.toggle_mute"
+            }
+            _ => "",
+        };
+        return Err(format!(
+            "remove {attribute}=\"{target}\"; the profile choice is fixed by the action name{hint}"
+        ));
+    }
+    Ok(ComponentActionTarget::None)
+}
 
 fn is_mute_action(action: crate::ShellAction) -> bool {
     matches!(
@@ -1213,6 +1228,8 @@ fn validate_button(
         .parse::<crate::ShellAction>()
         .map_err(|()| unsupported())?;
     let target = match (action, &owner.preset) {
+        (action, _) if action.standalone_profile().is_some() => profile_target(target, TARGET)
+            .map_err(|detail| invalid(format!("surface #{}: {raw}: {detail}", owner.id)))?,
         (action, _) if is_mute_action(action) => mute_target(target, TARGET)
             .map_err(|detail| invalid(format!("surface #{}: {raw}: {detail}", owner.id)))?,
         (OverlayClose, SurfacePreset::Overlay(_)) => {
@@ -1345,6 +1362,6 @@ fn validate_static_attribute(key: &str, value: &str) -> Result<(), PackageLoadEr
 
 fn interactive(feature: &str) -> PackageLoadError {
     invalid(format!(
-        "unsupported interaction `{feature}`; standalone panels are click-through except for eligible overlay and mute action-buttons. Remove it or use a manifest for other controls"
+        "unsupported interaction `{feature}`; standalone panels are click-through except for eligible overlay, mute and power profile action-buttons. Remove it or use a manifest for other controls"
     ))
 }
