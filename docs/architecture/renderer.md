@@ -61,7 +61,7 @@ when an enclosing filter needs them, including during tile replay. A wholly
 noncontributing filtered subtree consumes its ordered plan entries without
 allocating effect images.
 
-The source-attributed local `blitz-paint` patch adds an opt-in complete-recording
+The pinned `blitz-paint` integration adds an opt-in complete-recording
 mode that bypasses geometric early culling, not authored clip commands.
 Ordinary painter calls retain their default culling policy. HTMShell selects
 complete recording only when the resolved document contains foreground filters;
@@ -72,7 +72,7 @@ the offscreen inputs needed for spatial effects. Preparation rejects
 a larger recording before accepting the new retained scene or rendering with
 silently omitted clips at the pinned painter's layer cap. This is a render
 preparation limit, not a manifest validation rule. See the patch's
-[provenance](../../third-party/blitz-paint/PATCHES.md).
+[provenance](blitz-integration.md).
 
 The optional `gpu-renderer` build feature provides an experimental Vello
 backend. It supports offscreen rendering and readback for tests. Repeated
