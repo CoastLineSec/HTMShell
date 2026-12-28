@@ -128,10 +128,12 @@ separate Mute and Unmute buttons per device, battery status and a power
 profile reading. Unlike the card, a device's mute state is shared across
 screens. On narrow screens the panel drops details to keep the device
 names and mute text clear. Below 336 logical pixels use the card instead.
-For a responsive library button, set custom properties like
+To choose the breakpoints in the desktop, set custom properties like
 `--button-width` and `--icon-display` in the desktop's media queries.
 The [scoped style](../../examples/audio-actions/controls/face.css)
-inherits these settings for each display.
+inherits these settings for each display. A library can also set its
+own [viewport media queries](../types/HTMShell/HtmlWidget.md#adapt-a-widget-to-the-surface)
+directly in its button stylesheet.
 
 When the compositor gives the card keyboard focus, use Tab and Shift+Tab
 to select an enabled button. Enter or Space activates it once. Escape

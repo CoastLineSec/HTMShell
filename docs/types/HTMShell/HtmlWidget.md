@@ -324,6 +324,39 @@ rendered tree. Set variables on an ordinary ancestor such as a `div`.
 `:root` identifies the document root. There is no `:host` or `::slotted()`.
 Put shared stylesheet links in the document head, not in a template.
 
+### Adapt a widget to the surface
+
+Put a media query in the template when the widget itself should decide
+what to hide. For example, put this definition in the document head
+and use `<htm-use component="status-chip">Local</htm-use>` in a panel:
+
+```html
+<template data-htm-component="status-chip">
+  <style>
+    .chip { padding: 6px 14px; border-radius: 12px; background: #224455; color: white; }
+    @media (max-width: 480px) {
+      .chip { padding: 4px 8px; }
+      .detail { display: none; }
+    }
+  </style>
+  <span class="chip"><slot></slot><span class="detail"> time</span></span>
+</template>
+```
+
+Above 480 logical pixels the chip shows "Local time". At 480 or below
+it shows "Local". The rule hides the widget's own suffix, not the
+content supplied to the slot. The same approach works in an imported
+widget's stylesheet.
+
+Width and height queries use the **native surface's logical viewport**,
+not the widget's box, the visible card inside an overlay or the physical
+buffer size. Instances on different displays can use different rules.
+The rules update when the surface is configured or resized, without
+reloading the document. A scale change alone at the same logical size
+does not cross a width breakpoint. Container queries are not supported.
+
+### Image ownership
+
 Use `<img src="assets/icon.svg" width="24" height="24" alt="">` in
 markup or fallback. The [local image rules](HtmlPanel.md#local-images)
 apply even to unused definitions. Paths start at the HTML directory.

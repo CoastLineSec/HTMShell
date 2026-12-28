@@ -46,6 +46,7 @@ use style::animation::DocumentAnimationSet;
 use style::attr::{AttrIdentifier, AttrValue};
 use style::author_styles::AuthorStyles;
 use style::data::{ElementData as StyloElementData, ElementStyles};
+use style::invalidation::element::restyle_hints::RestyleHint;
 use style::media_queries::MediaType;
 use style::properties::ComputedValues;
 use style::properties::style_structs::Font;
@@ -53,7 +54,7 @@ use style::queries::values::PrefersColorScheme;
 use style::selector_parser::ServoElementSnapshot;
 use style::servo::media_features::PointerCapabilities;
 use style::servo_arc::Arc as ServoArc;
-use style::stylesheets::CustomMediaMap;
+use style::stylesheets::{AllRules, CssRule, CustomMediaMap, StylesheetInDocument};
 use style::values::GenericAtomIdent;
 use style::values::computed::ui::CursorKind;
 use style::values::computed::{Overflow, UserSelect};
@@ -202,11 +203,26 @@ impl SelectorScopeId {
     }
 }
 
-/// Immutable author rule data associated with one selector scope definition.
+/// A stable handle, not a snapshot of the device-dependent cascade.
 #[derive(Clone)]
 pub struct SelectorScope {
     id: SelectorScopeId,
-    data: ServoArc<style::stylist::CascadeData>,
+}
+
+// Only definitions with conditional rules need to retain the ordered sheets.
+// Each document owns its definitions, independent of the number of instances.
+enum ScopeStyles {
+    Static(ServoArc<style::stylist::CascadeData>),
+    Responsive(Box<AuthorStyles<DocumentStyleSheet>>),
+}
+
+impl ScopeStyles {
+    fn data(&self) -> &ServoArc<style::stylist::CascadeData> {
+        match self {
+            Self::Static(data) => data,
+            Self::Responsive(styles) => &styles.data,
+        }
+    }
 }
 
 impl SelectorScope {
@@ -240,7 +256,6 @@ impl SelectorScopeInstanceId {
 pub struct SelectorScopeInstance {
     id: SelectorScopeInstanceId,
     scope_id: SelectorScopeId,
-    data: ServoArc<style::stylist::CascadeData>,
 }
 
 impl SelectorScopeInstance {
@@ -324,8 +339,8 @@ impl std::error::Error for SelectorScopeError {}
 pub struct BaseDocument {
     /// ID of the document
     id: usize,
-    /// Next finite selector-scope serial allocated within this document.
-    next_selector_scope_serial: usize,
+    /// Indexed by the scope's one-based serial. Definitions live until document retirement.
+    selector_styles: Vec<ScopeStyles>,
     /// Next finite selector-scope-instance serial allocated within this document.
     next_selector_scope_instance_serial: usize,
 
@@ -564,7 +579,7 @@ impl BaseDocument {
 
         let mut doc = Self {
             id,
-            next_selector_scope_serial: 1,
+            selector_styles: Vec::new(),
             next_selector_scope_instance_serial: 1,
             tx,
             rx: Some(rx),
@@ -1129,8 +1144,9 @@ impl BaseDocument {
         &mut self,
         stylesheets: impl IntoIterator<Item = DocumentStyleSheet>,
     ) -> Result<SelectorScope, SelectorScopeError> {
-        let serial = self.next_selector_scope_serial;
-        self.next_selector_scope_serial = serial
+        let serial = self
+            .selector_styles
+            .len()
             .checked_add(1)
             .ok_or(SelectorScopeError::ScopeIdentityExhausted)?;
         let guard = self.guard.read();
@@ -1145,12 +1161,26 @@ impl BaseDocument {
             );
         }
         styles.flush(&mut self.stylist, &guard);
+        // Inspect the parsed tree, including inactive nested media rules.
+        let responsive = styles.stylesheets.iter().any(|sheet| {
+            sheet
+                .media(&guard)
+                .is_some_and(|m| !m.media_queries.is_empty())
+                || sheet
+                    .contents(&guard)
+                    .iter_rules::<AllRules, _>(self.stylist.device(), &custom_media, &guard)
+                    .any(|rule| matches!(rule, CssRule::Media(_) | CssRule::Import(_)))
+        });
+        self.selector_styles.push(if responsive {
+            ScopeStyles::Responsive(Box::new(styles))
+        } else {
+            ScopeStyles::Static(styles.data)
+        });
         Ok(SelectorScope {
             id: SelectorScopeId {
                 document_id: self.id,
                 serial,
             },
-            data: styles.data,
         })
     }
 
@@ -1172,7 +1202,6 @@ impl BaseDocument {
                 serial,
             },
             scope_id: scope.id,
-            data: scope.data.clone(),
         })
     }
 
@@ -1195,7 +1224,9 @@ impl BaseDocument {
             scope_id: instance.scope_id,
             instance_id: instance.id,
             root: scope_root,
-            cascade_data: instance.data.clone(),
+            cascade_data: self.selector_styles[instance.scope_id.serial - 1]
+                .data()
+                .clone(),
         };
         for target_id in [scope_root, node_id] {
             match self.nodes[target_id].selector_scope.as_ref() {
@@ -1928,6 +1959,57 @@ impl BaseDocument {
             self.stylist.set_device(device, &guards)
         };
         self.stylist.force_stylesheet_origins_dirty(origins);
+        self.refresh_selector_styles();
+    }
+
+    // Stylo's set_device only checks sheets in the document origins, not the
+    // separately flushed author sets used for component selector matching.
+    fn refresh_selector_styles(&mut self) {
+        let mut changed = false;
+        {
+            let guard = self.guard.read();
+            for definition in &mut self.selector_styles {
+                let ScopeStyles::Responsive(styles) = definition else {
+                    continue;
+                };
+                if styles.stylesheets.iter().all(|sheet| {
+                    styles.data.media_feature_affected_matches(
+                        sheet,
+                        &guard,
+                        self.stylist.device(),
+                        self.stylist.quirks_mode(),
+                    )
+                }) {
+                    continue;
+                }
+                styles.stylesheets.force_dirty();
+                styles.flush(&mut self.stylist, &guard);
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+
+        // Update all memberships before the next traversal, including siblings
+        // of the scope root and detached nodes. Don't cache node IDs across
+        // mutations: a removed row's slot can already belong to another row.
+        let mut restyle = Vec::new();
+        for (id, node) in self.nodes.iter_mut() {
+            let Some(scope) = &mut node.selector_scope else {
+                continue;
+            };
+            let data = self.selector_styles[scope.scope_id.serial - 1].data();
+            if !ServoArc::ptr_eq(&scope.cascade_data, data) {
+                scope.cascade_data = data.clone();
+                restyle.push(id);
+            }
+        }
+        for id in restyle {
+            self.nodes[id].set_restyle_hint(RestyleHint::RESTYLE_SELF);
+        }
+        // No old cascade must be pinned solely by Stylo's per-device cache.
+        self.stylist.remove_unique_author_data_cache_entries();
     }
 
     pub fn stylist_device(&mut self) -> &Device {

@@ -1750,6 +1750,14 @@ impl LiveDocument {
         self.viewport.logical_height = logical_height;
         self.document.set_viewport(blitz_viewport(self.viewport));
         self.resolve();
+        // A breakpoint can move another control under a stationary pointer.
+        // Re-hit the new layout once, without synthesizing motion or a drag.
+        if self.pressed_range.is_none()
+            && let Some(point) = self.last_pointer
+            && self.document.set_hover_to(point.x, point.y)
+        {
+            self.resolve();
+        }
         Ok(true)
     }
 

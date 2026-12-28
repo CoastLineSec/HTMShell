@@ -57,6 +57,171 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> LogicalRect {
     }
 }
 
+// Three distinct bindings of the same action. Only the widget has a media rule.
+// Hide an ancestor of the third button: a cached child layout is not eligibility.
+fn responsive_entry(name: &str) -> ValidatedManifest {
+    prepare_html(
+        name,
+        r#"<!doctype html><head>
+      <style>body { margin:0 } header, aside { position:relative; height:40px }</style>
+      <template data-htm-component="control-strip">
+        <htm-input name="press" type="action-reference" required></htm-input>
+        <style>
+          button { position:absolute; top:4px; width:96px; height:32px;
+                   margin:0; padding:0; border:0; background:#102030 }
+          .first { left:8px } .second { left:128px } .third { left:248px }
+          button:hover { background:#208040 }
+          button:active { background:#804020 }
+          button:focus { background:#204080 }
+          @media (max-width:480px) {
+            button { width:48px }
+            .first { left:128px } .second { left:8px }
+            .optional { display:none }
+          }
+        </style>
+        <button type="button" class="first" data-htm-element="action-button" data-htm-action="input:press">A</button>
+        <button type="button" class="second" data-htm-element="action-button" data-htm-action="input:press">B</button>
+        <div class="optional">
+          <button type="button" class="third" data-htm-element="action-button" data-htm-action="input:press">C</button>
+        </div>
+      </template>
+    </head><body>
+      <header id="bar" data-htm-surface="panel">
+        <htm-action name="go" source="overlay.toggle" target="details"></htm-action>
+        <htm-use component="control-strip" input-press="action:go"></htm-use>
+      </header>
+      <aside id="details" data-htm-surface="overlay" data-htm-keyboard-interactivity="on-demand">
+        <htm-action name="go" source="overlay.close"></htm-action>
+        <htm-use component="control-strip" input-press="action:go"></htm-use>
+      </aside>
+    </body>"#,
+    )
+}
+
+fn assert_button_fill(doc: &mut LiveDocument, x: usize, rgb: [u8; 3]) {
+    let frame = doc.render().unwrap();
+    let offset = (10 * frame.buffer_width as usize + x) * 4;
+    assert_eq!(&frame.premultiplied_rgba[offset..offset + 3], &rgb);
+}
+
+#[test]
+fn scoped_breakpoint_rehits_a_stationary_pointer_after_controls_swap() {
+    let mut panel = instantiate(
+        &responsive_entry("responsive-hover"),
+        LiveDocumentKind::Panel,
+    )
+    .unwrap();
+    // Only one motion event. At x=32 first B, then A, then B should be hovered.
+    panel.pointer_move(32., 20.).unwrap();
+    for (width, hovered) in [(480, ".second"), (481, ".first"), (479, ".second")] {
+        panel.set_viewport(width, 40).unwrap();
+        let slot = panel.document.query_selector(hovered).unwrap().unwrap();
+        assert!(panel.document.get_node(slot).unwrap().is_hovered());
+        assert_button_fill(&mut panel, 16, [32, 128, 64]);
+        assert_button_fill(&mut panel, 136, [16, 32, 48]);
+        assert_eq!(panel.take_routed_action(), None);
+    }
+    let resolves = panel.measurements().resolve_count;
+    assert!(!panel.set_viewport(479, 40).unwrap());
+    assert_eq!(panel.measurements().resolve_count, resolves);
+}
+
+#[test]
+fn scoped_breakpoint_updates_panel_hits_and_retires_ineligible_press() {
+    let mut panel = instantiate(
+        &responsive_entry("responsive-panel"),
+        LiveDocumentKind::Panel,
+    )
+    .unwrap();
+    let activate = |doc: &mut LiveDocument, x| {
+        doc.pointer_move(x, 20.).unwrap();
+        doc.pointer_primary(true).unwrap();
+        doc.pointer_primary(false).unwrap();
+        doc.take_routed_action()
+    };
+    let regions = |doc: &mut LiveDocument| {
+        let mut regions = doc.render().unwrap().input_regions;
+        regions.sort_by(|a, b| a.x.total_cmp(&b.x));
+        regions
+    };
+    let compact = [rect(8., 4., 48., 32.), rect(128., 4., 48., 32.)];
+    assert_eq!(regions(&mut panel), compact);
+    let first = activate(&mut panel, 152.).unwrap();
+    let second = activate(&mut panel, 32.).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(activate(&mut panel, 72.), None);
+    panel.set_viewport(481, 40).unwrap();
+    assert_eq!(
+        regions(&mut panel),
+        [
+            rect(8., 4., 96., 32.),
+            rect(128., 4., 96., 32.),
+            rect(248., 4., 96., 32.)
+        ]
+    );
+    assert_eq!(activate(&mut panel, 152.), Some(second.clone()));
+    assert_eq!(activate(&mut panel, 72.), Some(first.clone()));
+    assert_button_fill(&mut panel, 16, [32, 128, 64]);
+
+    // The press on A must not transfer to B at A's former location.
+    panel.pointer_move(32., 20.).unwrap();
+    assert!(panel.pointer_primary(true).unwrap());
+    assert_button_fill(&mut panel, 16, [128, 64, 32]);
+    panel.set_viewport(479, 40).unwrap();
+    panel.pointer_primary(false).unwrap();
+    assert_eq!(panel.take_routed_action(), None);
+    assert_eq!(regions(&mut panel), compact);
+    assert_eq!(activate(&mut panel, 32.), Some(second));
+    assert_eq!(activate(&mut panel, 152.), Some(first));
+    assert_eq!(activate(&mut panel, 72.), None);
+
+    panel.set_viewport(481, 40).unwrap();
+    let third = activate(&mut panel, 296.).unwrap();
+    assert!(panel.pointer_primary(true).unwrap());
+    panel.set_viewport(480, 40).unwrap();
+    assert!(panel.pressed_action.is_none());
+    assert_eq!(regions(&mut panel), compact);
+    panel.set_viewport(481, 40).unwrap();
+    panel.pointer_primary(false).unwrap();
+    assert_eq!(panel.take_routed_action(), None);
+    assert_eq!(activate(&mut panel, 296.), Some(third));
+    panel.set_viewport(480, 40).unwrap();
+    assert_eq!(activate(&mut panel, 296.), None);
+}
+
+#[test]
+fn scoped_breakpoint_preserves_moved_focus_and_clears_hidden_focus() {
+    let mut card = overlay(&responsive_entry("responsive-focus"));
+    let enter = |doc: &mut LiveDocument| {
+        doc.keyboard_activate().unwrap();
+        doc.take_routed_action()
+    };
+    assert!(card.keyboard_traverse(false).unwrap());
+    let first = enter(&mut card).unwrap();
+    assert_button_fill(&mut card, 136, [32, 64, 128]);
+    card.set_viewport(481, 200).unwrap();
+    assert_button_fill(&mut card, 16, [32, 64, 128]);
+    assert_eq!(enter(&mut card), Some(first.clone()));
+    assert!(card.keyboard_traverse(true).unwrap());
+    let third = enter(&mut card).unwrap();
+    assert_ne!(first, third);
+    assert_button_fill(&mut card, 256, [32, 64, 128]);
+
+    card.set_viewport(480, 200).unwrap();
+    assert!(card.keyboard_focus.is_none());
+    assert_eq!(enter(&mut card), None);
+    assert!(card.keyboard_traverse(true).unwrap());
+    let second = enter(&mut card).unwrap();
+    assert_ne!(second, first);
+    assert_ne!(second, third);
+    assert!(card.keyboard_traverse(false).unwrap());
+    assert_eq!(enter(&mut card), Some(first));
+
+    card.set_viewport(481, 200).unwrap();
+    assert!(card.keyboard_traverse(true).unwrap());
+    assert_eq!(enter(&mut card), Some(third));
+}
+
 #[test]
 fn opener_masks_are_separate_logical_boxes_and_clicks_require_the_same_button() {
     let entry = entry("button-masks", "");

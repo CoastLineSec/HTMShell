@@ -7,8 +7,31 @@
 
 The source and assets are copied from this revision. Local changes affect
 `selectors::Element::is_root` in [src/stylo.rs](src/stylo.rs), inline hit
-testing in [src/node/node.rs](src/node/node.rs), and range defaults in
-[assets/default.css](assets/default.css).
+testing in [src/node/node.rs](src/node/node.rs), range defaults in
+[assets/default.css](assets/default.css), and scoped media updates in
+[src/document.rs](src/document.rs).
+
+## Responsive selector scopes
+
+The fork builds a separate Stylo author set for each selector scope.
+Keeping only its initial cascade froze media results at installation
+time. Changing the stylist device checks document origins, not these
+separate sets. The first native configure can already cross a breakpoint.
+
+Keep parsed sheets for conditional scopes in the owning document.
+On a device change, compare effective media results and flush only
+affected sets. Rebind existing memberships before style traversal and
+retire cache-only cascades. Definition and instance handles identify a
+scope, not an old cascade, so a new repeated row or a delayed attachment
+uses the current rules. No sheet reparsing or changes to selector parents.
+
+When synchronizing this change to the fork, carry the document-local
+storage, device update and membership assignment together. Recheck the
+Stylo author set and cache APIs on dependency changes. Run the debug
+and release `component_styles` tests, `component_repeat_rows`, the
+`scoped_breakpoint` runtime tests and the host's `replacement::responsive`
+tests. Include changes before first layout and documents without a
+matching document-level media query.
 
 ## Range control defaults
 

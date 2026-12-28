@@ -113,7 +113,7 @@ impl Drop for Fixture {
     }
 }
 
-fn live_panel(snapshot: &Arc<PackageSnapshot>) -> LiveDocument {
+fn live_panel(snapshot: &Arc<PackageSnapshot>, width: u32) -> LiveDocument {
     let panel = snapshot
         .root_manifest()
         .unwrap()
@@ -125,7 +125,7 @@ fn live_panel(snapshot: &Arc<PackageSnapshot>) -> LiveDocument {
         Arc::clone(snapshot),
         panel,
         LiveDocumentKind::Panel,
-        640,
+        width,
         96,
     )
     .unwrap()
@@ -151,7 +151,7 @@ fn device_repeat_prepares_typed_item_projections_without_scalar_authorization() 
         3
     );
 
-    let mut panel = live_panel(&snapshot);
+    let mut panel = live_panel(&snapshot, 640);
     assert!(panel.component_instances().is_empty());
     assert!(panel.component_input_consumers().is_empty());
     assert_eq!(panel.built_in_summary().repeat_declarations, 1);
@@ -218,6 +218,124 @@ fn device_repeat_prepares_typed_item_projections_without_scalar_authorization() 
             .unwrap()
             .contains("diagnostic_private_key")
     );
+}
+
+#[test]
+fn responsive_repeat_rows_share_current_rules_across_insert_reorder_and_retirement() {
+    let fixture = Fixture::new();
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture.manifest()).unwrap()).unwrap();
+    manifest["components"][0]["styles"] = json!(["row.css"]);
+    fixture.write("shell.json", serde_json::to_vec(&manifest).unwrap());
+    fixture.write(
+        "panel.html",
+        format!(
+            r#"<!doctype html><link rel="stylesheet" href="style.css"><main id="panel-root">
+               {}<button id="overlay-toggle">Details</button></main>"#,
+            repeat("upower.devices", INVOCATION)
+        ),
+    );
+    // Red exposes a root selector crossing into the row, or a component
+    // selector seeing a different instance as its sibling.
+    fixture.write(
+        "style.css",
+        "html, body { margin: 0; background: black }
+         .device-row span { background: red !important }",
+    );
+    fixture.write(
+        "row.css",
+        r#".device-row { width: 148px }
+           @media (max-width: 480px) { .device-row { width: 120px } }
+           .device-row > * { display: none }
+           .device-row > [data-htm-state] { display: block; height: 16px }
+           [data-htm-state="charging"] { background: lime }
+           [data-htm-state="discharging"] { background: blue }
+           .device-row + .device-row span { background: red !important }"#,
+    );
+    let snapshot = PackageSnapshotLoader::new()
+        .load_manifest(fixture.manifest())
+        .unwrap();
+    assert_eq!(snapshot.component_styles().totals().source_parse_count, 1);
+    let mut panel = live_panel(&snapshot, 479);
+    let document = panel.document_identity();
+    let device = |key: &str, state: StateToken| RepeatItemSnapshot {
+        key: key.to_owned(),
+        text: BTreeMap::from([(ItemBindingKey::Model, key.to_owned())]),
+        tokens: BTreeMap::from([(ItemBindingKey::State, state.as_str().to_owned())]),
+        values: BTreeMap::new(),
+        properties: BTreeMap::new(),
+        channels: None,
+        links: None,
+        link_groups: None,
+    };
+    let mut devices = RepeatSourceSnapshot {
+        source: RepeatSource::UPowerDevices,
+        source_generation: 1,
+        items: vec![device("a", StateToken::Charging)],
+    };
+    let check = |live: &mut LiveDocument, edge: usize, colors: &[[u8; 4]]| {
+        assert_eq!(live.document_identity(), document);
+        assert_eq!(live.component_instances().len(), colors.len());
+        let frame = live.render().unwrap();
+        for (index, color) in colors.iter().enumerate() {
+            let end = ((16 * index + 8) * frame.buffer_width as usize + edge) * 4;
+            assert_eq!(
+                &frame.premultiplied_rgba[end - 4..end],
+                color,
+                "row {index}, width {edge}"
+            );
+            assert_eq!(&frame.premultiplied_rgba[end..end + 4], &[0, 0, 0, 255]);
+        }
+    };
+    let green = [0, 255, 0, 255];
+    let blue = [0, 0, 255, 255];
+    panel.apply_repeat_source(&devices).unwrap();
+    let a = panel.component_instances()[0].id().clone();
+    check(&mut panel, 120, &[green]);
+    panel.set_viewport(481, 96).unwrap();
+    check(&mut panel, 148, &[green]);
+    assert_eq!(panel.component_instances()[0].id(), &a);
+    devices.items.push(device("b", StateToken::Discharging));
+    panel.apply_repeat_source(&devices).unwrap();
+    check(&mut panel, 148, &[green, blue]);
+    let b = panel.component_instances()[1].id().clone();
+    assert_ne!(a, b);
+    assert_eq!(
+        panel.component_instances()[0].definition_id(),
+        panel.component_instances()[1].definition_id()
+    );
+    panel.set_viewport(479, 96).unwrap();
+    check(&mut panel, 120, &[green, blue]);
+    devices.items.swap(0, 1);
+    let moved = panel.apply_repeat_source(&devices).unwrap();
+    assert_eq!(moved.identity_reuses, 2);
+    assert_eq!(moved.subtree_clones, 0);
+    check(&mut panel, 120, &[blue, green]);
+    for retained in [&a, &b] {
+        assert!(
+            panel
+                .component_instances()
+                .iter()
+                .any(|row| row.id() == retained)
+        );
+    }
+    let removed = devices.items.pop().unwrap();
+    panel.apply_repeat_source(&devices).unwrap();
+    check(&mut panel, 120, &[blue]);
+    assert_eq!(panel.component_instances()[0].id(), &b);
+    assert!(
+        panel
+            .component_input_consumers()
+            .iter()
+            .all(|c| c.instance_id() == &b)
+    );
+    devices.items.push(removed);
+    panel.apply_repeat_source(&devices).unwrap();
+    check(&mut panel, 120, &[blue, green]);
+    assert!(panel.component_instances().iter().all(|row| row.id() != &a));
+    assert!(panel.component_instances().iter().any(|row| row.id() == &b));
+    panel.set_viewport(481, 96).unwrap();
+    check(&mut panel, 148, &[blue, green]);
 }
 
 #[test]
