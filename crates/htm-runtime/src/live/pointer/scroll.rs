@@ -64,7 +64,7 @@ impl LiveDocument {
             } else {
                 self.scrolled_nodes.remove(&identity);
             }
-            self.document.set_hover_to(point.x, point.y);
+            self.refresh_hover(point);
             self.resolve();
             return Ok(true);
         }
@@ -94,7 +94,7 @@ impl LiveDocument {
             && self.pressed_action.is_none()
             && let Some(point) = self.last_pointer
         {
-            self.document.set_hover_to(point.x, point.y);
+            self.refresh_hover(point);
         }
         changed
     }

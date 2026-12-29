@@ -737,6 +737,10 @@ pub struct LiveDocument {
     kind: LiveDocumentKind,
     last_pointer: Option<Point<f32>>,
     scrolled_nodes: BTreeSet<ExperimentalNodeIdentity>,
+    // Visual state only. Retire these slots before row removal, just like
+    // Blitz's own hover/active state. Gesture identities remain separate.
+    scroll_hover: Option<usize>,
+    scroll_active: Option<usize>,
     keyboard_focus: Option<ExperimentalNodeIdentity>,
     pressed_action: Option<PendingActivation>,
     mute_sink_guard: Option<u64>,
@@ -1657,6 +1661,8 @@ impl LiveDocument {
             kind,
             last_pointer: None,
             scrolled_nodes: BTreeSet::new(),
+            scroll_hover: None,
+            scroll_active: None,
             keyboard_focus: None,
             pressed_action: None,
             mute_sink_guard: None,
@@ -1754,7 +1760,7 @@ impl LiveDocument {
         // Re-hit the new layout once, without synthesizing motion or a drag.
         if self.pressed_range.is_none()
             && let Some(point) = self.last_pointer
-            && self.document.set_hover_to(point.x, point.y)
+            && self.refresh_hover(point)
         {
             self.resolve();
         }
@@ -3748,7 +3754,7 @@ impl LiveDocument {
                 self.mute_source_guard = source;
                 if reset_sink || reset_source {
                     retired = self.reset_mute_feedback(reset_sink, reset_source)?;
-                    if self.reconcile_standalone_press() {
+                    if self.reconcile_button_press() {
                         self.resolve();
                         retired = true;
                     }
@@ -3761,7 +3767,7 @@ impl LiveDocument {
                 let reset = std::array::from_fn(|i| self.profile_guards[i] != guards[i]);
                 self.profile_guards = guards;
                 retired |= self.reset_profile_feedback(reset)?;
-                if self.reconcile_standalone_press() {
+                if self.reconcile_button_press() {
                     self.resolve();
                     retired = true;
                 }
@@ -5979,7 +5985,7 @@ impl LiveDocument {
         self.resolve_layout(time);
         let scrolled = self.clamp_scrolled_nodes();
         let blurred = self.reconcile_keyboard_focus();
-        let cancelled = self.reconcile_standalone_press();
+        let cancelled = self.reconcile_button_press();
         if scrolled || blurred || cancelled {
             // A shorter list can expose a different hover target and move
             // hoisted paint children. A hidden or disabled button loses focus.

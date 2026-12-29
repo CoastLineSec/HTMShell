@@ -213,6 +213,24 @@ fn standalone_keyboard_only_closes_the_focused_card_and_does_not_follow_a_new_ro
 }
 
 #[test]
+fn keyboard_closes_only_the_focused_deeply_scrolled_card() {
+    let (fixture, events, state) = replacement::transformed_scroll::scrolled_cards();
+    let [card, other] = [0, 1].map(|i| {
+        state
+            .surface_index_by_owner(state.output_instances[i].overlay_owner())
+            .unwrap()
+    });
+    let mut k = Keys::bind(fixture, events, state);
+    k.enter(card, &[]);
+    k.tap(ENTER);
+    assert_eq!(k.state.manifest_actions, 2);
+    k.tap(TAB);
+    k.tap(ENTER);
+    assert_eq!(k.state.manifest_actions, 3);
+    assert!(!k.state.surfaces[card].mapped && k.state.surfaces[other].mapped);
+}
+
+#[test]
 fn widget_actions_keyboard_focus_is_local_and_each_new_press_closes_at_most_once() {
     let html = include_str!("../../../../../examples/widget-actions/minimal.html");
     let (fixture, events, mut state) =

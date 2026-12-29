@@ -82,13 +82,20 @@ For example, put the device rows in a section between a title and a footer:
 }
 ```
 
-In a live manifest shell, use the mouse wheel or a vertical touchpad gesture over
+In a live shell, use the mouse wheel or a vertical touchpad gesture over
 that section. The innermost box under the pointer with computed
 `overflow-y: auto` or `scroll` and extra content moves. A short list does
 not scroll. When a list reaches either end, extra movement does not pass
 to its parent. If rows disappear or the window grows, the offset is
 clamped to the remaining content. See the
 [audio inspector](../../examples/audio-inspector/overlay.html).
+
+If you scale or move a list with CSS, click the visible part of a button.
+The list's frame stays fixed as its contents scroll. A clipped part cannot
+capture a new press, and releasing over another button activates neither.
+Scrolling under a stationary pointer updates hover without a mouse move.
+Keep **Close** visible and uncovered; a fully clipped button cannot count
+as the only way to dismiss a standalone overlay.
 
 Use an element inside the page, not the document viewport. Scrolling
 does not change volume or invoke an action. A held button or slider keeps

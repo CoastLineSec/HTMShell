@@ -10,6 +10,7 @@ mod profile_actions;
 mod resource_inputs;
 mod responsive;
 mod state_inputs;
+pub(super) mod transformed_scroll;
 mod widget_actions;
 mod widgets;
 

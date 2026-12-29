@@ -1,5 +1,7 @@
 use crate::{LiveAction, LiveDocument, LiveDocumentKind, LiveRenderRequest, StateBindingKey};
 
+mod range;
+
 const ACTION: &str = "<button id='overlay-toggle' data-htm-element='action-button' data-htm-action='overlay.toggle'></button>";
 
 fn panel(name: &str, css: &str, content: &str) -> LiveDocument {

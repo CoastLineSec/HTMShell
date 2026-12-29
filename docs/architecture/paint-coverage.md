@@ -51,3 +51,40 @@ preparation after initial frame acceptance, hover changes, exterior outline
 damage, overflow descendants, and return to an unchanged idle frame. Pixel and
 action tests separately cover circles, asymmetric radii, transformed ancestor
 clips, and a clipped upper control exposing a lower one.
+
+## Transformed scrolling
+
+The pinned [Blitz painter](https://github.com/CoastLineSec/blitz/blob/05e33130ea08b1dcac199054c8f65d047838fa02/packages/blitz-paint/src/render.rs#L413-L449)
+installs the overflow clip **before** translating the contents. Work in
+logical surface pixels. With column vectors, write the stationary box and
+moving content maps as:
+
+```text
+B = parent_content × translate(paint_offset + layout_location) × CSS
+C = translate(-scroll_x, -scroll_y) × B
+```
+
+Start with the negative viewport scroll. CSS includes the transform origin.
+Use the stacking context's paint offset for a hoisted child instead of
+replaying skipped layout parents. Output scaling converts the logical scene
+to the presentation buffer; it is not another multiplier on pointer input.
+
+Test the box, clip path and rounded overflow boundary with the inverse of
+`B` at the original pointer. Descend with `C`; for inline text, invert
+`C` before subtracting border and padding. Subtracting an untransformed
+offset from a content-local point does not recover a stationary point.
+For example, inside a 2× ancestor with a child starting at surface Y=20,
+a button centered at local Y=44 after a 50-pixel scroll paints at
+`20 + 2 × 44 − 50 = 58`. The stationary Y is `(58 − 20) / 2 = 19`, not −6.
+
+The runtime also uses the clipped hit for hover and press styles in a
+scrolled document or when entering a transformed scrollport at offset zero.
+Visual state never authorizes an action. A captured range can leave the
+clip: invert its current box map, keep its original owner and clamp the
+value. Singular or non-finite maps supply no usable coordinate.
+
+Native regions remain rectangular. A transformed overlay's enclosing
+rectangle is not proof that its Close button is reachable. The runtime
+also checks the actual hit at the required point. Standalone panel button
+restrictions are unchanged. See the runtime and host `transformed_scroll`
+tests, plus the runtime `pointer::scroll::tests::range` cases.

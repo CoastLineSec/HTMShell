@@ -6,7 +6,7 @@ use super::{LiveDocument, LiveDocumentKind, MarkupProfile, RuntimeError, require
 use crate::model::LogicalRect;
 use blitz_dom::{LocalName, Node, local_name};
 use blitz_html::HtmlDocument;
-use kurbo::{Affine, Rect, Vec2};
+use kurbo::Rect;
 use stylo::computed_values::visibility::T as Visibility;
 use stylo::values::computed::Overflow;
 use stylo::values::computed::basic_shape::ClipPath;
@@ -125,7 +125,7 @@ impl LiveDocument {
             // Match the file's enabled-toggle rule. action_target skips
             // disabled buttons. Hidden/inert markup cannot open the card
             // either, but losing an enabled opener to CSS is a layout error.
-            let Some(bounds) = self.standalone_button_box(slot) else {
+            let Some(bounds) = self.pointer_button_box(slot) else {
                 if routes_overlay && card.is_none() && !needs_opener {
                     needs_opener = self
                         .document
@@ -175,7 +175,7 @@ impl LiveDocument {
         Ok(regions)
     }
 
-    pub(super) fn standalone_button_box(&self, slot: usize) -> Option<LogicalRect> {
+    pub(super) fn pointer_button_box(&self, slot: usize) -> Option<LogicalRect> {
         let button = self.document.get_node(slot)?;
         if !self.button_visible(button) || !crate::hit::control_accepts_pointer(button) {
             return None;
@@ -259,52 +259,17 @@ pub(super) fn viewport_box(
     height: u32,
     clipping: Clip,
 ) -> Option<LogicalRect> {
-    let root = document.try_root_element()?;
-    let mut node = document.get_node(slot)?;
-    let size = node.final_layout.size;
+    let size = document.get_node(slot)?.final_layout.size;
     if size.width <= 0.0 || size.height <= 0.0 {
         return None;
     }
 
-    // Trace only the target's ancestors. Hoisted children are painted directly
-    // by their stacking context with a precomputed offset, not via every
-    // intermediate layout box. Do not count those positions twice.
-    let mut path: Vec<(&Node, Vec2)> = Vec::new();
-    let mut child_context: Option<usize> = None;
-    let mut remaining = document.tree().len();
-    loop {
-        remaining = remaining.checked_sub(1)?;
-        if let Some(stack) = &node.stacking_context {
-            // Blitz hoists nonzero z-index stacking roots to their nearest
-            // ancestor context. Only one such child can be on the card path.
-            if let Some(index) = child_context
-                && let Some(child) = stack
-                    .children
-                    .iter()
-                    .find(|c| c.node_id == path[index].0.id)
-            {
-                path.truncate(index + 1);
-                path[index].1 = Vec2::new(child.position.x.into(), child.position.y.into());
-            }
-            child_context = Some(path.len());
-        }
-        path.push((node, Vec2::ZERO));
-        if node.id == root.id {
-            break;
-        }
-        node = document.get_node(node.layout_parent.get()?)?;
-    }
-
-    // Match blitz-paint's render_element and draw_children. Layout uses
-    // scale 1; the buffer's fractional output scale is applied separately.
-    let scroll = document.as_ref().viewport_scroll();
-    let mut transform = Affine::translate((-scroll.x, -scroll.y));
+    let path = crate::hit::paint_path(document, slot)?;
+    let scale = document.viewport().scale_f64();
+    let mut transform = crate::hit::root_transform(document);
     let mut clip = Rect::new(0.0, 0.0, width.into(), height.into());
     for (node, offset) in path.into_iter().rev() {
-        let location = node.final_layout.location;
-        transform = transform.pre_translate(offset)
-            * Affine::translate((f64::from(location.x), f64::from(location.y)))
-            * node.transform.unwrap_or(Affine::IDENTITY);
+        transform = crate::hit::box_transform(transform.pre_translate(offset), node, scale);
         // A scroll moves the contents, never the target's own border box.
         if node.id != slot {
             if clipping != Clip::Viewport
@@ -329,8 +294,7 @@ pub(super) fn viewport_box(
                 ));
                 clip = clip.intersect(bounds);
             }
-            transform =
-                transform.then_translate((-node.scroll_offset.x, -node.scroll_offset.y).into());
+            transform = crate::hit::content_transform(transform, node);
         }
     }
     let determinant = transform.determinant();

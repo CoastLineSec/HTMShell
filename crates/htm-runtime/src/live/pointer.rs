@@ -18,6 +18,7 @@ use crate::builtin::{BuiltInElementKind, STATE_ATTRIBUTE, ShellAction};
 use crate::{ExperimentalNodeIdentity, NumericValue, RepeatSource, RuntimeError, StateValueFormat};
 
 mod scroll;
+mod scroll_style;
 
 impl LiveDocument {
     /// The last surface-local point, without capture, target or activation state.
@@ -47,7 +48,7 @@ impl LiveDocument {
         if self.pressed_range.is_some() {
             return self.update_pressed_range(point);
         }
-        let changed = self.document.set_hover_to(point.x, point.y);
+        let changed = self.refresh_hover(point);
         if changed {
             self.resolve();
         }
@@ -56,6 +57,7 @@ impl LiveDocument {
 
     pub fn pointer_leave(&mut self) -> bool {
         let mut changed = self.document.clear_hover();
+        changed |= self.clear_scroll_hover();
         if let Some(node) = self.pressed_range.as_ref().map(|range| range.node) {
             changed |= self.cancel_range_capture(node).unwrap_or(false);
         }
@@ -73,16 +75,17 @@ impl LiveDocument {
     // raw Blitz slots directly: PointerUp would re-hit and generate a click.
     fn cancel_pointer_press(&mut self) -> bool {
         self.document.set_mousedown_node_id(None);
-        self.document.unactive_node()
+        self.clear_scroll_active() || self.document.unactive_node()
     }
 
-    // Losing eligibility cancels a held gesture even if another opener
-    // remains reachable and this one becomes eligible again before release.
-    pub(super) fn reconcile_standalone_press(&mut self) -> bool {
+    // Losing eligibility cancels a held gesture even if layout restores
+    // the button before release. Moving off a still-visible button alone
+    // is not a cancellation; release must still hit the same live action.
+    pub(super) fn reconcile_button_press(&mut self) -> bool {
         let Some(PendingActivation { node, action }) = &self.pressed_action else {
             return false;
         };
-        let authorized = match action {
+        let eligible = match action {
             LiveAction::StandaloneOverlay { control, target } => {
                 self.authorizes_overlay_control(control, target.as_deref())
             }
@@ -94,16 +97,34 @@ impl LiveDocument {
                 control,
                 guard,
             } => self.authorizes_standalone_profile(*action, control, *guard),
-            _ => return false,
+            // Registered and legacy buttons have no standalone route. Check
+            // the original node generation before consulting its layout.
+            _ => {
+                self.markup == MarkupProfile::RequiredControls
+                    && matches!(self.node_is_disabled(*node), Ok(false))
+            }
         };
-        if authorized && self.standalone_button_box(node.slot).is_some() {
+        if eligible && self.pointer_button_box(node.slot).is_some() {
             return false;
         }
         self.pressed_action = None;
         self.cancel_pointer_press()
     }
 
+    fn begin_pointer_press(&mut self, point: Point<f32>) {
+        if self.scrolled_nodes.is_empty() && self.scroll_hover.is_none() {
+            self.document
+                .handle_ui_event(UiEvent::PointerDown(pointer_event(point.x, point.y, true)));
+        } else {
+            self.press_scroll_target(point);
+        }
+    }
+
     fn release_pointer_press(&mut self, point: Point<f32>) {
+        if self.clear_scroll_active() {
+            self.refresh_hover(point);
+            return;
+        }
         self.document
             .handle_ui_event(UiEvent::PointerUp(pointer_event(point.x, point.y, false)));
         self.document.set_mousedown_node_id(None);
@@ -117,10 +138,7 @@ impl LiveDocument {
             true if self.pressed_action.is_none() && self.pressed_range.is_none() => {
                 if let Some(range) = self.range_at(point.x, point.y)? {
                     self.clear_keyboard_focus();
-                    self.document
-                        .handle_ui_event(UiEvent::PointerDown(pointer_event(
-                            point.x, point.y, true,
-                        )));
+                    self.begin_pointer_press(point);
                     self.pressed_range = Some(range);
                     self.update_pressed_range(point)?;
                     self.resolve();
@@ -130,8 +148,7 @@ impl LiveDocument {
                     return Ok(false);
                 };
                 self.clear_keyboard_focus();
-                self.document
-                    .handle_ui_event(UiEvent::PointerDown(pointer_event(point.x, point.y, true)));
+                self.begin_pointer_press(point);
                 self.pressed_action = Some(action);
                 self.resolve();
                 Ok(true)
@@ -181,7 +198,7 @@ impl LiveDocument {
             self.control_is_hit(node.slot, &hit_path)
                 && (self.markup != MarkupProfile::Standalone
                     || self
-                        .standalone_button_box(node.slot)
+                        .pointer_button_box(node.slot)
                         .as_ref()
                         .is_some_and(inside))
         })
@@ -588,6 +605,12 @@ impl LiveDocument {
     // Blitz stores raw slots for focus, hover and active state. Clear them
     // before retiring a row, while its descendants still exist.
     pub(super) fn cancel_input_in_removed_slots(&mut self, slots: &[usize]) {
+        if self.scroll_hover.is_some_and(|slot| slots.contains(&slot)) {
+            self.clear_scroll_hover();
+        }
+        if self.scroll_active.is_some_and(|slot| slots.contains(&slot)) {
+            self.clear_scroll_active();
+        }
         if self
             .keyboard_focus
             .is_some_and(|node| slots.contains(&node.slot))

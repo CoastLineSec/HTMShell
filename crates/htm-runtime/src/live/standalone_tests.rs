@@ -5,6 +5,7 @@ pub(crate) mod images;
 mod independent;
 mod overlay;
 mod power_actions;
+mod transformed_scroll;
 pub(crate) mod widgets;
 
 // Drop the source before instantiation. The prepared template, not another
