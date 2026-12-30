@@ -55,7 +55,7 @@ def arguments():
     group = parser.add_argument_group("physical modes only (auto, vulkan, gl)")
     group.add_argument("--test", action=Once, help="exact full name of one ignored GPU test")
     group.add_argument("--diagnostics", type=Path, action=Once, metavar="NEW_DIR",
-                       help="save retained evidence for the exact counter or removal test")
+                       help="save retained evidence for the exact counter, removal or text-overflow test")
     group = parser.add_argument_group("exact filters (vulkan or gl only)")
     group.add_argument("--name", action=Once, help="exact adapter name")
     group.add_argument("--vendor", action=Once, type=hex_id, help="hexadecimal vendor ID")

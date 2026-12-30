@@ -164,7 +164,8 @@ Supplemental reads count toward completion but cannot prove a missing
 primary draw. Captures are saved before the pixel assertions. A failure
 before all captures finish, including a missing second case, is incomplete.
 
-In each `counter/`, `removal/` or `movement/` directory, `capture.json`
+In each case directory (`counter/`, `removal/`, `movement/` or the text
+test's `grow/`, `shrink/` and `clip/`), `capture.json`
 describes six tightly packed RGBA8 files (top-left origin; no row padding).
 These are actual offscreen texture bytes, not converted desktop screenshots.
 
