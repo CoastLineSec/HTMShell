@@ -710,7 +710,7 @@ impl ComponentResourceUsageId {
 pub struct ComponentResourceUsage {
     id: ComponentResourceUsageId,
     instance: ComponentInstanceId,
-    node_slot: usize,
+    node_slot: blitz_dom::NodeId,
     origin: ResourceOriginAssociation,
     input_value_id: Option<Arc<str>>,
     template_source_ordinal: u32,
@@ -721,7 +721,7 @@ impl ComponentResourceUsage {
         generation: PackageSnapshotGeneration,
         document_serial: u64,
         instance: ComponentInstanceId,
-        node_slot: usize,
+        node_slot: blitz_dom::NodeId,
         association: ComponentResourceAssociation,
         template_source_ordinal: u32,
     ) -> Self {
@@ -740,7 +740,7 @@ impl ComponentResourceUsage {
         generation: PackageSnapshotGeneration,
         document_serial: u64,
         instance: ComponentInstanceId,
-        node_slot: usize,
+        node_slot: blitz_dom::NodeId,
         origin: ResourceOriginAssociation,
         input_value_id: Arc<str>,
         template_source_ordinal: u32,
@@ -760,7 +760,7 @@ impl ComponentResourceUsage {
         generation: PackageSnapshotGeneration,
         document_serial: u64,
         instance: ComponentInstanceId,
-        node_slot: usize,
+        node_slot: blitz_dom::NodeId,
         origin: ResourceOriginAssociation,
         input_value_id: Option<Arc<str>>,
         template_source_ordinal: u32,
@@ -809,7 +809,7 @@ impl ComponentResourceUsage {
         &self.instance
     }
 
-    pub fn node_slot(&self) -> usize {
+    pub fn node_slot(&self) -> blitz_dom::NodeId {
         self.node_slot
     }
 

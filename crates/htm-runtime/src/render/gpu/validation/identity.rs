@@ -137,7 +137,8 @@ pub(super) fn modeled_vulkan() -> wgpu::AdapterInfo {
         backend: wgpu::Backend::Vulkan,
         subgroup_min_size: 8,
         subgroup_max_size: 32,
-        transient_saves_memory: false,
+        transient_saves_memory: Some(false),
+        limit_bucket: None,
     }
 }
 

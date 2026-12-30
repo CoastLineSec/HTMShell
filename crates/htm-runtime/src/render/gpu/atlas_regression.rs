@@ -228,7 +228,7 @@ fn hardware_raster_atlas_survives_filtered_svg_source_graphic() {
         },
     );
     document.set_incremental_layout(true);
-    document.resolve(0.0);
+    document.resolve_at_time_origin();
     let identities = crate::identity::IdentityRegistry::from_document(&document);
     let identity = ExperimentalDocumentIdentity { serial: 99_001 };
     let revision = SceneRevision(1);

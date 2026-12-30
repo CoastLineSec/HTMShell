@@ -3,7 +3,7 @@
 
 use super::{Requests, invalid};
 use crate::PackageLoadError;
-use cssparser::{ParseError, ParseErrorKind, Parser, ParserInput, SourceLocation, Token};
+use cssparser::{ParseError, ParseErrorKind, Parser, SourceLocation, Token};
 use selectors::matching::QuirksMode;
 use style_traits::ToCss;
 use stylo::font_face::Source;
@@ -239,13 +239,13 @@ fn urls(
     mut found: impl FnMut(&str) -> Result<(), PackageLoadError>,
 ) -> Result<(), PackageLoadError> {
     fn visit<'i>(
-        parser: &mut Parser<'i, '_>,
+        parser: &mut Parser<'i>,
         found: &mut impl FnMut(&str) -> Result<(), PackageLoadError>,
-    ) -> Result<(), ParseError<'i, PackageLoadError>> {
+    ) -> Result<(), ParseError<PackageLoadError>> {
         while !parser.is_exhausted() {
             if let Ok(value) = parser.try_parse(Parser::expect_url) {
                 if !value.is_empty() {
-                    found(&value).map_err(|error| parser.new_custom_error(error))?;
+                    found(&value).map_err(ParseError::custom)?;
                 }
             } else if matches!(
                 parser.next()?,
@@ -261,8 +261,7 @@ fn urls(
     }
 
     check_nesting(css)?;
-    let mut input = ParserInput::new(css);
-    visit(&mut Parser::new(&mut input), &mut found).map_err(|error| match error.kind {
+    visit(&mut Parser::new(css), &mut found).map_err(|error| match error.kind {
         ParseErrorKind::Custom(error) => error,
         ParseErrorKind::Basic(_) => invalid("invalid root CSS variable value"),
     })

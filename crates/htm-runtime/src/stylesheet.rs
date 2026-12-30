@@ -1,6 +1,6 @@
 use crate::RuntimeError;
 use blitz_html::HtmlDocument;
-use cssparser::{Parser, ParserInput, SourceLocation, Token};
+use cssparser::{Parser, SourceLocation, Token};
 use selectors::matching::QuirksMode;
 use selectors::parser::{Combinator, Component as SelectorComponent};
 use selectors::visitor::SelectorVisitor;
@@ -290,7 +290,7 @@ fn component_css_token_preflight(
     enforce_stylesheet_restrictions: bool,
 ) -> Option<ComponentCssError> {
     fn visit(
-        parser: &mut Parser<'_, '_>,
+        parser: &mut Parser<'_>,
         found: &mut Option<ComponentCssError>,
         depth: usize,
         enforce_stylesheet_restrictions: bool,
@@ -396,14 +396,13 @@ fn component_css_token_preflight(
                 }
                 let _ = parser.parse_nested_block(|nested| {
                     visit(nested, found, depth + 1, enforce_stylesheet_restrictions);
-                    Ok::<(), cssparser::ParseError<'_, ()>>(())
+                    Ok::<(), cssparser::ParseError<()>>(())
                 });
             }
         }
     }
 
-    let mut input = ParserInput::new(css);
-    let mut parser = Parser::new(&mut input);
+    let mut parser = Parser::new(css);
     let mut found = None;
     visit(&mut parser, &mut found, 0, enforce_stylesheet_restrictions);
     found
@@ -519,7 +518,7 @@ fn inspect_component_rules(
 
 pub(crate) fn replace_author_stylesheet(
     document: &mut HtmlDocument,
-    owner_node: usize,
+    owner_node: blitz_dom::NodeId,
     stylesheet: DocumentStyleSheet,
 ) -> Result<(), RuntimeError> {
     let node = document.get_node(owner_node).ok_or_else(|| {

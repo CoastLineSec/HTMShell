@@ -2,17 +2,20 @@
 //!
 //! The upstream helpers in blitz-paint/render/clip_path.rs and CssBox are
 //! private. Keep these conversions aligned with the locked painter, including
-//! its current inset-radius and polygon-fill limitations. No CSS is reparsed.
+//! its current polygon-fill limitations. No CSS is reparsed.
 // Geometry conversion adapted from the MIT OR Apache-2.0 licensed Blitz
-// `blitz-paint/src/render/clip_path.rs`, revision 74b51b07ac0562b8de7a52bc6c1ba4511706af93.
+// `blitz-paint/src/render/clip_path.rs`, revision b439e7440eabbc74e69a6ec311c3311ba12943ee.
 // The adapted portions use the MIT license; see LICENSE-Blitz-MIT in this directory.
 
+use anyrender::{NonUniformRoundedRect, NonUniformRoundedRectRadii};
 use blitz_dom::Node;
 use kurbo::{BezPath, Circle, Ellipse, Point, Rect, Shape, SvgArc, Vec2};
 use stylo::values::computed::basic_shape::{BasicShape, ClipPath};
-use stylo::values::computed::{Angle, CSSPixelLength, LengthPercentage};
+use stylo::values::computed::{
+    Angle, BorderCornerRadius, BorderRadius, CSSPixelLength, LengthPercentage,
+};
 use stylo::values::generics::basic_shape::{
-    ArcSize, ArcSweep, AxisEndPoint, AxisPosition, CommandEndPoint, ControlPoint, ControlReference,
+    ArcSize, ArcSweep, AxisEndPoint, CommandEndPoint, ControlPoint, ControlReference,
     GenericBasicShape, GenericPathOrShapeFunction, GenericShapeCommand, GenericShapeRadius,
     ShapeBox, ShapeGeometryBox,
 };
@@ -20,7 +23,7 @@ use stylo::values::generics::position::{GenericPosition, GenericPositionOrAuto};
 
 pub(super) fn clip_path(node: &Node) -> Option<BezPath> {
     let style = node.primary_styles()?;
-    match style.clone_clip_path() {
+    match style.slow_clone_clip_path() {
         ClipPath::None | ClipPath::Url(_) => None,
         ClipPath::Shape(shape, geometry_box) => {
             basic_shape_to_path(&shape, reference_box(node, &geometry_box))
@@ -32,7 +35,7 @@ pub(super) fn clip_path(node: &Node) -> Option<BezPath> {
 }
 
 fn reference_box(node: &Node, geometry_box: &ShapeGeometryBox) -> ReferenceBox {
-    let layout = node.final_layout;
+    let layout = node.final_layout();
     let (left, top, right, bottom) = match geometry_box {
         ShapeGeometryBox::ShapeBox(ShapeBox::PaddingBox) => (
             layout.border.left,
@@ -114,26 +117,23 @@ fn basic_shape_to_path(shape: &BasicShape, reference_box: ReferenceBox) -> Optio
                 return Some(BezPath::new());
             }
 
-            // Match the pinned painter, which does not round inset() corners.
-            Some(kurbo::Rect::new(x0, y0, x1, y1).into_path(0.1))
+            let r = resolve_border_radius(&inset_rect.round, w, h);
+            Some(
+                NonUniformRoundedRect::new(Rect::new(x0, y0, x1, y1), r)
+                    .scale_overlapping_radii()
+                    .into_path(0.1),
+            )
         }
         GenericBasicShape::PathOrShape(path_or_shape) => match path_or_shape {
-            GenericPathOrShapeFunction::Path(path) => svg_path_to_bezpath(
-                path.commands(),
-                w,
-                h,
-                |v| *v as f64,
-                |v| *v as f64,
-                |v| *v as f64,
-            )
-            .map(|mut p| {
-                p.apply_affine(kurbo::Affine::translate((ox, oy)));
-                p
-            }),
+            GenericPathOrShapeFunction::Path(path) => {
+                svg_path_to_bezpath(path.commands(), |v| *v as f64, |v| *v as f64, |v| *v as f64)
+                    .map(|mut p| {
+                        p.apply_affine(kurbo::Affine::translate((ox, oy)));
+                        p
+                    })
+            }
             GenericPathOrShapeFunction::Shape(shape) => svg_path_to_bezpath(
                 &shape.commands,
-                w,
-                h,
                 move |v: &LengthPercentage| v.resolve(CSSPixelLength::new(w as f32)).px() as f64,
                 move |v: &LengthPercentage| v.resolve(CSSPixelLength::new(h as f32)).px() as f64,
                 move |v: &Angle| v.degrees() as f64,
@@ -167,6 +167,20 @@ impl From<ReferenceBox> for kurbo::Rect {
 }
 
 /// Resolve a LengthPercentage value against a basis length (already scaled)
+/// Resolve the radii of an `inset()`'s `round` against the reference box (not the inset rect)
+fn resolve_border_radius(radius: &BorderRadius, w: f64, h: f64) -> NonUniformRoundedRectRadii {
+    let resolve_corner = |corner: &BorderCornerRadius| Vec2 {
+        x: resolve_lp(&corner.0.width.0, w),
+        y: resolve_lp(&corner.0.height.0, h),
+    };
+    NonUniformRoundedRectRadii {
+        top_left: resolve_corner(&radius.top_left),
+        top_right: resolve_corner(&radius.top_right),
+        bottom_right: resolve_corner(&radius.bottom_right),
+        bottom_left: resolve_corner(&radius.bottom_left),
+    }
+}
+
 fn resolve_lp(lp: &LengthPercentage, basis: f64) -> f64 {
     let basis_css = CSSPixelLength::new(basis as f32);
     lp.resolve(basis_css).px() as f64
@@ -215,15 +229,13 @@ fn resolve_shape_radius(
     })
 }
 
-type GenericPathCommand<Angle, N> = GenericShapeCommand<Angle, GenericPosition<N, N>, N>;
+type GenericPathCommand<Angle, N> = GenericShapeCommand<Angle, N, GenericPosition<N, N>, N>;
 
 /// Convert an SVG path() to a kurbo BezPath.
 /// The returned path is in the path's own coordinate system (origin at 0,0).
 /// The caller is responsible for translating it to the reference box origin.
 fn svg_path_to_bezpath<Angle: Copy, N>(
     commands: &[GenericPathCommand<Angle, N>],
-    w: f64,
-    h: f64,
     resolve_x: impl Fn(&N) -> f64,
     resolve_y: impl Fn(&N) -> f64,
     resolve_angle: impl Fn(&Angle) -> f64,
@@ -259,12 +271,12 @@ fn svg_path_to_bezpath<Angle: Copy, N>(
                 last_control = None;
             }
             GenericShapeCommand::HLine { x } => {
-                cur.x = resolve_axis_endpoint(x, cur.x, w, &resolve_x);
+                cur.x = resolve_axis_endpoint(x, cur.x, &resolve_x);
                 bez.line_to(cur);
                 last_control = None;
             }
             GenericShapeCommand::VLine { y } => {
-                cur.y = resolve_axis_endpoint(y, cur.y, h, &resolve_y);
+                cur.y = resolve_axis_endpoint(y, cur.y, &resolve_y);
                 bez.line_to(cur);
                 last_control = None;
             }
@@ -401,23 +413,13 @@ fn reflect_point(last_control: Option<Point>, cur: Point) -> Point {
 
 /// Resolve an AxisEndPoint to an absolute value.
 /// `ToPosition` is absolute; `ByCoordinate` is relative to `cur_val`.
-/// `w` and `h` are the reference box dimensions so keywords resolve against the correct axis.
 fn resolve_axis_endpoint<N>(
-    endpoint: &AxisEndPoint<N>,
+    endpoint: &AxisEndPoint<N, N>,
     cur_val: f64,
-    basis: f64,
     resolve: impl Fn(&N) -> f64,
 ) -> f64 {
-    use stylo::values::generics::basic_shape::AxisPositionKeyword;
     match endpoint {
-        AxisEndPoint::ToPosition(AxisPosition::LengthPercent(lp)) => resolve(lp),
-        AxisEndPoint::ToPosition(AxisPosition::Keyword(kw)) => match kw {
-            AxisPositionKeyword::Left | AxisPositionKeyword::XStart => 0.0,
-            AxisPositionKeyword::Right | AxisPositionKeyword::XEnd => basis,
-            AxisPositionKeyword::Top | AxisPositionKeyword::YStart => 0.0,
-            AxisPositionKeyword::Bottom | AxisPositionKeyword::YEnd => basis,
-            AxisPositionKeyword::Center => basis / 2.0,
-        },
+        AxisEndPoint::ToPosition(pos) => resolve(pos),
         AxisEndPoint::ByCoordinate(val) => cur_val + resolve(val),
     }
 }
@@ -428,7 +430,7 @@ pub(super) fn inside_rounded_box(node: &Node, point: Point, content_clip: bool) 
     let Some(style) = node.primary_styles() else {
         return true;
     };
-    let layout = node.final_layout;
+    let layout = node.final_layout();
     let width = f64::from(layout.size.width);
     let height = f64::from(layout.size.height);
     let border = style.get_border();

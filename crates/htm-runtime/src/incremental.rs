@@ -40,7 +40,8 @@ pub struct ExperimentalDocumentIdentity {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ExperimentalNodeIdentity {
-    pub slot: usize,
+    #[serde(with = "crate::identity::wire")]
+    pub slot: blitz_dom::NodeId,
     pub generation: u64,
 }
 

@@ -47,8 +47,9 @@ The locked workspace also contains pinned Git dependencies. Cargo must fetch the
 Use the exact [Blitz integration revision](../architecture/blitz-integration.md)
 recorded in the workspace manifest and lockfile. It preserves component CSS
 inheritance, responsive rules, inline hits and complete filter inputs. Keep
-the separate local `vello_encoding` and `libspa-sys` patches; their provenance
-and scope are recorded beside their sources.
+the separate `libspa-sys` build patch. Vello Encoding 0.12.1 includes the
+[upstream atlas fix](https://github.com/linebender/vello/pull/2090); no
+local Vello Encoding patch is needed.
 
 ## Reproduce validation
 

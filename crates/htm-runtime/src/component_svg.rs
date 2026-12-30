@@ -35,6 +35,7 @@ pub struct ComponentSvgSource {
     height: f32,
     view_box: ComponentSvgViewBox,
     tree: Arc<usvg::Tree>,
+    dimensions: blitz_dom::node::SvgIntrinsicDimensions,
     statistics: ComponentSvgStatistics,
     semantic_version: ComponentResourceSemanticVersion,
 }
@@ -62,40 +63,26 @@ impl ComponentSvgSource {
         let resolver_statistics = ResolverCounters::default();
         let image_data_calls = Arc::clone(&resolver_statistics.image_data_calls);
         let image_string_calls = Arc::clone(&resolver_statistics.image_string_calls);
-        let font_select_calls = Arc::clone(&resolver_statistics.font_select_calls);
-        let font_fallback_calls = Arc::clone(&resolver_statistics.font_fallback_calls);
-        let parser_options = usvg::Options {
-            resources_dir: None,
-            image_href_resolver: usvg::ImageHrefResolver {
-                resolve_data: Box::new(move |_, _, _| {
+        let resolvers = usvg::Resolvers {
+            font: &resolver_statistics,
+            image_href: usvg::ImageHrefResolver {
+                resolve_data: Box::new(move |_, _, _, _| {
                     image_data_calls.fetch_add(1, Ordering::Relaxed);
                     None
                 }),
-                resolve_string: Box::new(move |_, _| {
+                resolve_string: Box::new(move |_, _, _| {
                     image_string_calls.fetch_add(1, Ordering::Relaxed);
                     None
                 }),
             },
-            font_resolver: usvg::FontResolver {
-                select_font: Box::new(move |_, _| {
-                    font_select_calls.fetch_add(1, Ordering::Relaxed);
-                    None
-                }),
-                select_fallback: Box::new(move |_, _, _| {
-                    font_fallback_calls.fetch_add(1, Ordering::Relaxed);
-                    None
-                }),
-            },
-            fontdb: Arc::new(usvg::fontdb::Database::new()),
-            style_sheet: None,
-            ..usvg::Options::default()
         };
-        let tree = usvg::Tree::from_xmltree(&document, &parser_options).map_err(|_| {
-            ComponentSvgError::new(
-                ComponentSvgErrorKind::ParseFailure,
-                "validated simple SVG could not be normalized",
-            )
-        })?;
+        let tree = usvg::Tree::from_xmltree(&document, &usvg::Options::default(), &resolvers)
+            .map_err(|_| {
+                ComponentSvgError::new(
+                    ComponentSvgErrorKind::ParseFailure,
+                    "validated simple SVG could not be normalized",
+                )
+            })?;
         let resolver_statistics = resolver_statistics.snapshot();
         if resolver_statistics.image_data_resolver_calls != 0
             || resolver_statistics.image_string_resolver_calls != 0
@@ -128,6 +115,7 @@ impl ComponentSvgSource {
                 height: validated.height,
                 view_box: validated.view_box,
                 tree: Arc::new(tree),
+                dimensions: blitz_dom::node::SvgIntrinsicDimensions::from_xmltree(&document),
                 statistics,
                 semantic_version,
             },
@@ -161,6 +149,10 @@ impl ComponentSvgSource {
 
     pub fn view_box(&self) -> ComponentSvgViewBox {
         self.view_box
+    }
+
+    pub(crate) fn intrinsic_dimensions(&self) -> blitz_dom::node::SvgIntrinsicDimensions {
+        self.dimensions
     }
 
     pub fn tree(&self) -> &Arc<usvg::Tree> {
@@ -219,6 +211,25 @@ struct ResolverCounters {
     image_string_calls: Arc<AtomicUsize>,
     font_select_calls: Arc<AtomicUsize>,
     font_fallback_calls: Arc<AtomicUsize>,
+}
+
+impl usvg::FontResolver for ResolverCounters {
+    fn select_font(&self, _: &usvg::Font) -> Option<usvg::FontKey> {
+        self.font_select_calls.fetch_add(1, Ordering::Relaxed);
+        None
+    }
+    fn select_fallback(
+        &self,
+        _: char,
+        _: &usvg::Font,
+        _: &[usvg::FontKey],
+    ) -> Option<usvg::FontKey> {
+        self.font_fallback_calls.fetch_add(1, Ordering::Relaxed);
+        None
+    }
+    fn load(&self, _: usvg::FontKey) -> Option<usvg::FontData> {
+        None
+    }
 }
 
 impl ResolverCounters {

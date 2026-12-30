@@ -292,7 +292,7 @@ mod tests {
         SceneNodeId {
             document: ExperimentalDocumentIdentity { serial: 1 },
             dom: Some(ExperimentalNodeIdentity {
-                slot,
+                slot: blitz_dom::NodeId::from_u64(slot as u64),
                 generation: 0,
             }),
             subpart: SceneSubpart::Box,

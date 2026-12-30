@@ -6009,7 +6009,11 @@ mod tests {
         .unwrap();
         assert_eq!(evidence.parsed_stylesheets, 2);
         assert_eq!(evidence.stylesheet_associations, 2);
-        panel.document.resolve(0.0);
+        panel
+            .document
+            .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.0),
+            ));
         let slot = panel
             .document
             .tree()
@@ -6020,7 +6024,7 @@ mod tests {
                         element
                             .attrs()
                             .iter()
-                            .find(|attribute| attribute.name.local.as_ref() == "data-case")
+                            .find(|attribute| attribute.name.local.as_str() == "data-case")
                     })
                     .is_some_and(|attribute| attribute.value.as_str() == "styled")
                     .then_some(slot)
@@ -6033,7 +6037,7 @@ mod tests {
                 .unwrap()
                 .primary_styles()
                 .unwrap()
-                .clone_color()
+                .slow_clone_color()
                 .to_css_string(),
             "rgb(4, 5, 6)"
         );
@@ -6057,7 +6061,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(second_evidence.parsed_stylesheets, 2);
-        second_panel.document.resolve(0.0);
+        second_panel
+            .document
+            .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.0),
+            ));
         let second_slot = second_panel
             .document
             .tree()
@@ -6068,7 +6076,7 @@ mod tests {
                         element
                             .attrs()
                             .iter()
-                            .find(|attribute| attribute.name.local.as_ref() == "data-case")
+                            .find(|attribute| attribute.name.local.as_str() == "data-case")
                     })
                     .is_some_and(|attribute| attribute.value.as_str() == "styled")
                     .then_some(slot)
@@ -6089,7 +6097,7 @@ mod tests {
                 .unwrap()
                 .primary_styles()
                 .unwrap()
-                .clone_color()
+                .slow_clone_color()
                 .to_css_string(),
             "rgb(4, 5, 6)"
         );

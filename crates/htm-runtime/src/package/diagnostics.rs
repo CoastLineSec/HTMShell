@@ -257,7 +257,7 @@ struct PreparedDocumentDiagnostic<'a> {
 struct ComponentResourceUsageDiagnostic {
     identity: String,
     instance: String,
-    dom_slot: usize,
+    dom_slot: u64,
     association: String,
     name: String,
     resource_type: &'static str,
@@ -269,7 +269,7 @@ struct ComponentResourceUsageDiagnostic {
 
 #[derive(Debug, Serialize)]
 struct StyleOwnedNodeDiagnostic {
-    dom_slot: usize,
+    dom_slot: u64,
     dom_slot_generation: u64,
     owner: String,
     category: &'static str,
@@ -292,7 +292,7 @@ struct ProjectedNodeDiagnostic {
     caller: String,
     caller_source_ordinal: u32,
     projected_node_ordinal: u32,
-    dom_slot: usize,
+    dom_slot: u64,
     dom_slot_generation: u64,
 }
 
@@ -301,7 +301,7 @@ struct FallbackNodeDiagnostic {
     projection: String,
     instance: String,
     fallback_source_ordinal: u32,
-    dom_slot: usize,
+    dom_slot: u64,
     dom_slot_generation: u64,
 }
 
@@ -993,7 +993,7 @@ fn prepared_component_diagnostics(
         .style_ownership
         .nodes()
         .map(|node| StyleOwnedNodeDiagnostic {
-            dom_slot: node.dom_slot(),
+            dom_slot: node.dom_slot().as_u64(),
             dom_slot_generation: node.dom_slot_generation(),
             owner: node.owner().deterministic_string(),
             category: node.kind().as_str(),
@@ -1182,7 +1182,7 @@ fn prepared_component_diagnostics(
         .map(|usage| ComponentResourceUsageDiagnostic {
             identity: usage.id().deterministic_string().to_owned(),
             instance: usage.instance().deterministic_string(),
-            dom_slot: usage.node_slot(),
+            dom_slot: usage.node_slot().as_u64(),
             association: usage.origin().deterministic_id(snapshot.generation()),
             name: usage.origin().name().to_string(),
             resource_type: usage.source().kind().as_str(),
@@ -1213,7 +1213,7 @@ fn prepared_component_diagnostics(
             caller: node.caller().deterministic_string(),
             caller_source_ordinal: node.caller_source_ordinal(),
             projected_node_ordinal: node.projected_node_ordinal(),
-            dom_slot: node.dom_slot(),
+            dom_slot: node.dom_slot().as_u64(),
             dom_slot_generation: node.dom_slot_generation(),
         })
         .collect();
@@ -1224,7 +1224,7 @@ fn prepared_component_diagnostics(
             projection: node.projection_id().deterministic_string(),
             instance: node.instance_id().deterministic_string(),
             fallback_source_ordinal: node.fallback_source_ordinal(),
-            dom_slot: node.dom_slot(),
+            dom_slot: node.dom_slot().as_u64(),
             dom_slot_generation: node.dom_slot_generation(),
         })
         .collect();

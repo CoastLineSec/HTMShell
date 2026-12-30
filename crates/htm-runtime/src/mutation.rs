@@ -89,7 +89,7 @@ fn run_inner(package: &Path) -> Result<IncrementalExperimentRun, RuntimeError> {
     let style_ownership = instantiated.style_ownership;
     let style_activation = instantiated.style_activation;
     activate_style_ownership(&mut document, &style_ownership, &style_activation)?;
-    document.set_incremental_layout(true);
+
     validate_document_limits(&document)?;
     let parse_ms = elapsed_ms(parse_started);
     let engine_document_id = document.id();
@@ -145,7 +145,9 @@ fn run_inner(package: &Path) -> Result<IncrementalExperimentRun, RuntimeError> {
     let operation_ms = elapsed_ms(operation_started);
     let evidence = InvalidationEvidence::before_resolve(&document);
     let resolve_started = Instant::now();
-    document.resolve(0.0);
+    document.resolve_frame(blitz_traits::time::Timestamp::from_duration(
+        std::time::Duration::from_secs_f64(0.0),
+    ));
     let resolve_ms = elapsed_ms(resolve_started);
     let evidence = evidence.with_animation(&document);
     capture_accepted_phase(
@@ -177,7 +179,9 @@ fn run_inner(package: &Path) -> Result<IncrementalExperimentRun, RuntimeError> {
     let operation_ms = elapsed_ms(operation_started);
     let evidence = InvalidationEvidence::before_resolve(&document);
     let resolve_started = Instant::now();
-    document.resolve(0.0);
+    document.resolve_frame(blitz_traits::time::Timestamp::from_duration(
+        std::time::Duration::from_secs_f64(0.0),
+    ));
     let resolve_ms = elapsed_ms(resolve_started);
     let evidence = evidence.with_animation(&document);
     capture_accepted_phase(
@@ -201,7 +205,9 @@ fn run_inner(package: &Path) -> Result<IncrementalExperimentRun, RuntimeError> {
     let operation_ms = elapsed_ms(operation_started);
     let evidence = InvalidationEvidence::before_resolve(&document);
     let resolve_started = Instant::now();
-    document.resolve(0.0);
+    document.resolve_frame(blitz_traits::time::Timestamp::from_duration(
+        std::time::Duration::from_secs_f64(0.0),
+    ));
     let resolve_ms = elapsed_ms(resolve_started);
     let evidence = evidence.with_animation(&document);
     capture_accepted_phase(
@@ -237,7 +243,9 @@ fn run_inner(package: &Path) -> Result<IncrementalExperimentRun, RuntimeError> {
     let operation_ms = elapsed_ms(operation_started);
     let evidence = InvalidationEvidence::before_resolve(&document);
     let resolve_started = Instant::now();
-    document.resolve(0.0);
+    document.resolve_frame(blitz_traits::time::Timestamp::from_duration(
+        std::time::Duration::from_secs_f64(0.0),
+    ));
     let resolve_ms = elapsed_ms(resolve_started);
     let evidence = evidence.with_animation(&document);
     capture_accepted_phase(
@@ -295,7 +303,9 @@ fn run_inner(package: &Path) -> Result<IncrementalExperimentRun, RuntimeError> {
     let operation_ms = elapsed_ms(operation_started);
     let evidence = InvalidationEvidence::before_resolve(&document);
     let resolve_started = Instant::now();
-    document.resolve(0.0);
+    document.resolve_frame(blitz_traits::time::Timestamp::from_duration(
+        std::time::Duration::from_secs_f64(0.0),
+    ));
     let resolve_ms = elapsed_ms(resolve_started);
     let retained_sibling_identities_preserved = retained_siblings_before
         .iter()
@@ -342,7 +352,9 @@ fn run_inner(package: &Path) -> Result<IncrementalExperimentRun, RuntimeError> {
     let replacement_ms = elapsed_ms(operation_started) + candidate_load_ms;
     let evidence = InvalidationEvidence::before_resolve(&document);
     let resolve_started = Instant::now();
-    document.resolve(0.0);
+    document.resolve_frame(blitz_traits::time::Timestamp::from_duration(
+        std::time::Duration::from_secs_f64(0.0),
+    ));
     let resolve_ms = elapsed_ms(resolve_started);
     let evidence = evidence.with_animation(&document);
     capture_accepted_phase(
@@ -370,7 +382,9 @@ fn run_inner(package: &Path) -> Result<IncrementalExperimentRun, RuntimeError> {
 
     let repeated = prepare_author_stylesheet(&document, &candidate, "style-reload.css")?;
     replace_author_stylesheet(&mut document, stylesheet_owner, repeated)?;
-    document.resolve(0.0);
+    document.resolve_frame(blitz_traits::time::Timestamp::from_duration(
+        std::time::Duration::from_secs_f64(0.0),
+    ));
     let repeated_snapshot = build_scene_snapshot(
         &document,
         &identities,
@@ -702,7 +716,7 @@ fn capture_rejected_phase(
 fn append_items(
     document: &mut HtmlDocument,
     identities: &mut IdentityRegistry,
-    parent: usize,
+    parent: blitz_dom::NodeId,
     count: usize,
     prefix: &str,
 ) -> Result<
@@ -793,7 +807,9 @@ fn run_scale_fixture(
     identities.retire_removed(&document, &remove_slots)?;
     let mutation_ms = elapsed_ms(mutation_started);
     let mutation_resolve_started = Instant::now();
-    document.resolve(0.0);
+    document.resolve_frame(blitz_traits::time::Timestamp::from_duration(
+        std::time::Duration::from_secs_f64(0.0),
+    ));
     let mutation_resolve_ms = elapsed_ms(mutation_resolve_started);
     let final_snapshot_started = Instant::now();
     let final_snapshot = build_scene_snapshot(
@@ -879,7 +895,7 @@ fn make_document(
     let width = ((viewport.logical_width as f32) * viewport.scale_factor).round() as u32;
     let height = ((viewport.logical_height as f32) * viewport.scale_factor).round() as u32;
     *parse_count = parse_count.saturating_add(1);
-    let mut document = HtmlDocument::from_html(
+    HtmlDocument::from_html(
         html,
         DocumentConfig {
             viewport: Some(Viewport::new(
@@ -894,9 +910,7 @@ fn make_document(
             style_threading: StyleThreading::Sequential,
             ..Default::default()
         },
-    );
-    document.set_incremental_layout(true);
-    document
+    )
 }
 
 fn generated_fixture(requested_nodes: usize) -> String {
@@ -912,7 +926,10 @@ fn generated_fixture(requested_nodes: usize) -> String {
     html
 }
 
-fn required_selector(document: &HtmlDocument, selector: &str) -> Result<usize, RuntimeError> {
+fn required_selector(
+    document: &HtmlDocument,
+    selector: &str,
+) -> Result<blitz_dom::NodeId, RuntimeError> {
     document
         .query_selector(selector)
         .map_err(|error| RuntimeError::InvalidMutationTarget(format!("{error:?}")))?
@@ -941,11 +958,13 @@ fn reused_slots(
     removed: &[crate::ExperimentalNodeIdentity],
     created: &[crate::ExperimentalNodeIdentity],
 ) -> Vec<usize> {
-    let removed_slots: BTreeSet<_> = removed.iter().map(|identity| identity.slot).collect();
+    // Slot numbers are reported only for the reuse experiment, never for lookup.
+    let index = |id: &crate::ExperimentalNodeIdentity| id.slot.as_u64() as u32 as usize;
+    let removed_slots: BTreeSet<_> = removed.iter().map(index).collect();
     created
         .iter()
-        .filter(|identity| removed_slots.contains(&identity.slot) && identity.generation > 0)
-        .map(|identity| identity.slot)
+        .filter(|identity| removed_slots.contains(&index(identity)) && identity.generation > 0)
+        .map(index)
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
@@ -1057,7 +1076,7 @@ fn style_snapshot_count(document: &HtmlDocument) -> usize {
     document
         .tree()
         .iter()
-        .filter(|(_, node)| node.has_snapshot)
+        .filter(|(_, node)| node.has_snapshot())
         .count()
 }
 

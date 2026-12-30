@@ -8,7 +8,7 @@ fn scrolled_range(name: &str) -> LiveDocument {
         name,
         "body { padding:10px 0 0 20px; background:#0b1020 }
          #box { transform-origin:20px 10px; transform:matrix(1.5,0,.5,2,10,0); background:#1d3557 }
-         input { height:8px; color:#2dd4bf }
+         input { margin-left:10px; height:8px; color:#2dd4bf }
          button { margin-top:50px; background:#526487 }
          @media (max-width:190px) { #box { transform:scaleX(0) } }",
         &format!(
@@ -27,8 +27,10 @@ fn scrolled_range(name: &str) -> LiveDocument {
         NumericValue::Decimal(0.5),
     )])
     .unwrap();
+    // With local scrolling, 30 CSS px displaces content by (15,60).
+    // The 10px margin restores the original thumb and edge probes.
     live.pointer_move(112.0, 28.0).unwrap();
-    assert!(live.pointer_scroll_vertical(60.0).unwrap());
+    assert!(live.pointer_scroll_vertical(30.0).unwrap());
     live
 }
 
@@ -60,7 +62,7 @@ fn deep_scroll_hits_the_thumb_and_drag_inverts_the_current_content_transform() {
         assert!(live.pointer_primary(true).unwrap());
         let control = intent(&mut live, 0.5);
         assert!(!live.pointer_scroll_vertical(10.0).unwrap());
-        assert_eq!(offset(&live, "#box"), 60.0);
+        assert_eq!(offset(&live, "#box"), 30.0);
 
         // Below the viewport at y=140, content y=100; x=177.5 maps to local 75.
         live.pointer_move(177.5, 140.0).unwrap();

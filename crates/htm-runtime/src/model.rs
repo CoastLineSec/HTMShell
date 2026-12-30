@@ -107,8 +107,8 @@ pub struct ImageDiagnostic {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DiagnosticNode {
-    pub experiment_node_id: usize,
-    pub parent_node_id: Option<usize>,
+    pub experiment_node_id: u64,
+    pub parent_node_id: Option<u64>,
     pub node_kind: String,
     pub tag: Option<String>,
     pub html_id: Option<String>,
@@ -143,13 +143,13 @@ pub struct DiagnosticMessage {
     pub level: String,
     pub code: String,
     pub message: String,
-    pub node_id: Option<usize>,
+    pub node_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct InteractionEvidence {
     pub phase: Phase,
-    pub target_node_id: usize,
+    pub target_node_id: u64,
     pub state_changed: bool,
     pub target_hovered: bool,
     pub target_active: bool,
@@ -177,7 +177,7 @@ pub struct DiagnosticReport {
     pub document_source: String,
     pub node_count: usize,
     pub retained_scene_order_kind: String,
-    pub retained_scene_order: Vec<usize>,
+    pub retained_scene_order: Vec<u64>,
     pub fonts: Vec<FontRecord>,
     pub resources: Vec<ResourceRecord>,
     pub diagnostics: Vec<DiagnosticMessage>,

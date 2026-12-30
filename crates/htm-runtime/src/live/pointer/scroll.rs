@@ -5,10 +5,13 @@ use blitz_dom::Node;
 use stylo::values::computed::Overflow;
 
 fn vertical_extent(node: &Node) -> f64 {
-    let scrollable = node
-        .primary_styles()
-        .is_some_and(|style| matches!(style.clone_overflow_y(), Overflow::Auto | Overflow::Scroll));
-    let extent = node.final_layout.scroll_height();
+    let scrollable = node.primary_styles().is_some_and(|style| {
+        matches!(
+            style.slow_clone_overflow_y(),
+            Overflow::Auto | Overflow::Scroll
+        )
+    });
+    let extent = node.final_layout().scroll_height();
     if scrollable && extent.is_finite() && extent > 0.0 {
         f64::from(extent)
     } else {
@@ -44,8 +47,8 @@ impl LiveDocument {
             if extent == 0.0 {
                 continue;
             }
-            let next = (node.scroll_offset.y + delta).clamp(0.0, extent);
-            if next == node.scroll_offset.y {
+            let next = (node.scroll_offset().y + delta).clamp(0.0, extent);
+            if next == node.scroll_offset().y {
                 return Ok(false);
             }
             let identity = self.identities.identity_for_slot(&self.document, slot)?;
@@ -58,7 +61,7 @@ impl LiveDocument {
                     slot,
                     generation: identity.generation,
                 })?;
-            node.scroll_offset.y = next;
+            node.scroll_offset_mut().y = next;
             if next > 0.0 {
                 self.scrolled_nodes.insert(identity);
             } else {
@@ -83,11 +86,11 @@ impl LiveDocument {
                 return false;
             };
             let extent = vertical_extent(node);
-            if node.scroll_offset.y > extent {
-                node.scroll_offset.y = extent;
+            if node.scroll_offset().y > extent {
+                node.scroll_offset_mut().y = extent;
                 changed = true;
             }
-            node.scroll_offset.y > 0.0
+            node.scroll_offset().y > 0.0
         });
         if changed
             && self.pressed_range.is_none()

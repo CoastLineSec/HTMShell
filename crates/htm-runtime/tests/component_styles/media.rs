@@ -32,11 +32,11 @@ fn fixture(w: u32, h: u32) -> HtmlDocument {
 fn width(doc: &HtmlDocument, name: &str, expected: u32) {
     let node = doc.get_node(doc.get_element_by_id(name).unwrap()).unwrap();
     assert_eq!(
-        node.primary_styles().unwrap().clone_width().to_css_string(),
+        node.primary_styles().unwrap().get_width().to_css_string(),
         format!("{expected}px"),
         "computed width of {name}"
     );
-    assert_eq!(node.final_layout.size.width, expected as f32, "{name}");
+    assert_eq!(node.final_layout().size.width, expected as f32, "{name}");
 }
 
 #[test]
@@ -61,7 +61,7 @@ fn scoped_media_before_first_layout_and_delayed_membership() {
     assert_eq!(b.scope_id(), late.scope_id());
     for w in [481, 480, 479, 481, 481, 1920, 360] {
         doc.set_viewport(viewport(w, 100));
-        doc.resolve(0.0);
+        doc.resolve_at_frame_time();
         for name in ["a", "b", "late"] {
             width(&doc, name, if w <= 480 { 120 } else { 148 });
         }
@@ -100,7 +100,7 @@ fn scoped_breakpoints_follow_each_document_and_definition() {
         let id = doc.get_element_by_id("other").unwrap();
         let sibling = doc.create_selector_scope_instance(&other).unwrap();
         doc.set_node_selector_scope(id, id, &sibling).unwrap();
-        doc.resolve(0.0);
+        doc.resolve_at_frame_time();
         doc
     }
 
@@ -118,18 +118,18 @@ fn scoped_breakpoints_follow_each_document_and_definition() {
         (360, 100, 36, 60),
     ] {
         left.set_viewport(viewport(w, h));
-        left.resolve(0.0);
+        left.resolve_at_frame_time();
         width(&left, "a", size);
         width(&left, "b", size);
         width(&left, "other", other);
         width(&left, "fixed", 13);
         width(&left, "root", 77);
-        right.resolve(0.0);
+        right.resolve_at_frame_time();
         width(&right, "a", 93);
         width(&right, "other", 61);
     }
     right.set_viewport(viewport(480, 100));
-    right.resolve(0.0);
+    right.resolve_at_frame_time();
     width(&right, "a", 21);
     width(&left, "a", 36);
 }

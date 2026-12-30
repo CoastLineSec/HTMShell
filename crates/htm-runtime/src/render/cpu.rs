@@ -589,10 +589,13 @@ pub(super) fn prepare_scene(
             node.primary_styles()
                 .is_some_and(|style| !style.get_effects().filter.0.is_empty())
         });
+    // Blitz now records in viewport pixels. Keep the immutable recording
+    // logical: the final target scale is applied exactly once at replay.
+    let visual_zoom = document.viewport().scale_f64().recip();
     paint_scene_with_options(
         &mut recording,
         document,
-        1.0,
+        visual_zoom,
         viewport.logical_width,
         viewport.logical_height,
         0,
@@ -601,6 +604,21 @@ pub(super) fn prepare_scene(
             disable_culling: complete_source_graphic,
         },
     );
+    if complete_source_graphic && visual_zoom != 1.0 {
+        // Foreground effects recover the CSS transform from each pushed
+        // layer. Blitz paints in viewport pixels, so factor the viewport
+        // scale out of the layer's local geometry (and into its transform).
+        // This leaves its painted clip unchanged and avoids mistaking the
+        // recording zoom for a CSS scale when capturing SourceGraphic.
+        for command in &mut recording.commands {
+            if let anyrender::recording::RenderCommand::PushLayer(layer) = command
+                && layer.filter.is_some()
+            {
+                layer.clip.apply_affine(Affine::scale(visual_zoom));
+                layer.transform *= Affine::scale(document.viewport().scale_f64());
+            }
+        }
+    }
     // Both ordinary and complete recordings can exhaust the pinned painter's
     // cumulative layer cap. It emits 1,025 managed pushes, then silently drops
     // later clips or effects. Reject at the sentinel push, conservatively
@@ -616,6 +634,7 @@ pub(super) fn prepare_scene(
                     command,
                     anyrender::recording::RenderCommand::PushLayer(_)
                         | anyrender::recording::RenderCommand::PushClipLayer(_)
+                        | anyrender::recording::RenderCommand::PushMaskLayer(_)
                 )
             })
             .nth(MAX_RECORDING_LAYERS)
@@ -669,7 +688,7 @@ mod tests {
             },
         );
         document.set_incremental_layout(true);
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         document
     }
 
@@ -733,6 +752,7 @@ mod tests {
                         peniko::Color::from_rgb8(255, 0, 0),
                         None,
                         &rect,
+                        anyrender::AntiAliasing::Enabled,
                     );
                 },
                 width,
@@ -769,10 +789,12 @@ mod tests {
                 |target| {
                     target.draw_box_shadow(
                         Affine::IDENTITY,
-                        rect,
+                        &rect.into(),
+                        kurbo::Vec2::ZERO,
+                        0.0,
+                        0.0,
                         peniko::Color::from_rgb8(0, 0, 255),
-                        0.0,
-                        0.0,
+                        anyrender::BoxShadowKind::OutsetUnclipped,
                     );
                 },
                 width,
@@ -877,7 +899,7 @@ mod tests {
             },
         );
         document.set_incremental_layout(true);
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let identities = IdentityRegistry::from_document(&document);
         CpuRenderSession::default()
             .render_document(
@@ -935,7 +957,7 @@ mod tests {
             },
             style,
         );
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let second = render(&mut session, &mut document, &identities, false)
             .unwrap()
             .unwrap();
@@ -966,6 +988,77 @@ mod tests {
     }
 
     #[test]
+    fn hidpi_document_and_logical_recording_apply_surface_scale_only_once() {
+        let html = "<!doctype html><style>html,body{margin:0;background:transparent}
+            div{position:absolute;left:8px;top:8px;width:16px;height:12px;
+                transform:translateX(8px);background:red;filter:brightness(0.5)}
+            </style><div></div>";
+        for (scale, numerator) in [(1.25, 150), (2.0, 240)] {
+            let (width, height) = (100 * numerator / 120, 60 * numerator / 120);
+            let control = render_html_scaled(html, 100, 60, width, height, numerator, 120);
+            let mut document = test_document(html);
+            document.set_viewport(Viewport::new(width, height, scale, ColorScheme::Dark));
+            document.resolve_at_time_origin();
+            let identities = IdentityRegistry::from_document(&document);
+            let frame = CpuRenderSession::default()
+                .render_document(
+                    &mut document,
+                    &identities,
+                    ExperimentalDocumentIdentity { serial: 9 },
+                    ViewportSpec {
+                        logical_width: 100,
+                        logical_height: 60,
+                        scale_factor: scale,
+                        ..ViewportSpec::default()
+                    },
+                    RenderSurfaceId {
+                        instance: 1,
+                        generation: 1,
+                    },
+                    width,
+                    height,
+                    numerator,
+                    120,
+                    FrameReasonSet::new(),
+                    true,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                pixel(
+                    &frame,
+                    width as usize,
+                    (20.0 * scale) as usize,
+                    (12.0 * scale) as usize
+                )[3],
+                255
+            );
+            assert!(
+                control.pixels == frame.pixels,
+                "content must not be double-scaled at {scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn mask_only_style_change_damages_the_retained_group() {
+        assert_group_damage(
+            "section {mask-image:linear-gradient(black,black)}",
+            "section",
+            "mask-image:linear-gradient(transparent,transparent)",
+        );
+    }
+
+    #[test]
+    fn single_axis_overflow_clip_preserves_visible_orthogonal_content() {
+        assert_group_damage(
+            "section {overflow-x:clip;overflow-y:visible} div {position:relative;top:24px}",
+            "div",
+            "background:blue",
+        );
+    }
+
+    #[test]
     fn hidden_paint_ancestor_does_not_expose_unpainted_control_hits() {
         let mut document = test_document(
             "<!doctype html><style>
@@ -992,7 +1085,7 @@ mod tests {
             },
             "visibility:visible",
         );
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let visible = render(&mut session, &mut document, &identities, false)
             .unwrap()
             .unwrap();
@@ -1085,7 +1178,7 @@ mod tests {
             },
         );
         document.set_incremental_layout(true);
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let identities = IdentityRegistry::from_document(&document);
         let frame = CpuRenderSession::default()
             .render_document(
@@ -1290,7 +1383,7 @@ mod tests {
             },
         );
         document.set_incremental_layout(true);
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let identities = IdentityRegistry::from_document(&document);
         let mut session = CpuRenderSession::default();
         let first = session
@@ -1378,7 +1471,7 @@ mod tests {
             },
         );
         document.set_incremental_layout(true);
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let identities = IdentityRegistry::from_document(&document);
         let mut session = CpuRenderSession::default();
         let render = |session: &mut CpuRenderSession, document: &mut HtmlDocument| {
@@ -1511,7 +1604,7 @@ mod tests {
             },
         );
         document.set_incremental_layout(true);
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let identities = IdentityRegistry::from_document(&document);
         let mut session = CpuRenderSession::default();
         let frame = session
@@ -1661,7 +1754,7 @@ mod tests {
             },
         );
         document.set_incremental_layout(true);
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let identities = IdentityRegistry::from_document(&document);
         let error = CpuRenderSession::default()
             .render_document(
@@ -1706,7 +1799,7 @@ mod tests {
             },
         );
         document.set_incremental_layout(true);
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let identities = IdentityRegistry::from_document(&document);
         let mut session = CpuRenderSession::default();
         let identity_started = Instant::now();
@@ -1751,7 +1844,7 @@ mod tests {
             },
             "background:#402010;filter:invert(1)",
         );
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let allocation_started = Instant::now();
         let changed = session
             .render_document(
@@ -1855,7 +1948,7 @@ mod tests {
                 },
             );
             document.set_incremental_layout(true);
-            document.resolve(0.0);
+            document.resolve_at_time_origin();
             document
         }
 
@@ -1931,7 +2024,7 @@ mod tests {
                 },
             );
             document.set_incremental_layout(true);
-            document.resolve(0.0);
+            document.resolve_at_time_origin();
             let identities = IdentityRegistry::from_document(&document);
             let frame = CpuRenderSession::default()
                 .render_document(
@@ -1995,7 +2088,7 @@ mod tests {
             .unwrap()
             .id;
         document.mutate().set_node_text(text, "updated");
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let updated = render(&mut session, &mut document, &identities, false)
             .unwrap()
             .unwrap();
@@ -2167,7 +2260,7 @@ mod tests {
         let copy = document.query_selector("#copy").unwrap().unwrap();
         let text = document.get_node(copy).unwrap().children[0];
         document.mutate().set_node_text(text, "measurement");
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let started = Instant::now();
         let update = render(&mut session, &mut document, &identities, false)
             .unwrap()

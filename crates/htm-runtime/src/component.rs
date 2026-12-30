@@ -2015,14 +2015,15 @@ impl PreparedDocument {
         let mut document = HtmlDocument::from_html("", config);
         self.standalone_images
             .install(&mut document, base.as_deref())?;
-        document.mutate().remove_and_drop_all_children(0);
+        let root = document.root_node().id;
+        document.mutate().remove_and_drop_all_children(root);
         let mut state = InstantiationState {
             catalog,
             resources,
             prepared_resource_origins: &self.resource_reference_origins,
             generation,
             document_serial,
-            style_ownership: StyleOwnership::new(generation, document_serial, 0),
+            style_ownership: StyleOwnership::new(generation, document_serial, root),
             instances: Vec::with_capacity(self.stats.component_instances),
             descendants: Vec::new(),
             input_consumers: Vec::new(),
@@ -2050,7 +2051,30 @@ impl PreparedDocument {
             &[],
             &mut state,
         )?;
-        document.mutate().append_children(0, &children);
+        document.mutate().append_children(root, &children);
+        // Insertion runs Blitz's image loader, which clears an image without a
+        // URL. Attach the validated, caller-owned pixels only once the complete
+        // subtree is connected. Never synthesize a URL for a capability.
+        for usage in &state.resource_usages {
+            let image_data = match usage.source().as_ref() {
+                crate::ComponentResourceSource::Raster(source) => {
+                    ImageData::Raster(RasterImageData::new(
+                        source.width(),
+                        source.height(),
+                        Arc::clone(source.rgba8()),
+                    ))
+                }
+                crate::ComponentResourceSource::Svg(source) => ImageData::Svg(SvgImageData {
+                    tree: Arc::clone(source.tree()),
+                    intrinsic_dimensions: source.intrinsic_dimensions(),
+                }),
+            };
+            document
+                .get_node_mut(usage.node_slot())
+                .and_then(blitz_dom::node::Node::element_data_mut)
+                .expect("created image node remains an element")
+                .special_data = SpecialElementData::Image(Box::new(image_data));
+        }
         state
             .style_ownership
             .validate_complete(&document)
@@ -2241,7 +2265,7 @@ pub struct ProjectedNodeProvenance {
     caller: SlotProjectionSource,
     caller_source_ordinal: u32,
     projected_node_ordinal: u32,
-    dom_slot: usize,
+    dom_slot: blitz_dom::NodeId,
     dom_slot_generation: u64,
 }
 
@@ -2262,7 +2286,7 @@ impl ProjectedNodeProvenance {
         self.projected_node_ordinal
     }
 
-    pub fn dom_slot(&self) -> usize {
+    pub fn dom_slot(&self) -> blitz_dom::NodeId {
         self.dom_slot
     }
 
@@ -2276,7 +2300,7 @@ pub struct ComponentFallbackNodeProvenance {
     projection_id: ComponentSlotProjectionId,
     instance_id: ComponentInstanceId,
     fallback_source_ordinal: u32,
-    dom_slot: usize,
+    dom_slot: blitz_dom::NodeId,
     dom_slot_generation: u64,
 }
 
@@ -2293,7 +2317,7 @@ impl ComponentFallbackNodeProvenance {
         self.fallback_source_ordinal
     }
 
-    pub fn dom_slot(&self) -> usize {
+    pub fn dom_slot(&self) -> blitz_dom::NodeId {
         self.dom_slot
     }
 
@@ -2308,7 +2332,7 @@ pub struct ComponentInstanceRecord {
     definition_id: ComponentDefinitionId,
     reference: ComponentReference,
     logical_path: String,
-    top_level_slots: Arc<[usize]>,
+    top_level_slots: Arc<[blitz_dom::NodeId]>,
     inputs: ResolvedComponentInputs,
     item_prototype: bool,
 }
@@ -2330,7 +2354,7 @@ impl ComponentInstanceRecord {
         &self.logical_path
     }
 
-    pub fn top_level_slots(&self) -> &[usize] {
+    pub fn top_level_slots(&self) -> &[blitz_dom::NodeId] {
         &self.top_level_slots
     }
 
@@ -2356,7 +2380,7 @@ impl ComponentInstanceRecord {
 pub struct ComponentDescendantProvenance {
     instance_id: ComponentInstanceId,
     template_source_ordinal: u32,
-    dom_slot: usize,
+    dom_slot: blitz_dom::NodeId,
     dom_slot_generation: u64,
 }
 
@@ -2369,7 +2393,7 @@ impl ComponentDescendantProvenance {
         self.template_source_ordinal
     }
 
-    pub fn dom_slot(&self) -> usize {
+    pub fn dom_slot(&self) -> blitz_dom::NodeId {
         self.dom_slot
     }
 
@@ -2394,7 +2418,7 @@ impl ComponentDescendantProvenance {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComponentInputConsumerRecord {
     instance_id: ComponentInstanceId,
-    node_slot: usize,
+    node_slot: blitz_dom::NodeId,
     template_source_ordinal: u32,
     kind: ComponentInputConsumerKind,
     input: ComponentInputName,
@@ -2407,7 +2431,7 @@ pub struct ComponentInputConsumerRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComponentActionConsumerRecord {
     instance_id: ComponentInstanceId,
-    node_slot: usize,
+    node_slot: blitz_dom::NodeId,
     template_source_ordinal: u32,
     input: ComponentInputName,
     action_reference: Arc<ComponentActionReferenceValue>,
@@ -2418,7 +2442,7 @@ impl ComponentActionConsumerRecord {
     pub fn instance_id(&self) -> &ComponentInstanceId {
         &self.instance_id
     }
-    pub fn node_slot(&self) -> usize {
+    pub fn node_slot(&self) -> blitz_dom::NodeId {
         self.node_slot
     }
     pub fn template_source_ordinal(&self) -> u32 {
@@ -2440,7 +2464,7 @@ impl ComponentInputConsumerRecord {
         &self.instance_id
     }
 
-    pub fn node_slot(&self) -> usize {
+    pub fn node_slot(&self) -> blitz_dom::NodeId {
         self.node_slot
     }
 
@@ -2873,7 +2897,7 @@ pub(crate) fn parse_component_source(
     // admit the repaired markup as two independent standalone authorities.
     let open = Cell::new(false);
     let check = |tag: &html5ever::tokenizer::Tag, _: std::ops::Range<usize>| {
-        if tag.name.as_ref() == TEMPLATE_ELEMENT && open.get() {
+        if tag.name.as_str() == TEMPLATE_ELEMENT && open.get() {
             return Err(component_error(
                 PackageErrorKind::ComponentActionReferenceConsumerMalformed,
                 owner,
@@ -2881,7 +2905,7 @@ pub(crate) fn parse_component_source(
                 "close the library widget button before </template>",
             ));
         }
-        if tag.name.as_ref() == "button" {
+        if tag.name.as_str() == "button" {
             let opening = tag.kind == TagKind::StartTag;
             if open.replace(opening) == opening || tag.self_closing {
                 return Err(component_error(
@@ -2936,11 +2960,11 @@ pub(crate) fn parse_component_source(
             .get_node(child)
             .expect("body child remains live during source validation");
         match &node.data {
-            NodeData::Comment => {}
+            NodeData::Comment { .. } => {}
             NodeData::Text(text) if text.content.chars().all(char::is_whitespace) => {}
             NodeData::Element(element)
-                if in_head && matches!(element.name.local.as_ref(), "meta" | "title") => {}
-            NodeData::Element(element) if element.name.local.as_ref() == TEMPLATE_ELEMENT => {
+                if in_head && matches!(element.name.local.as_str(), "meta" | "title") => {}
+            NodeData::Element(element) if element.name.local.as_str() == TEMPLATE_ELEMENT => {
                 if element.attrs().len() != 1 {
                     return Err(component_error(
                         PackageErrorKind::InvalidComponentExport,
@@ -3018,7 +3042,7 @@ pub(crate) struct InlineDefinitionMetadata<'a> {
 
 pub(crate) fn normalize_definition(
     document: &HtmlDocument,
-    children: &[usize],
+    children: &[blitz_dom::NodeId],
     owner: &PackageId,
     logical_source: &str,
     name: &ComponentName,
@@ -3186,7 +3210,7 @@ pub(crate) fn build_component_catalog(
     })
 }
 
-type WidgetSites = BTreeMap<usize, crate::package::WidgetCallSite>;
+type WidgetSites = BTreeMap<blitz_dom::NodeId, crate::package::WidgetCallSite>;
 
 pub(crate) struct RootSurfaceAssignmentContext<'a> {
     controls: Option<&'a mut crate::package::StandaloneControls>,
@@ -3195,7 +3219,7 @@ pub(crate) struct RootSurfaceAssignmentContext<'a> {
     resources: &'a [ComponentResourceDeclaration],
     state_references: &'a [Arc<SurfaceStateReferenceAuthorization>],
     action_references: &'a [Arc<SurfaceActionReferenceAuthorization>],
-    body_child: Option<usize>,
+    body_child: Option<blitz_dom::NodeId>,
 }
 
 impl<'a> RootSurfaceAssignmentContext<'a> {
@@ -3223,7 +3247,7 @@ impl<'a> RootSurfaceAssignmentContext<'a> {
         resources: &'a [ComponentResourceDeclaration],
         state_references: &'a [Arc<SurfaceStateReferenceAuthorization>],
         action_references: &'a [Arc<SurfaceActionReferenceAuthorization>],
-        body_child: Option<usize>,
+        body_child: Option<blitz_dom::NodeId>,
         sites: &'a WidgetSites,
         controls: &'a mut crate::package::StandaloneControls,
     ) -> Self {
@@ -3323,7 +3347,7 @@ pub(crate) fn prepare_parsed_root_document(
         body_child: surface.body_child,
     };
     let nodes = document
-        .get_node(0)
+        .get_node(document.root_node().id)
         .expect("Blitz document root exists")
         .children
         .iter()
@@ -3367,7 +3391,7 @@ struct RootNormalizationState {
     ordinal: u32,
     inside_template: bool,
     inside_peak_monitor: bool,
-    pipewire_node_root: Option<usize>,
+    pipewire_node_root: Option<blitz_dom::NodeId>,
     has_component_repeat_prototypes: bool,
 }
 
@@ -3404,7 +3428,7 @@ struct RootNormalizationContext<'a> {
     surface_resources: &'a [ComponentResourceDeclaration],
     surface_state_references: &'a [Arc<SurfaceStateReferenceAuthorization>],
     surface_action_references: &'a [Arc<SurfaceActionReferenceAuthorization>],
-    body_child: Option<usize>,
+    body_child: Option<blitz_dom::NodeId>,
 }
 
 #[derive(Clone, Copy)]
@@ -3428,7 +3452,7 @@ enum ComponentContentMode {
 
 fn normalize_component_node(
     document: &HtmlDocument,
-    slot: usize,
+    slot: blitz_dom::NodeId,
     context: ComponentNormalizationContext<'_>,
     ordinal: &mut u32,
     count: &mut usize,
@@ -3462,15 +3486,15 @@ fn normalize_component_node(
             value: text.content.clone(),
             source_ordinal,
         }),
-        NodeData::Comment => Ok(UnresolvedTemplateNode::Comment { source_ordinal }),
-        NodeData::Document | NodeData::AnonymousBlock(_) => Err(component_error(
+        NodeData::Comment { .. } => Ok(UnresolvedTemplateNode::Comment { source_ordinal }),
+        NodeData::Document(_) | NodeData::AnonymousBlock(_) => Err(component_error(
             PackageErrorKind::ComponentSourceParse,
             owner,
             logical_source,
             format!("component `{definition_name}` contains an unsupported parser node"),
         )),
         NodeData::Element(element) => {
-            let tag = element.name.local.as_ref();
+            let tag = element.name.local.as_str();
             if matches!(
                 mode,
                 ComponentContentMode::InvocationDirect | ComponentContentMode::InvocationNested
@@ -3785,7 +3809,7 @@ fn normalize_component_node(
 
 fn normalize_root_node(
     document: &HtmlDocument,
-    slot: usize,
+    slot: blitz_dom::NodeId,
     context: RootNormalizationContext<'_>,
     state: &mut RootNormalizationState,
     mode: RootContentMode,
@@ -3810,15 +3834,15 @@ fn normalize_root_node(
             value: text.content.clone(),
             source_ordinal,
         }),
-        NodeData::Comment => Ok(ComponentTemplateNode::Comment { source_ordinal }),
-        NodeData::Document | NodeData::AnonymousBlock(_) => Err(component_error(
+        NodeData::Comment { .. } => Ok(ComponentTemplateNode::Comment { source_ordinal }),
+        NodeData::Document(_) | NodeData::AnonymousBlock(_) => Err(component_error(
             PackageErrorKind::EntryDocument,
             owner.id(),
             logical_path,
             "root document contains an unsupported parser node",
         )),
         NodeData::Element(element) => {
-            let tag = element.name.local.as_ref();
+            let tag = element.name.local.as_str();
             if tag == SLOT_ELEMENT {
                 return Err(component_error(
                     PackageErrorKind::ComponentSlotOutsideDefinition,
@@ -4028,7 +4052,7 @@ fn normalize_root_node(
                     _ => return None,
                 };
                 let element = document.get_node(root)?.element_data()?;
-                (element.name.local.as_ref() == USE_ELEMENT).then_some((root, source))
+                (element.name.local.as_str() == USE_ELEMENT).then_some((root, source))
             });
             if tag == TEMPLATE_ELEMENT || repeat {
                 state.inside_template = true;
@@ -4062,9 +4086,9 @@ fn normalize_root_node(
                             .and_then(|n| n.element_data())
                             .is_some_and(|el| {
                                 matches!(
-                                    el.name.local.as_ref(),
+                                    el.name.local.as_str(),
                                     TEMPLATE_ELEMENT | "htm-resource" | "htm-state" | "htm-action"
-                                ) || (el.name.local.as_ref() == "link"
+                                ) || (el.name.local.as_str() == "link"
                                     && element_attr(el, "data-htm-alias").is_some())
                             }))
                 })
@@ -4103,7 +4127,10 @@ fn normalize_root_node(
     }
 }
 
-fn single_repeat_element_root(document: &HtmlDocument, children: &[usize]) -> Option<usize> {
+fn single_repeat_element_root(
+    document: &HtmlDocument,
+    children: &[blitz_dom::NodeId],
+) -> Option<blitz_dom::NodeId> {
     let mut roots = children
         .iter()
         .copied()
@@ -4113,13 +4140,13 @@ fn single_repeat_element_root(document: &HtmlDocument, children: &[usize]) -> Op
         .then_some(root)
 }
 
-fn ignorable_root_repeat_node(document: &HtmlDocument, slot: usize) -> bool {
+fn ignorable_root_repeat_node(document: &HtmlDocument, slot: blitz_dom::NodeId) -> bool {
     match &document
         .get_node(slot)
         .expect("repeat source node exists")
         .data
     {
-        NodeData::Comment => true,
+        NodeData::Comment { .. } => true,
         NodeData::Text(text) => text.content.trim().is_empty(),
         _ => false,
     }
@@ -4135,7 +4162,7 @@ fn ignorable_item_definition_node(node: &ComponentTemplateNode) -> bool {
 
 fn validate_item_prototype(
     document: &HtmlDocument,
-    invocation_children: &[usize],
+    invocation_children: &[blitz_dom::NodeId],
     definition: &ComponentDefinition,
     owner: &PackageId,
     logical_path: &str,
@@ -4186,7 +4213,7 @@ fn validate_item_prototype(
 
 fn normalize_component_invocation_child(
     document: &HtmlDocument,
-    slot: usize,
+    slot: blitz_dom::NodeId,
     context: ComponentNormalizationContext<'_>,
     ordinal: &mut u32,
     count: &mut usize,
@@ -4207,7 +4234,7 @@ fn normalize_component_invocation_child(
 
 fn normalize_root_invocation_child(
     document: &HtmlDocument,
-    slot: usize,
+    slot: blitz_dom::NodeId,
     context: RootNormalizationContext<'_>,
     state: &mut RootNormalizationState,
 ) -> Result<ComponentInvocationChild, PackageLoadError> {
@@ -4229,7 +4256,7 @@ fn normalize_root_invocation_child(
 
 fn invocation_child_slot_name(
     document: &HtmlDocument,
-    slot: usize,
+    slot: blitz_dom::NodeId,
     owner: &PackageId,
     logical_source: &str,
 ) -> Result<ComponentSlotName, PackageLoadError> {
@@ -4264,12 +4291,12 @@ pub(crate) fn parse_slot_element_name(
     inline: bool,
 ) -> Result<ComponentSlotName, PackageLoadError> {
     let mut attrs = element.attrs().iter().filter(|a| {
-        !(inline && a.name.local.as_ref() == "data-htm-required" && a.value.is_empty())
+        !(inline && a.name.local.as_str() == "data-htm-required" && a.value.is_empty())
     });
     let Some(attr) = attrs.next() else {
         return Ok(ComponentSlotName::Default);
     };
-    if attrs.next().is_some() || attr.name.local.as_ref() != "name" {
+    if attrs.next().is_some() || attr.name.local.as_str() != "name" {
         return Err(component_error(
             PackageErrorKind::ComponentSlotAttributesUnsupported,
             owner,
@@ -4294,7 +4321,7 @@ fn attributes_without_slot(element: &blitz_dom::ElementData) -> Vec<Attribute> {
     element
         .attrs()
         .iter()
-        .filter(|attribute| attribute.name.local.as_ref() != "slot")
+        .filter(|attribute| attribute.name.local.as_str() != "slot")
         .cloned()
         .collect()
 }
@@ -4303,7 +4330,7 @@ fn attributes_without_slot_and_src(element: &blitz_dom::ElementData) -> Vec<Attr
     element
         .attrs()
         .iter()
-        .filter(|attribute| !matches!(attribute.name.local.as_ref(), "slot" | "src" | "srcset"))
+        .filter(|attribute| !matches!(attribute.name.local.as_str(), "slot" | "src" | "srcset"))
         .cloned()
         .collect()
 }
@@ -4412,7 +4439,7 @@ fn validate_component_action_consumer(
         return Ok(None);
     }
     let error = |kind, message: String| component_error(kind, owner, logical_source, message);
-    if element.name.ns != ns!(html) || element.name.local.as_ref() != "button" {
+    if element.name.ns != ns!(html) || element.name.local.as_str() != "button" {
         return Err(error(
             PackageErrorKind::ComponentActionReferenceConsumerMalformed,
             "component action-button requires an ordinary HTML button".into(),
@@ -4538,7 +4565,7 @@ fn validate_component_input_consumer(
             ));
         }
     };
-    let tag = element.name.local.as_ref();
+    let tag = element.name.local.as_str();
     if !allowed_tags.contains(&tag) {
         return Err(component_error(
             PackageErrorKind::ComponentInputConsumerTypeMismatch,
@@ -4563,7 +4590,7 @@ fn validate_component_input_consumer(
         ));
     }
     for attribute in element.attrs() {
-        let name = attribute.name.local.as_ref();
+        let name = attribute.name.local.as_str();
         let allowed = match kind {
             ComponentInputConsumerKind::StateValue => {
                 matches!(name, BUILTIN_ATTRIBUTE | BIND_ATTRIBUTE | FORMAT_ATTRIBUTE)
@@ -4723,7 +4750,7 @@ fn validate_static_component_element(
     allow_slot_routing: bool,
     allowed_attributes: &[&str],
 ) -> Result<(), PackageLoadError> {
-    let tag = element.name.local.as_ref();
+    let tag = element.name.local.as_str();
     if matches!(
         tag,
         "script"
@@ -4762,7 +4789,7 @@ fn validate_static_component_element(
         ));
     }
     for attribute in element.attrs() {
-        let name = attribute.name.local.as_ref();
+        let name = attribute.name.local.as_str();
         let value = attribute.value.as_str();
         if name == "slot" && !allow_slot_routing {
             return Err(component_error(
@@ -4892,7 +4919,7 @@ fn validate_use_element(
         .attrs()
         .iter()
         .filter(|attribute| {
-            let name = attribute.name.local.as_ref();
+            let name = attribute.name.local.as_str();
             name != "component" && !(allow_slot_routing && name == "slot")
         })
         .count();
@@ -4910,7 +4937,7 @@ fn validate_use_element(
     let mut supplied_names = BTreeSet::new();
     let mut literal_bytes = 0usize;
     for attribute in element.attrs() {
-        let attribute_name = attribute.name.local.as_ref();
+        let attribute_name = attribute.name.local.as_str();
         if attribute_name == "component" || (allow_slot_routing && attribute_name == "slot") {
             continue;
         }
@@ -5094,7 +5121,7 @@ impl<'a> ComponentSemanticEncoder<'a> {
 
     fn qualified_name(&mut self, name: &QualName) {
         self.field(name.ns.as_ref());
-        self.field(name.local.as_ref());
+        self.field(name.local.as_str());
         self.field(name.prefix.as_ref().map_or("", |prefix| prefix.as_ref()));
     }
 
@@ -6712,7 +6739,7 @@ fn validate_prepared_expansion(
                     | ComponentTemplateNode::InputConsumer {
                         attributes, name, ..
                     } => {
-                        let button = name.local.as_ref() == "button";
+                        let button = name.local.as_str() == "button";
                         if button && (context.inside_button || context.projected) {
                             return Err(PackageLoadError::new(
                                 PackageErrorKind::ComponentActionReferenceConsumerMalformed,
@@ -6721,7 +6748,7 @@ fn validate_prepared_expansion(
                         }
                         context.inside_button |= button;
                         context.inactive |=
-                            attributes.iter().any(|a| match a.name.local.as_ref() {
+                            attributes.iter().any(|a| match a.name.local.as_str() {
                                 "hidden" | "inert" => true,
                                 "disabled" => button,
                                 _ => false,
@@ -7081,7 +7108,7 @@ fn instantiate_nodes(
     placement: Option<ProjectionPlacement<'_>>,
     invocation_path: &[u32],
     state: &mut InstantiationState<'_>,
-) -> Result<Vec<usize>, PackageLoadError> {
+) -> Result<Vec<blitz_dom::NodeId>, PackageLoadError> {
     let mut created = Vec::new();
     for node in nodes {
         match node {
@@ -7196,7 +7223,7 @@ fn instantiate_nodes(
                 created.push(slot);
             }
             ComponentTemplateNode::Comment { source_ordinal } => {
-                let slot = document.mutate().create_comment_node();
+                let slot = document.mutate().create_comment_node("");
                 record_descendant(context.instance, *source_ordinal, slot, placement, state);
                 created.push(slot);
             }
@@ -7250,26 +7277,6 @@ fn instantiate_nodes(
                     QualName::new(None, ns!(html), LocalName::from("img")),
                     attributes.clone(),
                 );
-                let source = association.source();
-                let image_data = match source.as_ref() {
-                    crate::ComponentResourceSource::Raster(source) => {
-                        ImageData::Raster(RasterImageData::new(
-                            source.width(),
-                            source.height(),
-                            Arc::clone(source.rgba8()),
-                        ))
-                    }
-                    crate::ComponentResourceSource::Svg(source) => ImageData::Svg(SvgImageData {
-                        tree: Arc::clone(source.tree()),
-                        intrinsic_width: Some(source.width()),
-                        intrinsic_height: Some(source.height()),
-                    }),
-                };
-                document
-                    .get_node_mut(slot)
-                    .and_then(blitz_dom::node::Node::element_data_mut)
-                    .expect("created image node remains an element")
-                    .special_data = SpecialElementData::Image(Box::new(image_data));
                 record_descendant(context.instance, *source_ordinal, slot, placement, state);
                 state.resource_usages.push(ComponentResourceUsage::new(
                     state.generation,
@@ -7316,25 +7323,6 @@ fn instantiate_nodes(
                     QualName::new(None, ns!(html), LocalName::from("img")),
                     attributes.clone(),
                 );
-                let image_data = match value.source().as_ref() {
-                    crate::ComponentResourceSource::Raster(source) => {
-                        ImageData::Raster(RasterImageData::new(
-                            source.width(),
-                            source.height(),
-                            Arc::clone(source.rgba8()),
-                        ))
-                    }
-                    crate::ComponentResourceSource::Svg(source) => ImageData::Svg(SvgImageData {
-                        tree: Arc::clone(source.tree()),
-                        intrinsic_width: Some(source.width()),
-                        intrinsic_height: Some(source.height()),
-                    }),
-                };
-                document
-                    .get_node_mut(slot)
-                    .and_then(blitz_dom::node::Node::element_data_mut)
-                    .expect("created input image node remains an element")
-                    .special_data = SpecialElementData::Image(Box::new(image_data));
                 record_descendant(context.instance, *source_ordinal, slot, placement, state);
                 state
                     .resource_usages
@@ -7702,7 +7690,7 @@ fn materialize_component_input(
 fn set_template_attribute(attributes: &mut Vec<Attribute>, name: &str, value: &str) {
     if let Some(attribute) = attributes
         .iter_mut()
-        .find(|attribute| attribute.name.local.as_ref() == name)
+        .find(|attribute| attribute.name.local.as_str() == name)
     {
         attribute.value = value.into();
         return;
@@ -7720,7 +7708,7 @@ fn set_template_attribute(attributes: &mut Vec<Attribute>, name: &str, value: &s
 fn record_descendant(
     current_instance: Option<&ComponentInstanceId>,
     source_ordinal: u32,
-    slot: usize,
+    slot: blitz_dom::NodeId,
     placement: Option<ProjectionPlacement<'_>>,
     state: &mut InstantiationState<'_>,
 ) {
@@ -7778,13 +7766,13 @@ fn record_descendant(
     }
 }
 
-fn find_html_element(document: &HtmlDocument, local: &str) -> Option<usize> {
-    let mut stack = vec![0usize];
+fn find_html_element(document: &HtmlDocument, local: &str) -> Option<blitz_dom::NodeId> {
+    let mut stack = vec![document.root_node().id];
     while let Some(slot) = stack.pop() {
         let node = document.get_node(slot)?;
         if node
             .element_data()
-            .is_some_and(|element| element.name.local.as_ref() == local)
+            .is_some_and(|element| element.name.local.as_str() == local)
         {
             return Some(slot);
         }
@@ -7799,7 +7787,7 @@ fn find_html_element(document: &HtmlDocument, local: &str) -> Option<usize> {
 pub(crate) fn structural_document_config(base_url: &str) -> DocumentConfig {
     DocumentConfig {
         base_url: Some(base_url.to_owned()),
-        ua_stylesheets: Some(Vec::new()),
+        ua_stylesheets: Vec::new(),
         font_ctx: Some(blitz_dom::build_single_font_ctx(blitz_dom::BULLET_FONT)),
         style_threading: blitz_dom::StyleThreading::Sequential,
         ..Default::default()
@@ -7811,7 +7799,7 @@ pub(crate) fn validate_document_depth(
     owner: &PackageId,
     logical_source: &str,
 ) -> Result<(), PackageLoadError> {
-    let mut stack = vec![(0usize, 0usize)];
+    let mut stack = vec![(document.root_node().id, 0usize)];
     while let Some((slot, depth)) = stack.pop() {
         if depth > crate::adapter::MAX_DOM_DEPTH {
             return Err(component_error(
@@ -7835,7 +7823,7 @@ fn element_attr<'a>(element: &'a blitz_dom::ElementData, name: &str) -> Option<&
     element
         .attrs()
         .iter()
-        .find(|attribute| attribute.name.local.as_ref() == name)
+        .find(|attribute| attribute.name.local.as_str() == name)
         .map(|attribute| attribute.value.as_str())
 }
 
@@ -7939,7 +7927,7 @@ pub(crate) fn parse_checked_html(
                             .map_or(from, |offset| from + offset);
                         inspect(tag, start..end)
                     })
-                    .and_then(|()| validate_control_attribute_names(tag.name.as_ref(), &names))
+                    .and_then(|()| validate_control_attribute_names(tag.name.as_str(), &names))
                 {
                     *self.error.borrow_mut() = Some(error.at(self.logical_source));
                 }
@@ -7990,8 +7978,9 @@ pub(crate) fn parse_checked_html(
     let parse_base = crate::resource::LocalOnlyResourceProvider::virtual_document_url();
     let mut document = HtmlDocument::from_html("", structural_document_config(parse_base));
     {
+        let root = document.root_node().id;
         let mut mutator = document.mutate();
-        mutator.remove_and_drop_all_children(0);
+        mutator.remove_and_drop_all_children(root);
         let builder = TreeBuilder::new(
             DocumentHtmlParser::new(&mut mutator),
             TreeBuilderOpts {
@@ -8035,7 +8024,27 @@ pub(crate) fn parse_checked_html(
             structural_document_config(parse_base),
         ));
     }
+    attach_template_contents(&mut document);
     Ok(document)
+}
+
+pub(crate) fn attach_template_contents(document: &mut HtmlDocument) {
+    // html5ever now parses template contents into detached fragments. In HTMShell
+    // templates contain inert declarations or repeat prototypes, not shadow hosts.
+    // Restore lexical parentage here so token provenance, nesting limits and
+    // owner checks visit nested definitions too. Live trees use expansion.
+    let fragments: Vec<_> = document
+        .tree()
+        .iter()
+        .filter_map(|(id, node)| {
+            node.element_data()?
+                .template_contents
+                .map(|contents| (id, contents))
+        })
+        .collect();
+    for (template, contents) in fragments {
+        document.mutate().reparent_children(contents, template);
+    }
 }
 
 /// Read only a tokenizer-confirmed start tag. Attribute values are never

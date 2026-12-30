@@ -84,7 +84,7 @@ impl StyleOwnedNodeKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StyleOwnedNode {
-    dom_slot: usize,
+    dom_slot: blitz_dom::NodeId,
     dom_slot_generation: u64,
     owner: StyleOwnerId,
     kind: StyleOwnedNodeKind,
@@ -92,7 +92,7 @@ pub(crate) struct StyleOwnedNode {
 
 impl StyleOwnedNode {
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) const fn dom_slot(&self) -> usize {
+    pub(crate) const fn dom_slot(&self) -> blitz_dom::NodeId {
         self.dom_slot
     }
 
@@ -114,14 +114,14 @@ impl StyleOwnedNode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StyleOwnership {
     root_owner: StyleOwnerId,
-    nodes: BTreeMap<usize, StyleOwnedNode>,
+    nodes: BTreeMap<blitz_dom::NodeId, StyleOwnedNode>,
 }
 
 impl StyleOwnership {
     pub(crate) fn new(
         snapshot_generation: PackageSnapshotGeneration,
         document_serial: u64,
-        document_root_slot: usize,
+        document_root_slot: blitz_dom::NodeId,
     ) -> Self {
         let root_owner = StyleOwnerId::root(snapshot_generation, document_serial);
         let mut ownership = Self {
@@ -142,7 +142,7 @@ impl StyleOwnership {
 
     pub(crate) fn record(
         &mut self,
-        dom_slot: usize,
+        dom_slot: blitz_dom::NodeId,
         owner: StyleOwnerId,
         kind: StyleOwnedNodeKind,
     ) {
@@ -161,7 +161,7 @@ impl StyleOwnership {
         );
     }
 
-    pub(crate) fn node(&self, dom_slot: usize) -> Option<&StyleOwnedNode> {
+    pub(crate) fn node(&self, dom_slot: blitz_dom::NodeId) -> Option<&StyleOwnedNode> {
         self.nodes.get(&dom_slot)
     }
 
@@ -350,7 +350,7 @@ impl RepeatSelectorScopes {
     pub(crate) fn attach_row(
         &self,
         document: &mut HtmlDocument,
-        root: usize,
+        root: blitz_dom::NodeId,
         definition: &ComponentDefinitionId,
     ) -> Result<(), RuntimeError> {
         let Some(definitions) = &self.definitions else {
@@ -380,7 +380,7 @@ impl RepeatSelectorScopes {
     pub(crate) fn attach_inert_row(
         &self,
         document: &mut HtmlDocument,
-        root: usize,
+        root: blitz_dom::NodeId,
         definition: &ComponentDefinitionId,
     ) -> Result<(), RuntimeError> {
         let Some(definitions) = &self.definitions else {
@@ -400,7 +400,7 @@ impl RepeatSelectorScopes {
                     .parent
                     .and_then(|parent| document.get_node(parent))
                     .and_then(|parent| parent.element_data())
-                    .is_some_and(|element| element.name.local.as_ref() == "template")
+                    .is_some_and(|element| element.name.local.as_str() == "template")
         }) {
             return Err(RuntimeError::InvalidPackage(
                 "an inert row selector scope requires a component root under a template".into(),
@@ -417,7 +417,7 @@ impl RepeatSelectorScopes {
     pub(crate) fn preserve_contextual_marker_neighbors(
         &self,
         document: &mut HtmlDocument,
-        markers: &BTreeSet<usize>,
+        markers: &BTreeSet<blitz_dom::NodeId>,
     ) -> Result<(), RuntimeError> {
         if self.definitions.is_none() {
             return Ok(());
@@ -477,7 +477,7 @@ impl RepeatSelectorScopes {
 
     fn scope_row(
         document: &mut HtmlDocument,
-        root: usize,
+        root: blitz_dom::NodeId,
         scope: &SelectorScope,
     ) -> Result<(), RuntimeError> {
         let mut pending = vec![(
@@ -600,7 +600,7 @@ pub(crate) fn activate_style_ownership_with_repeat_scopes(
             .map_err(selector_scope_error)?;
     }
 
-    let mut elements_by_owner = BTreeMap::<StyleOwnerId, Vec<usize>>::new();
+    let mut elements_by_owner = BTreeMap::<StyleOwnerId, Vec<blitz_dom::NodeId>>::new();
     for slot in element_order {
         let owner = ownership.node(slot).ok_or_else(|| {
             RuntimeError::InvalidPackage(format!("element slot {slot} has no style owner"))
@@ -690,7 +690,7 @@ fn first_owned_element(
     document: &HtmlDocument,
     ownership: &StyleOwnership,
     owner: &StyleOwnerId,
-) -> Option<usize> {
+) -> Option<blitz_dom::NodeId> {
     element_slots_in_tree_order(document)
         .into_iter()
         .find(|slot| {
@@ -700,9 +700,9 @@ fn first_owned_element(
         })
 }
 
-fn element_slots_in_tree_order(document: &HtmlDocument) -> Vec<usize> {
+fn element_slots_in_tree_order(document: &HtmlDocument) -> Vec<blitz_dom::NodeId> {
     let mut result = Vec::new();
-    let mut stack = vec![0usize];
+    let mut stack = vec![document.root_node().id];
     while let Some(slot) = stack.pop() {
         let Some(node) = document.get_node(slot) else {
             continue;
@@ -718,10 +718,11 @@ fn element_slots_in_tree_order(document: &HtmlDocument) -> Vec<usize> {
 fn selector_relations(
     document: &HtmlDocument,
     ownership: &StyleOwnership,
-    element_order: &[usize],
-) -> Result<BTreeMap<usize, SelectorRelations>, RuntimeError> {
+    element_order: &[blitz_dom::NodeId],
+) -> Result<BTreeMap<blitz_dom::NodeId, SelectorRelations>, RuntimeError> {
     let mut parent_by_slot = BTreeMap::new();
-    let mut children = BTreeMap::<(StyleOwnerId, Option<usize>), Vec<usize>>::new();
+    let mut children =
+        BTreeMap::<(StyleOwnerId, Option<blitz_dom::NodeId>), Vec<blitz_dom::NodeId>>::new();
     for slot in element_order {
         let owned = ownership.node(*slot).ok_or_else(|| {
             RuntimeError::InvalidPackage(format!("element slot {slot} has no style owner"))
@@ -1091,7 +1092,7 @@ mod tests {
         StylesheetOwnerAssociation::new(owner, order, source)
     }
 
-    fn case_slots(document: &HtmlDocument, value: &str) -> Vec<usize> {
+    fn case_slots(document: &HtmlDocument, value: &str) -> Vec<blitz_dom::NodeId> {
         document
             .tree()
             .iter()
@@ -1101,7 +1102,7 @@ mod tests {
                         element
                             .attrs()
                             .iter()
-                            .find(|attribute| attribute.name.local.as_ref() == "data-case")
+                            .find(|attribute| attribute.name.local.as_str() == "data-case")
                     })
                     .is_some_and(|attribute| attribute.value.as_str() == value)
                     .then_some(slot)
@@ -1109,18 +1110,18 @@ mod tests {
             .collect()
     }
 
-    fn case_slot(document: &HtmlDocument, value: &str) -> usize {
+    fn case_slot(document: &HtmlDocument, value: &str) -> blitz_dom::NodeId {
         let slots = case_slots(document, value);
         assert_eq!(slots.len(), 1, "case {value} should identify one node");
         slots[0]
     }
 
-    fn center(document: &HtmlDocument, slot: usize) -> (f32, f32) {
+    fn center(document: &HtmlDocument, slot: blitz_dom::NodeId) -> (f32, f32) {
         let node = document.get_node(slot).unwrap();
         let position = node.absolute_position(0.0, 0.0);
         (
-            position.x + node.final_layout.size.width / 2.0,
-            position.y + node.final_layout.size.height / 2.0,
+            position.x + node.final_layout().size.width / 2.0,
+            position.y + node.final_layout().size.height / 2.0,
         )
     }
 
@@ -1132,7 +1133,7 @@ mod tests {
         )
     }
 
-    fn pixel(document: &HtmlDocument, pixels: &[u8], slot: usize) -> [u8; 4] {
+    fn pixel(document: &HtmlDocument, pixels: &[u8], slot: blitz_dom::NodeId) -> [u8; 4] {
         let (x, y) = center(document, slot);
         let index = (y as usize * WIDTH as usize + x as usize) * 4;
         [
@@ -1143,18 +1144,18 @@ mod tests {
         ]
     }
 
-    fn color(document: &HtmlDocument, slot: usize) -> String {
+    fn color(document: &HtmlDocument, slot: blitz_dom::NodeId) -> String {
         use style_traits::ToCss;
 
         document
             .get_node(slot)
             .unwrap()
             .primary_styles()
-            .map(|styles| styles.clone_color().to_css_string())
+            .map(|styles| styles.slow_clone_color().to_css_string())
             .unwrap()
     }
 
-    fn opacity(document: &HtmlDocument, slot: usize) -> f32 {
+    fn opacity(document: &HtmlDocument, slot: blitz_dom::NodeId) -> f32 {
         document
             .get_node(slot)
             .unwrap()
@@ -1233,11 +1234,19 @@ mod tests {
             &StyleActivationMode::OwnershipAware(styles),
         )
         .unwrap();
-        instantiated.document.resolve(0.0);
+        instantiated
+            .document
+            .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.0),
+            ));
         let interactive = case_slots(&instantiated.document, "interactive")[0];
         let (hover_x, hover_y) = center(&instantiated.document, interactive);
         assert!(instantiated.document.set_hover_to(hover_x, hover_y));
-        instantiated.document.resolve(0.1);
+        instantiated
+            .document
+            .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.1),
+            ));
 
         let identities = IdentityRegistry::from_document(&instantiated.document);
         let mut session = CpuRenderSession::default();
@@ -1447,7 +1456,11 @@ mod tests {
             &StyleActivationMode::OwnershipAware(styles),
         )
         .unwrap();
-        instantiated.document.resolve(0.0);
+        instantiated
+            .document
+            .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.0),
+            ));
 
         assert_eq!(evidence.parsed_stylesheets, 6);
         assert_eq!(evidence.stylesheet_associations, 7);
@@ -1542,7 +1555,11 @@ mod tests {
         let interactive = case_slots(&instantiated.document, "interactive");
         let (x, y) = center(&instantiated.document, interactive[0]);
         assert!(instantiated.document.set_hover_to(x, y));
-        instantiated.document.resolve(0.1);
+        instantiated
+            .document
+            .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.1),
+            ));
         let pixels = render(&mut instantiated.document);
         assert_eq!(
             pixel(&instantiated.document, &pixels, interactive[0]),
@@ -1553,7 +1570,11 @@ mod tests {
             [0, 0, 255, 255]
         );
         assert!(instantiated.document.active_node());
-        instantiated.document.resolve(0.2);
+        instantiated
+            .document
+            .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.2),
+            ));
         let pixels = render(&mut instantiated.document);
         assert_eq!(
             pixel(&instantiated.document, &pixels, interactive[0]),
@@ -1622,7 +1643,9 @@ mod tests {
         let anchor = case_slot(document, "marker");
         let prototype = case_slot(document, "prototype");
         let after = case_slot(document, "after");
-        document.resolve(0.0);
+        document.resolve_frame(blitz_traits::time::Timestamp::from_duration(
+            std::time::Duration::from_secs_f64(0.0),
+        ));
         let baseline = render(document);
         assert_eq!(pixel(document, &baseline, after), [64, 128, 192, 255]);
 
@@ -1632,8 +1655,10 @@ mod tests {
             document.mutate().insert_nodes_before(anchor, &[row]);
             row
         };
-        let check = |document: &mut HtmlDocument, rows: &[usize]| {
-            document.resolve(0.0);
+        let check = |document: &mut HtmlDocument, rows: &[blitz_dom::NodeId]| {
+            document.resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.0),
+            ));
             let pixels = render(document);
             assert_eq!(pixel(document, &pixels, after), [64, 128, 192, 255]);
             for &row in rows {
@@ -1749,8 +1774,10 @@ mod tests {
             document.mutate().insert_nodes_before(marker, &[clone]);
             clone
         };
-        let check = |document: &mut HtmlDocument, visible_rows: &[usize]| {
-            document.resolve(0.0);
+        let check = |document: &mut HtmlDocument, visible_rows: &[blitz_dom::NodeId]| {
+            document.resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.0),
+            ));
             let pixels = render(document);
             assert_eq!(pixel(document, &pixels, before), [64, 64, 32, 255]);
             assert_eq!(pixel(document, &pixels, after), [64, 128, 192, 255]);
@@ -1785,7 +1812,11 @@ mod tests {
             &StyleActivationMode::LegacyDocumentGlobal,
         )
         .unwrap();
-        baseline.document.resolve(0.0);
+        baseline
+            .document
+            .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.0),
+            ));
         let mut instantiated = instantiate(&fixture, 91);
         let evidence = activate_style_ownership(
             &mut instantiated.document,
@@ -1793,7 +1824,11 @@ mod tests {
             &StyleActivationMode::OwnershipAware(OwnedAuthorStyles::default()),
         )
         .unwrap();
-        instantiated.document.resolve(0.0);
+        instantiated
+            .document
+            .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.0),
+            ));
 
         assert_eq!(evidence.parsed_stylesheets, 0);
         assert_eq!(evidence.scope_definitions, 4);
@@ -1896,12 +1931,12 @@ mod tests {
                 .unwrap()
                 .primary_styles()
                 .unwrap();
-            assert_eq!(button.clone_background_color().to_css_string(), fill);
-            assert_eq!(button.clone_color().to_css_string(), ink);
-            assert_eq!(label.clone_color(), button.clone_color());
-            assert_eq!(button.clone_font_size().computed_size().px(), size);
-            assert_eq!(label.clone_font_size(), button.clone_font_size());
-            assert_eq!(label.clone_font_weight().to_css_string(), weight);
+            assert_eq!(button.slow_clone_background_color().to_css_string(), fill);
+            assert_eq!(button.slow_clone_color().to_css_string(), ink);
+            assert_eq!(label.slow_clone_color(), button.slow_clone_color());
+            assert_eq!(button.slow_clone_font_size().computed_size().px(), size);
+            assert_eq!(label.slow_clone_font_size(), button.slow_clone_font_size());
+            assert_eq!(label.slow_clone_font_weight().to_css_string(), weight);
         }
     }
 
@@ -1915,7 +1950,11 @@ mod tests {
             &StyleActivationMode::LegacyDocumentGlobal,
         )
         .unwrap();
-        instantiated.document.resolve(0.0);
+        instantiated
+            .document
+            .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.0),
+            ));
 
         assert_eq!(evidence, StyleActivationEvidence::default());
         let pixels = render(&mut instantiated.document);
@@ -1984,13 +2023,25 @@ mod tests {
             second.style_ownership.root_owner()
         );
         assert_ne!(first.document.id(), second.document.id());
-        first.document.resolve(0.0);
-        second.document.resolve(0.0);
+        first
+            .document
+            .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.0),
+            ));
+        second
+            .document
+            .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.0),
+            ));
         let first_interactive = case_slots(&first.document, "interactive")[0];
         let second_interactive = case_slots(&second.document, "interactive")[0];
         let (x, y) = center(&first.document, first_interactive);
         assert!(first.document.set_hover_to(x, y));
-        first.document.resolve(0.1);
+        first
+            .document
+            .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.1),
+            ));
         let first_pixels = render(&mut first.document);
         let second_pixels = render(&mut second.document);
         assert_eq!(
@@ -2040,7 +2091,11 @@ mod tests {
             &StyleActivationMode::OwnershipAware(OwnedAuthorStyles::default()),
         )
         .unwrap();
-        instantiated.document.resolve(0.0);
+        instantiated
+            .document
+            .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.0),
+            ));
 
         assert_eq!(instantiated.instances.len(), 32);
         assert_eq!(evidence.scope_definitions, 32);
@@ -2122,7 +2177,11 @@ mod tests {
             &StyleActivationMode::OwnershipAware(styles),
         )
         .unwrap();
-        instantiated.document.resolve(0.0);
+        instantiated
+            .document
+            .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                std::time::Duration::from_secs_f64(0.0),
+            ));
         assert_eq!(evidence.parsed_stylesheets, 1);
         assert_eq!(evidence.stylesheet_associations, 1);
         assert_eq!(evidence.scope_definitions, 1);
@@ -2147,9 +2206,17 @@ mod tests {
             let (x, y) = center(&instantiated.document, target);
             instantiated.document.clear_hover();
             instantiated.document.set_hover_to(x, y);
-            instantiated.document.resolve(cycle as f64);
+            instantiated
+                .document
+                .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                    std::time::Duration::from_secs_f64(cycle as f64),
+                ));
             instantiated.document.active_node();
-            instantiated.document.resolve(cycle as f64 + 0.25);
+            instantiated
+                .document
+                .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                    std::time::Duration::from_secs_f64(cycle as f64 + 0.25),
+                ));
             instantiated.document.unactive_node();
         }
         let interaction_elapsed = interaction_started.elapsed();

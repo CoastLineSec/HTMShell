@@ -47,7 +47,7 @@ impl Markup {
     }
 
     pub(super) fn start(&mut self, tag: &Tag, start: usize) -> Result<(), PackageLoadError> {
-        let name = tag.name.as_ref();
+        let name = tag.name.as_str();
         let Some(kind) = directive(name) else {
             if name == "style" && self.in_template() {
                 self.tags.push(AuthoredTag {
@@ -112,7 +112,7 @@ impl Markup {
             }
             "htm-use" => {
                 for attribute in &tag.attrs {
-                    let key = attribute.name.local.as_ref();
+                    let key = attribute.name.local.as_str();
                     if !matches!(key, "component" | "slot") && !key.starts_with("input-") {
                         return Err(invalid(format!(
                             "remove `{key}`: htm-use accepts component, input-* and slot; style an enclosing element instead"
@@ -178,7 +178,7 @@ impl CallSite {
 pub(super) struct Widgets {
     pub exports: Vec<ComponentExport>,
     pub definitions: Vec<UnresolvedComponentDefinition>,
-    pub sites: BTreeMap<usize, CallSite>,
+    pub sites: BTreeMap<blitz_dom::NodeId, CallSite>,
     sheets: Vec<Arc<ComponentStylesheetSource>>,
     associations: Vec<ComponentStylesheetAssociation>,
     image_count: usize,
@@ -244,11 +244,11 @@ impl Markup {
         let mut calls = Vec::new();
         let mut previous = 0;
         let (mut line, mut column) = (1, 1);
-        let mut stack = vec![(0, false, false, false)];
+        let mut stack = vec![(document.root_node().id, false, false, false)];
         while let Some((id, mut definition, mut button, mut projected)) = stack.pop() {
             let node = document.get_node(id).expect("parsed node");
             if let Some(e) = node.element_data() {
-                let tag = e.name.local.as_ref();
+                let tag = e.name.local.as_str();
                 let input_src = if definition && tag == "img" {
                     typed_image_src(e)
                 } else {
@@ -396,7 +396,7 @@ struct Entry<'a> {
     source: &'a str,
     path: &'a str,
     owner: &'a PackageId,
-    offsets: BTreeMap<usize, usize>,
+    offsets: BTreeMap<blitz_dom::NodeId, usize>,
 }
 
 fn input(e: &ElementData) -> Result<ComponentInputDeclaration, PackageLoadError> {
@@ -405,7 +405,7 @@ fn input(e: &ElementData) -> Result<ComponentInputDeclaration, PackageLoadError>
     )?;
     let ty = ComponentInputType::parse(attr(e, "type").unwrap_or("string"))?;
     for attribute in e.attrs() {
-        let key = attribute.name.local.as_ref();
+        let key = attribute.name.local.as_str();
         if !matches!(
             key,
             "name" | "type" | "required" | "default" | "resource-types" | "value-type"
@@ -529,7 +529,7 @@ impl Widgets {
     fn declare(
         &mut self,
         entry: &Entry<'_>,
-        template: usize,
+        template: blitz_dom::NodeId,
         name: &ComponentName,
         images: &mut images::Requests,
     ) -> Result<(), PackageLoadError> {
@@ -541,7 +541,7 @@ impl Widgets {
         let mut declaration_nodes = 0;
         for &id in &document.get_node(template).unwrap().children {
             let node = document.get_node(id).unwrap();
-            let tag = node.element_data().map(|e| e.name.local.as_ref());
+            let tag = node.element_data().map(|e| e.name.local.as_str());
             let here = |e| located(entry.source, entry.offsets[&id], e);
             match tag {
                 Some("htm-input") => {
@@ -580,7 +580,7 @@ impl Widgets {
                     styles.push(path);
                 }
                 _ => {
-                    let ignorable = matches!(&node.data, NodeData::Comment)
+                    let ignorable = matches!(&node.data, NodeData::Comment { .. })
                         || matches!(&node.data, NodeData::Text(t) if t.content.trim().is_empty());
                     prelude &= ignorable;
                     children.push(id);
@@ -593,7 +593,7 @@ impl Widgets {
         while let Some(id) = stack.pop() {
             let node = document.get_node(id).unwrap();
             if let Some(e) = node.element_data() {
-                match e.name.local.as_ref() {
+                match e.name.local.as_str() {
                     "slot" => {
                         let slot = parse_slot_element_name(e, entry.owner, entry.path, true)?;
                         if slots.len() == MAX_COMPONENT_SLOTS {

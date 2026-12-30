@@ -13,35 +13,36 @@ rust-version = "1.97"
 publish = false
 
 [workspace.dependencies]
-anyrender = { version = "=0.11.0" }
-anyrender_vello_cpu = { version = "=0.14.0", default-features = false }
-blitz-dom = { git = "https://github.com/CoastLineSec/blitz", rev = "05e33130ea08b1dcac199054c8f65d047838fa02", default-features = false, features = ["incremental", "svg", "system-fonts"] }
-blitz-html = { git = "https://github.com/CoastLineSec/blitz", rev = "05e33130ea08b1dcac199054c8f65d047838fa02", default-features = false }
-blitz-paint = { git = "https://github.com/CoastLineSec/blitz", rev = "05e33130ea08b1dcac199054c8f65d047838fa02", default-features = false, features = ["svg"] }
-blitz-traits = { git = "https://github.com/CoastLineSec/blitz", rev = "05e33130ea08b1dcac199054c8f65d047838fa02", default-features = false }
-cssparser = "=0.37.0"
+anyrender = { version = "=0.16.0" }
+anyrender_vello_cpu = { version = "=0.20.0", default-features = false }
+blitz-dom = { git = "https://github.com/CoastLineSec/blitz", rev = "1a69d6d6858960f21d2e23e91e85aa55f739a5f3", default-features = false, features = ["svg", "system-fonts", "legacy-hidden-filter-hoisting"] }
+blitz-html = { git = "https://github.com/CoastLineSec/blitz", rev = "1a69d6d6858960f21d2e23e91e85aa55f739a5f3", default-features = false }
+blitz-paint = { git = "https://github.com/CoastLineSec/blitz", rev = "1a69d6d6858960f21d2e23e91e85aa55f739a5f3", default-features = false, features = ["svg"] }
+blitz-traits = { git = "https://github.com/CoastLineSec/blitz", rev = "1a69d6d6858960f21d2e23e91e85aa55f739a5f3", default-features = false }
+cssparser = "=0.38.0"
 dbus = { version = "=0.9.12", default-features = false }
 kurbo = "=0.13.1"
 jiff = { version = "=0.2.28", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
-image = { version = "=0.25.6", default-features = false, features = ["jpeg", "png", "webp"] }
-html5ever = "=0.39.0"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+html5ever = "=0.40.1"
 memmap2 = "=0.9.11"
 png = "=0.18.1"
 peniko = "=0.6.1"
 pipewire = { version = "=0.10.0", default-features = false }
 rustix = { version = "=1.1.6", features = ["fs"] }
-selectors = "=0.39.0"
+selectors = "=0.44.0"
 semver = "=1.0.28"
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.157"
-skrifa = "=0.42.1"
-stylo = { version = "=0.19.0", package = "stylo" }
-stylo_traits = "=0.19.0"
-svgtypes = "=0.16.1"
-# component_svg installs a rejecting FontResolver and an empty font database.
-usvg = { version = "=0.46.0", default-features = false, features = ["text"] }
+skrifa = "=0.50.0"
+stylo = { version = "=0.26.0", package = "stylo" }
+stylo_dom = "=0.26.0"
+stylo_traits = "=0.26.0"
+svgtypes = "=0.16.2"
+# component_svg installs rejecting font and image resolvers.
+usvg = { version = "=0.51.0", default-features = false, features = ["text"] }
 url = "=2.5.9"
-vello = { version = "=0.9.0", default-features = false, features = ["wgpu_default"] }
+vello = { version = "=0.12.1", default-features = false, features = ["wgpu_default"] }
 wayland-client = { version = "=0.31.14" }
 wayland-protocols = { version = "=0.32.13", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "=0.3.12", default-features = false, features = ["client"] }
@@ -52,4 +53,3 @@ strip = false
 
 [patch.crates-io]
 libspa-sys = { path = "third-party/libspa-sys" }
-vello_encoding = { path = "third-party/vello_encoding" }

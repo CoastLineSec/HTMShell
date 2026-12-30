@@ -372,7 +372,9 @@ fn sheet_relative_custom_property_and_embedded_import_survive_after_deletion() {
             .unwrap()
             .replace(
                 r#"<link rel="stylesheet" href="styles/base.css">"#,
-                r#"<style>@import &quot;styles/base.css&quot;;</style>"#,
+                // HTML style elements contain raw text: Blitz no longer decodes
+                // HTML character references inside the stylesheet.
+                r#"<style>@import "styles/base.css";</style>"#,
             )
             .replace("<body>", r#"<body style="--art:url(first.png)">"#);
         fs::write(&path, html).unwrap();

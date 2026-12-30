@@ -391,18 +391,14 @@ fn create_parameter_buffer(
     device: &wgpu::Device,
     bytes: &[u8; SHADOW_PARAMETER_BYTES],
 ) -> wgpu::Buffer {
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("HTMShell Vello drop shadow parameters"),
-        size: SHADOW_PARAMETER_BYTES as u64,
-        usage: wgpu::BufferUsages::UNIFORM,
-        mapped_at_creation: true,
-    });
-    {
-        let mut mapped = buffer.slice(..).get_mapped_range_mut();
-        mapped.copy_from_slice(bytes);
-    }
-    buffer.unmap();
-    buffer
+    wgpu::util::DeviceExt::create_buffer_init(
+        device,
+        &wgpu::util::BufferInitDescriptor {
+            label: Some("HTMShell Vello drop shadow parameters"),
+            contents: bytes,
+            usage: wgpu::BufferUsages::UNIFORM,
+        },
+    )
 }
 
 fn write_f32(bytes: &mut [u8], offset: usize, value: f32) {

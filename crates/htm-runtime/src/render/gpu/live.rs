@@ -19,7 +19,7 @@ use vello::wgpu;
 use wgpu::rwh::{HasDisplayHandle, RawDisplayHandle, RawWindowHandle};
 
 const MAX_LIVE_BACKING_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_LIVE_SCRATCH_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_LIVE_SCRATCH_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_LIVE_GPU_ERROR_MESSAGE_BYTES: usize = 1_024;
 
 const CONVERSION_SHADER_LINEAR: &str = r#"
@@ -768,6 +768,7 @@ impl LiveGpuPresenter {
             profile = profile.with_straight_alpha();
         }
         let configuration = wgpu::SurfaceConfiguration {
+            color_space: wgpu::SurfaceColorSpace::Auto,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: profile.format(),
             width,
@@ -1398,7 +1399,7 @@ impl LiveGpuPresenter {
             ));
         }
         target.acquired = false;
-        pending.texture.present();
+        self.backend.queue.present(pending.texture);
         self.statistics.frames_presented = self.statistics.frames_presented.saturating_add(1);
         Ok(())
     }
@@ -2413,10 +2414,12 @@ mod tests {
         use anyrender::PaintScene;
         recording.draw_box_shadow(
             Affine::IDENTITY,
-            kurbo::Rect::new(primary_x, 40.0, primary_x + 80.0, 120.0),
-            Color::from_rgba8(0x08, 0x18, 0x30, 0xa0),
-            8.0,
+            &kurbo::RoundedRect::new(primary_x, 40.0, primary_x + 80.0, 120.0, 8.0).into(),
+            kurbo::Vec2::ZERO,
+            0.0,
             3.0,
+            Color::from_rgba8(0x08, 0x18, 0x30, 0xa0),
+            anyrender::BoxShadowKind::OutsetUnclipped,
         );
         recording.fill(
             Fill::NonZero,
@@ -2424,6 +2427,7 @@ mod tests {
             Color::from_rgba8(0x20, 0x70, 0xc0, 0xff),
             None,
             &kurbo::Rect::new(primary_x, 40.0, primary_x + 80.0, 120.0),
+            anyrender::AntiAliasing::Enabled,
         );
         if include_removed {
             recording.fill(
@@ -2432,6 +2436,7 @@ mod tests {
                 Color::from_rgba8(0xe0, 0x30, 0x20, 0xff),
                 None,
                 &kurbo::RoundedRect::from_rect(kurbo::Rect::new(300.0, 300.0, 340.0, 340.0), 6.0),
+                anyrender::AntiAliasing::Enabled,
             );
         }
         recording
@@ -2497,7 +2502,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(1))
             .map_err(std::io::Error::other)?
             .map_err(std::io::Error::other)?;
-        let mapped = slice.get_mapped_range();
+        let mapped = slice.get_mapped_range().map_err(std::io::Error::other)?;
         let mut output = vec![0; row_bytes as usize * height as usize];
         for row in 0..height as usize {
             output[row * row_bytes as usize..(row + 1) * row_bytes as usize].copy_from_slice(

@@ -18,7 +18,7 @@ impl Prelude {
         surface: Option<&mut SurfaceDeclaration>,
         images: &mut images::Requests,
     ) -> Result<bool, PackageLoadError> {
-        let name = tag.name.as_ref();
+        let name = tag.name.as_str();
         if let Self::Open(open, _) = self {
             if name != *open
                 || tag.kind != TagKind::EndTag
@@ -424,7 +424,7 @@ impl Grants {
     pub(super) fn check(
         &self,
         document: &HtmlDocument,
-        root: usize,
+        root: blitz_dom::NodeId,
         source: &str,
     ) -> Result<(), PackageLoadError> {
         let mut children = document
@@ -434,7 +434,7 @@ impl Grants {
             .iter()
             .map(|slot| document.get_node(*slot).expect("parsed child"))
             .filter(|node| match &node.data {
-                NodeData::Comment => false,
+                NodeData::Comment { .. } => false,
                 NodeData::Text(t) => !t.content.trim().is_empty(),
                 _ => true,
             });
@@ -463,7 +463,7 @@ impl Grants {
             let matches = children.next().is_some_and(|node| {
                 let Some(e) = node
                     .element_data()
-                    .filter(|e| e.name.local.as_ref() == name)
+                    .filter(|e| e.name.local.as_str() == name)
                 else {
                     return false;
                 };

@@ -332,6 +332,7 @@ fn reject_unreachable_close_after_layout_including_resize() {
         ("collapsed-card", "#details{height:0}"),
         ("hidden-close", "#dismiss{visibility:hidden}"),
         ("transparent-close", "#dismiss{opacity:0}"),
+        ("filtered-close", "#dismiss{filter:opacity(0)}"),
         ("no-pointer", "#dismiss{pointer-events:none}"),
     ] {
         let mut card = overlay(&entry(name, css));
@@ -345,6 +346,38 @@ fn reject_unreachable_close_after_layout_including_resize() {
     assert!(card.validate_standalone_input().is_err());
     card.set_viewport(400, 200).unwrap();
     card.validate_standalone_input().unwrap();
+}
+
+#[test]
+fn zero_filter_opacity_on_a_group_cannot_hide_the_only_raised_close() {
+    for (name, opacity, visible) in [
+        ("filtered-parent-zero", "0%", false),
+        ("filtered-parent-visible", "50%", true),
+    ] {
+        let source = format!(
+            r#"<!doctype html><html><head><style>
+            html,body {{ margin:0 }}
+            aside {{ width:160px;height:80px }}
+            div {{ position:relative;width:80px;height:60px;filter:brightness(.5) opacity({opacity}) }}
+            #dismiss {{ position:absolute;top:8px;left:8px;z-index:1;width:48px;height:32px }}
+            </style></head><body>
+            <header id="bar" data-htm-surface="panel">
+              <button type="button" id="open" data-htm-element="action-button"
+                data-htm-action="overlay.toggle" data-htm-target="details">Open</button>
+            </header>
+            <aside id="details" data-htm-surface="overlay" data-htm-keyboard-interactivity="on-demand">
+              <div><button type="button" id="dismiss" data-htm-element="action-button"
+                data-htm-action="overlay.close">Close</button></div>
+            </aside></body></html>"#
+        );
+        let mut card = overlay(&prepare_html(name, &source));
+        assert_eq!(card.validate_standalone_input().is_ok(), visible);
+        assert_eq!(click(&mut card, 32.0, 24.0).is_some(), visible);
+        card.pointer_leave();
+        assert_eq!(card.keyboard_traverse(true).unwrap(), visible);
+        card.keyboard_activate().unwrap();
+        assert_eq!(card.take_action().is_some(), visible);
+    }
 }
 
 #[test]

@@ -191,7 +191,7 @@ fn resolved_filter_fixture(html: &str) -> HtmlDocument {
         },
     );
     document.set_incremental_layout(true);
-    document.resolve(0.0);
+    document.resolve_at_time_origin();
     document
 }
 
@@ -267,7 +267,7 @@ fn layer_cap_html(offscreen_clips: usize, filter: bool) -> String {
     } else {
         ""
     };
-    let offscreen = "<div style=\"position:absolute;left:-200px;top:-200px;width:1px;height:1px;overflow:hidden\"></div>".repeat(offscreen_clips);
+    let offscreen = "<div style=\"position:absolute;left:-200px;top:-200px;width:1px;height:1px;background:linear-gradient(red,blue);overflow:hidden\"></div>".repeat(offscreen_clips);
     let clipped = "<div style=\"position:absolute;left:16px;top:16px;width:8px;height:8px;overflow:hidden\"><div style=\"width:24px;height:8px;background:red\"></div></div>";
     format!(
         "<!doctype html><html><head><style>html,body{{margin:0;background:transparent}}</style></head><body>{trigger}{offscreen}{clipped}</body></html>"
@@ -306,7 +306,7 @@ fn ordinary_recording_rejects_missing_overflow_clips_before_accepting_the_scene(
     let base = layer_cap_html(0, false);
     let baseline = layer_count(&prepare(&base).unwrap().recording);
     let fill = |total| {
-        let filler = "<div style='position:absolute;width:1px;height:1px'></div>";
+        let filler = "<div style='position:absolute;width:1px;height:1px;background:linear-gradient(red,blue)'></div>";
         base.replacen(
             "<body>",
             &format!("<body>{}", filler.repeat(total - baseline)),
@@ -368,13 +368,12 @@ fn complete_filter_recording_accepts_exact_layer_bound_and_rejects_one_over() {
     };
     let baseline_layers = recorded_layers(&layer_cap_html(0, true));
     assert!(baseline_layers > 0 && baseline_layers < 1_024);
-    // Each empty background contributes one managed layer in the locked
-    // painter, in addition to an overflow clip when present. Measure these
-    // actual commands rather than assuming one layer per DOM element.
+    // Empty backgrounds no longer allocate layers. Use a gradient to exercise
+    // the managed background clip, in addition to overflow when present.
     let layers_per_clip = recorded_layers(&layer_cap_html(1, true)) - baseline_layers;
     assert_eq!(layers_per_clip, 2);
     let unclipped =
-        "<div style=\"position:absolute;left:-200px;top:-200px;width:1px;height:1px\"></div>";
+        "<div style=\"position:absolute;left:-200px;top:-200px;width:1px;height:1px;background:linear-gradient(red,blue)\"></div>";
     let prepend = |html: &str, count: usize| {
         html.replacen("<body>", &format!("<body>{}", unclipped.repeat(count)), 1)
     };

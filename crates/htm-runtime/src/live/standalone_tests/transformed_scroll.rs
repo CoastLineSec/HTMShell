@@ -82,8 +82,9 @@ fn painted_centers_survive_deep_scroll() {
                 let mut doc =
                     single_box("centers", &format!("#box {{transform:{transform}}}"), true);
                 doc.pointer_move(40., 44.).unwrap();
+                // Scroll is now local; keep the same physical displacement and target.
                 if offset != 0. {
-                    assert!(doc.pointer_scroll_vertical(offset).unwrap());
+                    assert!(doc.pointer_scroll_vertical(offset / k).unwrap());
                 }
                 let y = 10. + dy + 44. * k - offset;
                 assert_eq!(pixel(&frame(&mut doc, n), n, 40., y), [255, 0, 0, 255]);
@@ -116,17 +117,17 @@ fn nested_scroll_preserves_sole_close_hover_and_keyboard() {
         ),
     );
     doc.pointer_move(40., 8.).unwrap();
-    assert!(doc.pointer_scroll_vertical(10.).unwrap());
+    assert!(doc.pointer_scroll_vertical(5.).unwrap());
     doc.pointer_move(40., 58.).unwrap();
     assert_eq!(
         pixel(&frame(&mut doc, 120), 120, 40., 108.),
         [255, 0, 0, 255]
     );
-    assert!(doc.pointer_scroll_vertical(50.).unwrap());
+    assert!(doc.pointer_scroll_vertical(25.).unwrap());
 
-    // Outer maps y -> 10 + 2*(y-10) - 10. The inner box starts at
-    // y=20 on screen. The short button's center paints at 20+2*44-50
-    // = 58. Its stationary coordinate is 19, not 44-50.
+    // Outer maps y -> 10 + 2*(y-10-5). The inner box starts at
+    // y=20 on screen. The short button's center paints at 20+2*(44-25)
+    // = 58. Its stationary coordinate is 19, with content coordinate 44.
     for n in SCALES {
         let f = frame(&mut doc, n);
         assert_eq!(pixel(&f, n, 40., 58.), [0, 255, 0, 255]);
@@ -201,7 +202,11 @@ fn scrolled_clip_rejects_both_sides_of_each_axis_without_swallowing_hits() {
         let slot = doc.document.query_selector("section").unwrap().unwrap();
         doc.pointer_move(70., 54.).unwrap();
         assert!(doc.pointer_scroll_vertical(24.5).unwrap(), "{name}");
-        doc.document.get_node_mut(slot).unwrap().scroll_offset.x = 24.5;
+        doc.document
+            .get_node_mut(slot)
+            .unwrap()
+            .scroll_offset_mut()
+            .x = 24.5;
         doc.resolve();
         let cx = (left + right) / 2.;
         let cy = (top + bottom) / 2.;
@@ -318,7 +323,11 @@ fn non_axis_aligned_padded_rounded_clips_match_painted_samples() {
         doc.pointer_move(x, y).unwrap();
         assert!(doc.pointer_scroll_vertical(16.).unwrap());
         let slot = doc.document.query_selector("section").unwrap().unwrap();
-        doc.document.get_node_mut(slot).unwrap().scroll_offset.x = if rotate { 0. } else { 16. };
+        doc.document
+            .get_node_mut(slot)
+            .unwrap()
+            .scroll_offset_mut()
+            .x = if rotate { 0. } else { 16. };
         doc.resolve();
         for n in SCALES {
             let f = frame(&mut doc, n);
@@ -357,7 +366,7 @@ fn stationary_reflow_cannot_restore_a_cancelled_scrolled_press() {
         true,
     );
     doc.pointer_move(40., 48.).unwrap();
-    assert!(doc.pointer_scroll_vertical(50.).unwrap());
+    assert!(doc.pointer_scroll_vertical(25.).unwrap());
     assert!(doc.pointer_primary(true).unwrap());
     assert!(doc.set_viewport(240, 180).unwrap());
     assert!(doc.pressed_action.is_none());
@@ -374,9 +383,9 @@ fn stationary_reflow_cannot_restore_a_cancelled_scrolled_press() {
 
 fn check_button_frame(
     doc: &mut LiveDocument,
-    [a, b]: [usize; 2],
+    [a, b]: [blitz_dom::NodeId; 2],
     x: f64,
-    owner: usize,
+    owner: blitz_dom::NodeId,
     active: bool,
     color: [u8; 4],
 ) {
@@ -429,10 +438,10 @@ fn clipping_a_held_button_cannot_transfer_or_restore_its_press() {
         let a = doc.document.query_selector("#exit").unwrap().unwrap();
         let b = doc.document.query_selector("#under").unwrap().unwrap();
         let request = |width| LiveRenderRequest::new(width, 180, 180).unwrap();
-        // A and B both paint at y=40..76 after scrolling (16 + 1.5*40 - 36).
+        // A and B both paint at y=40..76 after scrolling (16 + 1.5*(40 - 24)).
         // Narrowing changes only the stationary clip bottom from 112 to 31.
         doc.pointer_move(38., 58.).unwrap();
-        assert!(doc.pointer_scroll_vertical(36.).unwrap());
+        assert!(doc.pointer_scroll_vertical(24.).unwrap());
         check_button_frame(&mut doc, [a, b], 38., a, false, [65, 229, 192, 255]);
         assert!(doc.pointer_primary(true).unwrap());
         assert!(!doc.pointer_scroll_vertical(12.).unwrap());
@@ -504,7 +513,7 @@ fn registered_button_loses_its_press_when_the_scrollport_clips_it() {
             .unwrap();
         let b = doc.document.query_selector("#back").unwrap().unwrap();
         doc.pointer_move(58., 88.).unwrap();
-        assert!(doc.pointer_scroll_vertical(36.).unwrap());
+        assert!(doc.pointer_scroll_vertical(24.).unwrap());
         doc.pointer_move(58., 58.).unwrap();
         assert!(doc.pointer_primary(true).unwrap());
         check_button_frame(&mut doc, [a, b], 58., a, true, [255, 255, 0, 255]);

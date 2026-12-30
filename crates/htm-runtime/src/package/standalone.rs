@@ -408,7 +408,7 @@ struct SurfaceDeclaration {
 
 struct SurfaceRoot {
     declaration: SurfaceDeclaration,
-    child: usize,
+    child: blitz_dom::NodeId,
     controls: Controls,
     image_paths: BTreeSet<String>,
 }
@@ -497,7 +497,7 @@ impl Controls {
 fn tag_attr<'a>(tag: &'a Tag, key: &str) -> Option<&'a str> {
     tag.attrs
         .iter()
-        .find(|a| a.name.local.as_ref() == key)
+        .find(|a| a.name.local.as_str() == key)
         .map(|a| a.value.as_ref())
 }
 
@@ -574,7 +574,7 @@ impl Declarations {
         span: Range<usize>,
         source: &str,
     ) -> Result<(), PackageLoadError> {
-        let name = tag.name.as_ref();
+        let name = tag.name.as_str();
         if self
             .prelude
             .inspect(tag, span.start, self.surfaces.last_mut(), &mut self.images)?
@@ -672,7 +672,7 @@ impl Declarations {
             self.images.inspect(tag, span.start, widget)?;
         }
         for attribute in &tag.attrs {
-            let key = attribute.name.local.as_ref();
+            let key = attribute.name.local.as_str();
             if name == "img" && key == "src" {
                 continue;
             }
@@ -786,7 +786,7 @@ impl Declarations {
         role: SurfaceKind,
         source: &str,
     ) -> Result<(), PackageLoadError> {
-        let name = tag.name.as_ref();
+        let name = tag.name.as_str();
         let attr = |key: &str| tag_attr(tag, key);
         let id = attr("id").ok_or_else(|| invalid("each surface needs a unique id"))?;
         validate_v1_id("surface id", id)?;
@@ -931,10 +931,10 @@ impl Declarations {
         for &child in &body.children {
             let node = document.get_node(child).expect("parsed child");
             match &node.data {
-                NodeData::Comment => (),
+                NodeData::Comment { .. } => (),
                 NodeData::Text(t) if t.content.trim().is_empty() => (),
                 NodeData::Element(e)
-                    if e.attrs().iter().any(|a| a.name.local.as_ref() == SURFACE) =>
+                    if e.attrs().iter().any(|a| a.name.local.as_str() == SURFACE) =>
                 {
                     let declaration = declarations
                         .next()
@@ -989,7 +989,7 @@ impl Declarations {
         let mut links = self.links.iter();
         let mut imports = self.imports.links.iter();
         let mut recovered_ids = BTreeSet::new();
-        let mut stack = vec![(0, false, None, false)];
+        let mut stack = vec![(document.root_node().id, false, None, false)];
         while let Some((id, in_head, owner, mut unavailable)) = stack.pop() {
             let node = document.get_node(id).expect("parsed node");
             let owner = owner.or_else(|| roots.iter().position(|root| root.child == id));
@@ -1026,7 +1026,7 @@ impl Declarations {
                         ));
                     }
                 }
-                match element.name.local.as_ref() {
+                match element.name.local.as_str() {
                     "head" => head = true,
                     "template" => {
                         if !in_head {

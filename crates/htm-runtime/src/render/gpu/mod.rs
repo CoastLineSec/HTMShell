@@ -42,7 +42,7 @@ use vello::wgpu;
 #[cfg(test)]
 pub(crate) const GPU_BACKEND_NAME: &str = "Vello";
 #[cfg(test)]
-pub(crate) const GPU_BACKEND_VERSION: &str = "0.9.0";
+pub(crate) const GPU_BACKEND_VERSION: &str = "0.12.1";
 pub(crate) const MAX_GPU_TARGET_BYTES: u64 = crate::frame_geometry::MAX_FRAME_BYTES as u64;
 pub(crate) const MAX_GPU_CACHE_ENTRIES: usize = 16_384;
 pub(crate) const MAX_GPU_CACHE_BYTES: u64 = 512 * 1024 * 1024;
@@ -674,7 +674,13 @@ impl VelloOffscreenRenderer {
                     true,
                 )
             })?;
-        let mapped = slice.get_mapped_range();
+        let mapped = slice.get_mapped_range().map_err(|error| {
+            BackendError::new(
+                BackendErrorKind::Readback,
+                format!("GPU readback range failed: {error}"),
+                true,
+            )
+        })?;
         let row_bytes = usize::try_from(target.descriptor.width)
             .ok()
             .and_then(|width| width.checked_mul(COPY_BYTES_PER_PIXEL as usize))
@@ -1478,7 +1484,7 @@ mod tests {
         let box_id = SceneNodeId {
             document,
             dom: Some(ExperimentalNodeIdentity {
-                slot: 2,
+                slot: blitz_dom::NodeId::from_u64(2),
                 generation: 7,
             }),
             subpart: SceneSubpart::Box,
@@ -1591,7 +1597,7 @@ mod tests {
             ForegroundEffectId::for_node(
                 ExperimentalDocumentIdentity { serial: 41 },
                 ExperimentalNodeIdentity {
-                    slot: 2,
+                    slot: blitz_dom::NodeId::from_u64(2),
                     generation: 7,
                 },
             ),
@@ -1624,7 +1630,7 @@ mod tests {
             ForegroundEffectId::for_node(
                 ExperimentalDocumentIdentity { serial: 42 },
                 ExperimentalNodeIdentity {
-                    slot: 3,
+                    slot: blitz_dom::NodeId::from_u64(3),
                     generation: 8,
                 },
             ),
@@ -1657,7 +1663,7 @@ mod tests {
             ForegroundEffectId::for_node(
                 ExperimentalDocumentIdentity { serial: 43 },
                 ExperimentalNodeIdentity {
-                    slot: 4,
+                    slot: blitz_dom::NodeId::from_u64(4),
                     generation: 9,
                 },
             ),
@@ -1695,6 +1701,7 @@ mod tests {
             Color::from_rgba8(0x20, 0x70, 0xc0, 0xff),
             None,
             &kurbo::RoundedRect::from_rect(kurbo::Rect::new(4.0, 4.0, 52.0, 38.0), 6.0),
+            anyrender::AntiAliasing::Enabled,
         );
         GpuPreparedScene {
             document: plan.document,
@@ -1713,6 +1720,7 @@ mod tests {
             Color::from_rgba8(0x20, 0x70, 0xc0, 0xff),
             None,
             &kurbo::Rect::new(4.0, 4.0, 52.0, 38.0),
+            anyrender::AntiAliasing::Enabled,
         );
         recording
     }
@@ -1721,11 +1729,12 @@ mod tests {
         let mut recording = anyrender::Scene::new();
         let clip = kurbo::Rect::new(0.0, 0.0, 64.0, 48.0);
         recording.push_layer(
+            peniko::Fill::NonZero,
             BlendMode::default(),
             1.0,
             Affine::IDENTITY,
             &clip,
-            Some(Arc::new(anyrender::Filter::empty())),
+            Some(Arc::new(anyrender::Filter::new(kurbo::Rect::ZERO))),
             None,
         );
         recording.fill(
@@ -1734,6 +1743,7 @@ mod tests {
             Color::from_rgba8(0x20, 0x70, 0xc0, 0xff),
             None,
             &kurbo::Rect::new(4.0, 4.0, 52.0, 38.0),
+            anyrender::AntiAliasing::Enabled,
         );
         recording.pop_layer();
         recording
@@ -1747,6 +1757,7 @@ mod tests {
             Color::from_rgba8(0xff, 0, 0, 0x80),
             None,
             &kurbo::Rect::new(4.0, 4.0, 40.0, 32.0),
+            anyrender::AntiAliasing::Enabled,
         );
         recording.fill(
             Fill::NonZero,
@@ -1754,6 +1765,7 @@ mod tests {
             Color::from_rgba8(0, 0, 0xff, 0x80),
             None,
             &kurbo::Rect::new(20.0, 12.0, 56.0, 40.0),
+            anyrender::AntiAliasing::Enabled,
         );
         recording
     }
@@ -1781,11 +1793,12 @@ mod tests {
         let mut recording = anyrender::Scene::new();
         let clip = kurbo::Rect::new(0.0, 0.0, 64.0, 48.0);
         recording.push_layer(
+            peniko::Fill::NonZero,
             BlendMode::default(),
             1.0,
             Affine::IDENTITY,
             &clip,
-            Some(Arc::new(anyrender::Filter::empty())),
+            Some(Arc::new(anyrender::Filter::new(kurbo::Rect::ZERO))),
             None,
         );
         recording.append_scene(image_recording(), Affine::IDENTITY);
@@ -1797,6 +1810,7 @@ mod tests {
         let mut recording = anyrender::Scene::new();
         let clip = kurbo::RoundedRect::from_rect(kurbo::Rect::new(8.0, 6.0, 54.0, 42.0), 7.0);
         recording.push_layer(
+            peniko::Fill::NonZero,
             BlendMode::default(),
             0.75,
             Affine::IDENTITY,
@@ -1810,6 +1824,7 @@ mod tests {
             Color::from_rgba8(0xf0, 0x90, 0x20, 0xff),
             None,
             &kurbo::Rect::new(-12.0, 0.0, 28.0, 30.0),
+            anyrender::AntiAliasing::Enabled,
         );
         recording.pop_layer();
         recording
@@ -1910,6 +1925,29 @@ mod tests {
     }
 
     fn text_svg_document_proof(filter: Option<&str>, serial: u64) -> (FramePlan, CpuPreparedScene) {
+        // Keep the opaque fill *inside* the filter as in the original proof.
+        // Blitz #1605 now propagates body background to a transparent canvas
+        // without painting it twice; this scene needs both distinct fills.
+        text_svg_canvas(filter, serial, "html{background:#182030}")
+    }
+
+    #[test]
+    fn body_background_propagation_distinguishes_canvas_from_filtered_source() {
+        let sample = |css| {
+            let (plan, prepared) = text_svg_canvas(Some("invert(1)"), 92, css);
+            let pixels = cpu_reference_pixels(&plan, prepared);
+            let i = (12 * 128 + 90) * 4;
+            <[u8; 4]>::try_from(&pixels[i..i + 4]).unwrap()
+        };
+        assert_eq!(sample(""), [24, 32, 48, 255]);
+        assert_eq!(sample("html{background:#182030}"), [231, 223, 207, 255]);
+    }
+
+    fn text_svg_canvas(
+        filter: Option<&str>,
+        serial: u64,
+        canvas: &str,
+    ) -> (FramePlan, CpuPreparedScene) {
         let viewport = ViewportSpec {
             logical_width: 128,
             logical_height: 72,
@@ -1919,7 +1957,7 @@ mod tests {
             .map(|filter| format!("filter:{filter};"))
             .unwrap_or_default();
         let html = format!(
-            "<!doctype html><html><head><style>body{{margin:0;background:#182030;color:white;font:16px sans-serif;{filter}}}p{{margin:4px;box-shadow:3px 2px 1px rgb(0 0 0 / 50%)}}svg{{width:32px;height:32px}}</style></head><body><p>GPU text</p><svg viewBox=\"0 0 32 32\"><circle cx=\"16\" cy=\"16\" r=\"12\" fill=\"#40c080\"/></svg></body></html>"
+            "<!doctype html><html><head><style>{canvas}body{{margin:0;background:#182030;color:white;font:16px sans-serif;{filter}}}p{{margin:4px;box-shadow:3px 2px 1px rgb(0 0 0 / 50%)}}svg{{width:32px;height:32px}}</style></head><body><p>GPU text</p><svg viewBox=\"0 0 32 32\"><circle cx=\"16\" cy=\"16\" r=\"12\" fill=\"#40c080\"/></svg></body></html>"
         );
         let mut document = HtmlDocument::from_html(
             &html,
@@ -1931,7 +1969,7 @@ mod tests {
             },
         );
         document.set_incremental_layout(true);
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let identities = crate::identity::IdentityRegistry::from_document(&document);
         let svg_slot = document.query_selector("svg").unwrap().unwrap();
         let svg_identity = identities.identity_for_slot(&document, svg_slot).unwrap();
@@ -2048,7 +2086,7 @@ mod tests {
             },
         );
         document.set_incremental_layout(true);
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let identities = crate::identity::IdentityRegistry::from_document(&document);
         let document_identity = ExperimentalDocumentIdentity { serial };
         let revision = SceneRevision(1);
@@ -2226,7 +2264,7 @@ mod tests {
                 id: ForegroundEffectId::for_node(
                     ExperimentalDocumentIdentity { serial: 41 },
                     ExperimentalNodeIdentity {
-                        slot: 2,
+                        slot: blitz_dom::NodeId::from_u64(2),
                         generation: 7,
                     },
                 ),
@@ -2249,7 +2287,7 @@ mod tests {
                     owner: ResourceOwner::Document(plan.document),
                     kind: ResourceKind::RasterImage,
                     key: SceneResourceKey::Dom {
-                        slot: 2,
+                        slot: blitz_dom::NodeId::from_u64(2),
                         generation: 7,
                     },
                 },
@@ -2278,6 +2316,25 @@ mod tests {
             .unwrap();
         assert_eq!(statistics.resource_admissions, 2);
         assert_eq!(cache.entries.len(), 1);
+
+        // Same document, low slot bits, resource version and shell generation:
+        // only the engine's version changes. It must never hit stale metadata.
+        let new_key = SceneResourceKey::Dom {
+            slot: blitz_dom::NodeId::from_u64((1_u64 << 32) | 2),
+            generation: 7,
+        };
+        let wire = serde_json::to_vec(&new_key).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<SceneResourceKey>(&wire).unwrap(),
+            new_key
+        );
+        Arc::make_mut(&mut plan.scene).resources[0].id.key = new_key;
+        cache
+            .prepare(DeviceGeneration(1), &plan, &mut statistics)
+            .unwrap();
+        assert_eq!(statistics.resource_admissions, 3);
+        assert_eq!(statistics.cache_hits, 1);
+        assert_eq!(cache.entries.len(), 2);
         cache.clear();
         assert!(cache.entries.is_empty());
         assert_eq!(cache.bytes, 0);
@@ -2296,7 +2353,7 @@ mod tests {
                     owner: ResourceOwner::Document(plan.document),
                     kind: ResourceKind::RasterImage,
                     key: SceneResourceKey::Dom {
-                        slot: 3,
+                        slot: blitz_dom::NodeId::from_u64(3),
                         generation: 1,
                     },
                 },
@@ -2374,7 +2431,7 @@ mod tests {
                     owner: ResourceOwner::Document(owner),
                     kind: ResourceKind::RasterImage,
                     key: SceneResourceKey::Dom {
-                        slot,
+                        slot: blitz_dom::NodeId::from_u64(slot as u64),
                         generation: 1,
                     },
                 },

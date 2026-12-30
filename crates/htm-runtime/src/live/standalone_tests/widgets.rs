@@ -309,11 +309,14 @@ fn check_instances(live: &LiveDocument) {
         let style = node.primary_styles().unwrap();
         let child = doc.query_selector(projected).unwrap().unwrap();
         let projected = doc.get_node(child).unwrap().primary_styles().unwrap();
-        assert_eq!(style.clone_color().to_css_string(), ink);
-        assert_eq!(style.clone_font_weight().to_css_string(), weight);
-        assert_eq!(style.clone_font_size().computed_size().px(), size);
-        assert_eq!(projected.clone_color(), style.clone_color());
-        assert_eq!(projected.clone_font_size(), style.clone_font_size());
+        assert_eq!(style.slow_clone_color().to_css_string(), ink);
+        assert_eq!(style.slow_clone_font_weight().to_css_string(), weight);
+        assert_eq!(style.slow_clone_font_size().computed_size().px(), size);
+        assert_eq!(projected.slow_clone_color(), style.slow_clone_color());
+        assert_eq!(
+            projected.slow_clone_font_size(),
+            style.slow_clone_font_size()
+        );
     }
 }
 

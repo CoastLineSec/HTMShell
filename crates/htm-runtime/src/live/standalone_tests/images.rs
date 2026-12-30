@@ -113,7 +113,9 @@ pub(crate) fn image_boxes(
         (3, "#fit", (40., 40.)),
         (4, "#round", (40., 40.)),
         (5, "#crop", (40., 40.)),
-        (6, "#vector", (16., 16.)),
+        // A viewBox supplies a ratio, not intrinsic CSS pixels. The replaced
+        // element now uses the available 64px track (Blitz #2094).
+        (6, "#vector", (64., 64.)),
     ] {
         let slot = live.document.query_selector(id).unwrap().unwrap();
         let bounds = node_bounds(live.document.get_node(slot).unwrap());
@@ -135,6 +137,7 @@ pub(crate) fn image_boxes(
         check(5, 20, 20, RED);
         check(5, 36, 20, [0; 4]);
         check(6, 8, 8, GREEN);
+        check(6, 50, 30, GREEN);
     }
 }
 

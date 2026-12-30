@@ -27,7 +27,7 @@ fn panel(name: &str, css: &str, content: &str) -> LiveDocument {
     live
 }
 
-fn slot(live: &LiveDocument, selector: &str) -> usize {
+fn slot(live: &LiveDocument, selector: &str) -> blitz_dom::NodeId {
     live.document.query_selector(selector).unwrap().unwrap()
 }
 
@@ -35,7 +35,7 @@ fn offset(live: &LiveDocument, selector: &str) -> f64 {
     live.document
         .get_node(slot(live, selector))
         .unwrap()
-        .scroll_offset
+        .scroll_offset()
         .y
 }
 

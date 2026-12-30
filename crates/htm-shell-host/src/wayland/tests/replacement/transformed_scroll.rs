@@ -45,9 +45,9 @@ pub(in crate::wayland::tests) fn scrolled_cards() -> (TestPackage, LayerEventFix
     let frames = [card, other].map(|id| surface(&state, id).summary.frames_committed);
     state.clear_pointer_focus();
     state.pointer_focus = Some(card);
-    // y = 10 + 2*(40 + 8/2) - 50 = 48. The stationary viewport spans [10,150).
+    // y = 10 + 2*(40 + 8/2 - 25) = 48. The stationary viewport spans [10,150).
     state.pointer_move(card, 40., 48.);
-    state.vertical_axis(50., 9);
+    state.vertical_axis(25., 9);
     state.finish_axis_frame();
     drain(&events, &mut state);
     assert!(surface(&state, card).mapped && surface(&state, other).mapped);

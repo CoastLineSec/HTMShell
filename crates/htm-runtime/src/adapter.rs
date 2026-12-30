@@ -122,7 +122,7 @@ fn run_inner(package: &Path, options: ExperimentOptions) -> Result<ExperimentRun
     let style_activation = instantiated.style_activation;
     let component_resource_usages = instantiated.resource_usages;
     activate_style_ownership(&mut document, &style_ownership, &style_activation)?;
-    document.set_incremental_layout(true);
+
     validate_document_limits(&document)?;
     let html_parse_ms = elapsed_ms(parse_started);
 
@@ -180,17 +180,21 @@ fn run_inner(package: &Path, options: ExperimentOptions) -> Result<ExperimentRun
             .get_node(target_id)
             .ok_or_else(|| RuntimeError::InvalidPackage("interaction target disappeared".into()))?;
         let point = target.absolute_position(
-            target.final_layout.size.width / 2.0,
-            target.final_layout.size.height / 2.0,
+            target.final_layout().size.width / 2.0,
+            target.final_layout().size.height / 2.0,
         );
 
         let hover_resolve_started = Instant::now();
         let state_changed = document.set_hover_to(point.x, point.y);
         let dirty_before = count_dirty_descendants(&document);
         let damaged_before = count_damaged_nodes(&document);
-        document.resolve(0.0);
+        document.resolve_frame(blitz_traits::time::Timestamp::from_duration(
+            std::time::Duration::from_secs_f64(0.0),
+        ));
         let animation_running = document.is_animating();
-        document.resolve(0.2);
+        document.resolve_frame(blitz_traits::time::Timestamp::from_duration(
+            std::time::Duration::from_secs_f64(0.2),
+        ));
         measurements.hover_resolve_ms = Some(elapsed_ms(hover_resolve_started));
 
         let mut hover_report = build_report(
@@ -238,12 +242,18 @@ fn run_inner(package: &Path, options: ExperimentOptions) -> Result<ExperimentRun
             .report
             .clone();
         let active_resolve_started = Instant::now();
-        document.handle_ui_event(UiEvent::PointerDown(pointer_event(point.x, point.y, true)));
+        document.handle_ui_event(UiEvent::untimed(
+            blitz_traits::events::UiEventData::PointerDown(pointer_event(point.x, point.y, true)),
+        ));
         let dirty_before = count_dirty_descendants(&document);
         let damaged_before = count_damaged_nodes(&document);
-        document.resolve(0.25);
+        document.resolve_frame(blitz_traits::time::Timestamp::from_duration(
+            std::time::Duration::from_secs_f64(0.25),
+        ));
         let animation_running = document.is_animating();
-        document.resolve(0.45);
+        document.resolve_frame(blitz_traits::time::Timestamp::from_duration(
+            std::time::Duration::from_secs_f64(0.45),
+        ));
         measurements.active_resolve_ms = Some(elapsed_ms(active_resolve_started));
 
         let mut active_report = build_report(
@@ -285,7 +295,9 @@ fn run_inner(package: &Path, options: ExperimentOptions) -> Result<ExperimentRun
         measurements.active_paint_ms = Some(elapsed_ms(active_paint_started));
         artifacts.push(make_artifact(Phase::Active, active_report, active_png)?);
 
-        document.handle_ui_event(UiEvent::PointerUp(pointer_event(point.x, point.y, false)));
+        document.handle_ui_event(UiEvent::untimed(
+            blitz_traits::events::UiEventData::PointerUp(pointer_event(point.x, point.y, false)),
+        ));
     } else if options.run_interaction {
         messages.push(DiagnosticMessage {
             level: "warning".into(),
@@ -346,7 +358,7 @@ pub(crate) fn validate_document_limits(document: &HtmlDocument) -> Result<(), Ru
             document.tree().len()
         )));
     }
-    let mut stack = vec![(0usize, 0usize)];
+    let mut stack = vec![(document.root_node().id, 0usize)];
     while let Some((node_id, depth)) = stack.pop() {
         if depth > MAX_DOM_DEPTH {
             return Err(RuntimeError::LimitExceeded(format!(
@@ -357,14 +369,14 @@ pub(crate) fn validate_document_limits(document: &HtmlDocument) -> Result<(), Ru
             continue;
         };
         if let Some(element) = node.element_data()
-            && element.name.ns.as_ref() == "http://www.w3.org/2000/svg"
+            && element.name.ns.as_str() == "http://www.w3.org/2000/svg"
         {
             crate::resource::validate_svg_element(
-                element.name.local.as_ref(),
+                element.name.local.as_str(),
                 element
                     .attrs
                     .iter()
-                    .map(|attribute| (attribute.name.local.as_ref(), attribute.value.as_str())),
+                    .map(|attribute| (attribute.name.local.as_str(), attribute.value.as_str())),
             )
             .map_err(|message| RuntimeError::InvalidPackage(message.to_owned()))?;
         }
@@ -383,13 +395,13 @@ fn inspect_document_profile(document: &HtmlDocument) -> Vec<DiagnosticMessage> {
         let Some(element) = node.element_data() else {
             continue;
         };
-        let tag = element.name.local.as_ref();
+        let tag = element.name.local.as_str();
         if UNSUPPORTED_TAGS.contains(&tag) {
             messages.push(DiagnosticMessage {
                 level: "warning".into(),
                 code: "html.element_unsupported".into(),
                 message: format!("<{tag}> is outside the supported desktop profile and is inert."),
-                node_id: Some(node.id),
+                node_id: Some(node.id.as_u64()),
             });
         }
         if tag == "a"
@@ -401,7 +413,7 @@ fn inspect_document_profile(document: &HtmlDocument) -> Vec<DiagnosticMessage> {
                 message: format!(
                     "Navigation is disabled; link target `{href}` will not be opened."
                 ),
-                node_id: Some(node.id),
+                node_id: Some(node.id.as_u64()),
             });
         }
     }
@@ -429,7 +441,9 @@ pub(crate) fn resolve_until_quiet(
     mut last_requests: Option<usize>,
 ) {
     for _ in 0..MAX_RESOURCE_RESOLVE_PASSES {
-        document.resolve(time);
+        document.resolve_frame(blitz_traits::time::Timestamp::from_duration(
+            std::time::Duration::from_secs_f64(time),
+        ));
         let requests = audit.request_count();
         if !document.has_pending_critical_resources() && last_requests == Some(requests) {
             return;
@@ -547,7 +561,7 @@ fn build_report(
     phase: Phase,
     audit: &ResourceAudit,
     base_messages: &[DiagnosticMessage],
-    paint_order: &[usize],
+    paint_order: &[blitz_dom::NodeId],
     interaction: Option<InteractionEvidence>,
 ) -> DiagnosticReport {
     let paint_indices: BTreeMap<_, _> = paint_order
@@ -579,7 +593,7 @@ fn build_report(
         node_count: document.tree().len(),
         retained_scene_order_kind: "Blitz element paint traversal; text paints inside inline roots"
             .into(),
-        retained_scene_order: paint_order.to_vec(),
+        retained_scene_order: paint_order.iter().map(|id| id.as_u64()).collect(),
         fonts: collect_fonts(document),
         resources: audit.records(),
         diagnostics,
@@ -593,25 +607,56 @@ fn build_report(
                 .into(),
         ],
         interaction,
-        tree: build_node(document, 0, &paint_indices),
+        tree: build_node(document, document.root_node().id, &paint_indices),
     }
+}
+
+pub(crate) fn diagnostic_bounds(document: &HtmlDocument, node: &blitz_dom::Node) -> LogicalRect {
+    let layout = node.try_layout_data();
+    let owner = if layout.is_some() {
+        Some(node)
+    } else {
+        node.containing_block().and_then(|id| document.get_node(id))
+    };
+    let Some(owner) = owner else {
+        return safe_rect(0., 0., 0., 0.);
+    };
+    let p = owner.absolute_position(0., 0.);
+    let (w, h) = layout
+        .map(|l| (l.final_layout.size.width, l.final_layout.size.height))
+        .unwrap_or_default();
+    safe_rect(p.x, p.y, w, h)
+}
+
+pub(crate) fn layout_labels(node: &blitz_dom::Node) -> [String; 4] {
+    let Some(style) = node.primary_styles() else {
+        return ["block", "relative", "visible", "visible"].map(String::from);
+    };
+    let b = style.get_box();
+    let display = if b.display.outside() == stylo::values::specified::box_::DisplayOutside::None {
+        "none".to_owned()
+    } else if b.display.inside() == stylo::values::specified::box_::DisplayInside::Flow {
+        "block".to_owned()
+    } else {
+        format!("{:?}", b.display.inside()).to_ascii_lowercase()
+    };
+    [
+        display,
+        format!("{:?}", b.position).to_ascii_lowercase(),
+        format!("{:?}", b.overflow_x).to_ascii_lowercase(),
+        format!("{:?}", b.overflow_y).to_ascii_lowercase(),
+    ]
 }
 
 fn build_node(
     document: &HtmlDocument,
-    node_id: usize,
-    paint_indices: &BTreeMap<usize, usize>,
+    node_id: blitz_dom::NodeId,
+    paint_indices: &BTreeMap<blitz_dom::NodeId, usize>,
 ) -> DiagnosticNode {
     let node = document
         .get_node(node_id)
         .expect("bounded traversal only contains live nodes");
-    let absolute = node.absolute_position(0.0, 0.0);
-    let logical_bounds = safe_rect(
-        absolute.x,
-        absolute.y,
-        node.final_layout.size.width,
-        node.final_layout.size.height,
-    );
+    let logical_bounds = crate::adapter::diagnostic_bounds(document, node);
     let element = node.element_data();
     let tag = element.map(|value| value.name.local.to_string());
     let html_id = element
@@ -625,10 +670,7 @@ fn build_node(
         .collect();
     classes.sort();
 
-    let display = format!("{:?}", node.style.display).to_ascii_lowercase();
-    let position = format!("{:?}", node.style.position).to_ascii_lowercase();
-    let overflow_x = format!("{:?}", node.style.overflow.x).to_ascii_lowercase();
-    let overflow_y = format!("{:?}", node.style.overflow.y).to_ascii_lowercase();
+    let [display, position, overflow_x, overflow_y] = crate::adapter::layout_labels(node);
     let visibility = node
         .primary_styles()
         .map(|styles| format!("{:?}", styles.get_inherited_box().visibility).to_ascii_lowercase())
@@ -636,7 +678,7 @@ fn build_node(
     let visible = display != "none" && visibility == "visible";
 
     let background_srgba = node.primary_styles().map(|styles| {
-        let current = styles.clone_color();
+        let current = styles.slow_clone_color();
         let color = styles
             .get_background()
             .background_color
@@ -655,17 +697,17 @@ fn build_node(
     let image = image_diagnostic(node);
 
     let mut child_ids = Vec::with_capacity(node.children.len() + 2);
-    if let Some(before) = node.before {
+    if let Some(before) = node.before() {
         child_ids.push(before);
     }
     child_ids.extend(node.children.iter().copied());
-    if let Some(after) = node.after {
+    if let Some(after) = node.after() {
         child_ids.push(after);
     }
 
     DiagnosticNode {
-        experiment_node_id: node.id,
-        parent_node_id: node.parent,
+        experiment_node_id: node.id.as_u64(),
+        parent_node_id: node.parent.map(blitz_dom::NodeId::as_u64),
         node_kind: format!("{:?}", node.data.kind()).to_ascii_lowercase(),
         tag,
         html_id,
@@ -697,8 +739,8 @@ fn build_node(
 
 pub(crate) fn border_radii(node: &Node) -> Option<CornerRadii> {
     let styles = node.primary_styles()?;
-    let width = CSSPixelLength::new(node.final_layout.size.width);
-    let height = CSSPixelLength::new(node.final_layout.size.height);
+    let width = CSSPixelLength::new(node.final_layout().size.width);
+    let height = CSSPixelLength::new(node.final_layout().size.height);
     let resolve = |radius: &stylo::values::computed::BorderCornerRadius| {
         [
             round(radius.0.width.0.resolve(width).px()),
@@ -742,13 +784,13 @@ pub(crate) fn text_diagnostic(node: &Node) -> Option<TextDiagnostic> {
 pub(crate) fn inline_text_layout_bounds(node: &Node, layout: &TextLayout) -> LogicalRect {
     let scale = layout.layout.scale();
     // absolute_position already includes the node's layout location.
-    let inset = node.final_layout.border + node.final_layout.padding;
+    let inset = node.final_layout().border + node.final_layout().padding;
     let origin = node.absolute_position(inset.left, inset.top);
     // full_width() is measured before alignment. Match the horizontal
     // origin of Parley's positioned glyph runs on *each* line, including
     // indentation, RTL offsets and shorter lines in a wrapped block.
     let justify = node.primary_styles().is_some_and(|style| {
-        style.clone_text_align() == stylo::values::specified::TextAlignKeyword::Justify
+        style.slow_clone_text_align() == stylo::values::specified::TextAlignKeyword::Justify
     });
     let (left, right) = layout
         .layout
@@ -831,7 +873,7 @@ pub(crate) fn collect_fonts(document: &HtmlDocument) -> Vec<FontRecord> {
     fonts.into_iter().collect()
 }
 
-pub(crate) fn collect_retained_paint_order(document: &HtmlDocument) -> Vec<usize> {
+pub(crate) fn collect_retained_paint_order(document: &HtmlDocument) -> Vec<blitz_dom::NodeId> {
     let mut order = Vec::new();
     let mut seen = BTreeSet::new();
     if let Some(root) = document.try_root_element() {
@@ -842,9 +884,9 @@ pub(crate) fn collect_retained_paint_order(document: &HtmlDocument) -> Vec<usize
 
 fn collect_paint_node(
     document: &HtmlDocument,
-    node_id: usize,
-    seen: &mut BTreeSet<usize>,
-    order: &mut Vec<usize>,
+    node_id: blitz_dom::NodeId,
+    seen: &mut BTreeSet<blitz_dom::NodeId>,
+    order: &mut Vec<blitz_dom::NodeId>,
 ) {
     if !seen.insert(node_id) {
         return;
@@ -872,7 +914,7 @@ fn collect_paint_node(
 
 fn pointer_event(x: f32, y: f32, pressed: bool) -> BlitzPointerEvent {
     BlitzPointerEvent {
-        id: BlitzPointerId::Mouse,
+        id: BlitzPointerId::MOUSE,
         is_primary: true,
         coords: PointerCoords {
             page_x: x,
@@ -916,7 +958,7 @@ fn compare_interaction(
     before: &DiagnosticReport,
     after: &DiagnosticReport,
     phase: Phase,
-    target_node_id: usize,
+    target_node_id: blitz_dom::NodeId,
     state_changed: bool,
     dirty_before: usize,
     damaged_before: usize,
@@ -966,10 +1008,10 @@ fn compare_interaction(
             })
         })
         .count();
-    let target = after_nodes.get(&target_node_id);
+    let target = after_nodes.get(&target_node_id.as_u64());
     InteractionEvidence {
         phase,
-        target_node_id,
+        target_node_id: target_node_id.as_u64(),
         state_changed,
         target_hovered: target.is_some_and(|node| node.hovered),
         target_active: target.is_some_and(|node| node.active),
@@ -988,7 +1030,7 @@ fn compare_interaction(
     }
 }
 
-fn flatten_nodes(root: &DiagnosticNode) -> BTreeMap<usize, &DiagnosticNode> {
+fn flatten_nodes(root: &DiagnosticNode) -> BTreeMap<u64, &DiagnosticNode> {
     let mut nodes = BTreeMap::new();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {

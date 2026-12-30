@@ -17,10 +17,10 @@ impl LiveDocument {
         let mut next = self.document.get_hover_node_id();
         while let Some(node) = next.and_then(|id| self.document.get_node(id)) {
             scrollport |= node.primary_styles().is_some_and(|s| {
-                matches!(s.clone_overflow_y(), Overflow::Auto | Overflow::Scroll)
-                    || matches!(s.clone_overflow_x(), Overflow::Auto | Overflow::Scroll)
+                matches!(s.slow_clone_overflow_y(), Overflow::Auto | Overflow::Scroll)
+                    || matches!(s.slow_clone_overflow_x(), Overflow::Auto | Overflow::Scroll)
             });
-            if scrollport && node.transform.is_some() {
+            if scrollport && node.transform().is_some() {
                 return true;
             }
             next = node.layout_parent.get();
@@ -40,14 +40,18 @@ impl LiveDocument {
         if self.scroll_hover == hit {
             return cleared;
         }
-        let old = self.document.maybe_node_layout_ancestors(self.scroll_hover);
-        let new = self.document.maybe_node_layout_ancestors(hit);
+        let old = self
+            .document
+            .maybe_node_element_ancestors(self.scroll_hover);
+        let new = self.document.maybe_node_element_ancestors(hit);
         let common = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
         for &id in &old[common..] {
-            self.document.snapshot_node_and(id, Node::unhover);
+            self.document
+                .snapshot_node_and(id, stylo_dom::ElementState::HOVER, Node::unhover);
         }
         for &id in &new[common..] {
-            self.document.snapshot_node_and(id, Node::hover);
+            self.document
+                .snapshot_node_and(id, stylo_dom::ElementState::HOVER, Node::hover);
         }
         self.scroll_hover = hit;
         true
@@ -57,8 +61,9 @@ impl LiveDocument {
         let Some(slot) = self.scroll_hover.take() else {
             return false;
         };
-        for id in self.document.node_layout_ancestors(slot) {
-            self.document.snapshot_node_and(id, Node::unhover);
+        for id in self.document.node_element_ancestors(slot) {
+            self.document
+                .snapshot_node_and(id, stylo_dom::ElementState::HOVER, Node::unhover);
         }
         true
     }
@@ -67,8 +72,9 @@ impl LiveDocument {
         self.refresh_hover(point);
         self.scroll_active = self.scroll_hover;
         if let Some(slot) = self.scroll_active {
-            for id in self.document.node_layout_ancestors(slot) {
-                self.document.snapshot_node_and(id, Node::active);
+            for id in self.document.node_element_ancestors(slot) {
+                self.document
+                    .snapshot_node_and(id, stylo_dom::ElementState::ACTIVE, Node::active);
             }
         }
     }
@@ -77,8 +83,9 @@ impl LiveDocument {
         let Some(slot) = self.scroll_active.take() else {
             return false;
         };
-        for id in self.document.node_layout_ancestors(slot) {
-            self.document.snapshot_node_and(id, Node::unactive);
+        for id in self.document.node_element_ancestors(slot) {
+            self.document
+                .snapshot_node_and(id, stylo_dom::ElementState::ACTIVE, Node::unactive);
         }
         true
     }

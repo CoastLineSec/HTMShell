@@ -38,7 +38,7 @@ impl MarkupProfile {
         kind: LiveDocumentKind,
         document: &HtmlDocument,
         component_actions: &[crate::ComponentActionConsumerRecord],
-    ) -> Result<Option<usize>, RuntimeError> {
+    ) -> Result<Option<blitz_dom::NodeId>, RuntimeError> {
         if self == Self::Standalone {
             // Standalone actions are registered buttons, never legacy ID shortcuts.
             return Ok(None);
@@ -103,7 +103,7 @@ impl LiveDocumentKind {
                 document
                     .get_node(slot)
                     .and_then(|node| node.element_data())
-                    .is_some_and(|element| element.name.local.as_ref() == "button")
+                    .is_some_and(|element| element.name.local.as_str() == "button")
             } else {
                 builtins.action_candidates().any(|id| {
                     builtins
@@ -153,7 +153,7 @@ pub(super) fn required_live_selector(
     selector: &str,
     replacement_action: Option<ShellAction>,
     component_actions: &[crate::ComponentActionConsumerRecord],
-) -> Result<usize, RuntimeError> {
+) -> Result<blitz_dom::NodeId, RuntimeError> {
     if let Some(slot) = document
         .query_selector(selector)
         .map_err(|error| RuntimeError::InvalidMutationTarget(format!("{error:?}")))?
@@ -176,9 +176,9 @@ fn missing_selector(selector: &str) -> RuntimeError {
 
 pub(super) fn text_target(
     document: &HtmlDocument,
-    parent: usize,
+    parent: blitz_dom::NodeId,
     selector: &str,
-) -> Result<usize, RuntimeError> {
+) -> Result<blitz_dom::NodeId, RuntimeError> {
     document
         .get_node(parent)
         .and_then(|node| {
@@ -196,7 +196,7 @@ pub(super) fn text_target(
 fn validate_host_slot(
     document: &HtmlDocument,
     selector: &str,
-    slot: usize,
+    slot: blitz_dom::NodeId,
 ) -> Result<(), RuntimeError> {
     if document
         .query_selector_all(selector)
@@ -212,7 +212,7 @@ fn validate_host_slot(
     while let Some(node) = current.and_then(|id| document.get_node(id)) {
         if node
             .element_data()
-            .is_some_and(|element| element.name.local.as_ref() == "template")
+            .is_some_and(|element| element.name.local.as_str() == "template")
         {
             return Err(RuntimeError::InvalidMutationTarget(format!(
                 "{selector} cannot be supplied by an inert template"

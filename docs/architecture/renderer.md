@@ -131,6 +131,20 @@ transformed spatial, or uncertain changes use a complete GPU render. A partial
 transaction becomes current only after all selected tiles have rendered and
 copied successfully.
 
+A change to shaped text or a retained text node uses one scratch replay
+with absolute glyph X. In a single tile row its guarded top is aligned to
+Vello's 16-pixel raster grid. Across rows prefer the surface origin. A
+single contiguous update that exceeds the budget from that origin can use
+one guarded, vertically aligned band spanning all its rows. This keeps the
+entire glyph in one coordinate system. Disjoint damage still produces
+separate writes: no prefix or gap is copied. Budget
+the actual guarded replay including the prefix. If it exceeds 30 percent
+of the target or 64 MiB, render the complete frame on the GPU. In particular,
+a centered clock on a thin panel may need a full render, while a small
+left-aligned update can stay partial. Never substitute compact translated
+text tiles to meet the budget. This limits coordinate-dependent coverage
+changes; it does not guarantee reproducible antialiasing across draws.
+
 Inline text damage uses the bounds of the layout root that paints the glyphs.
 Nested inline elements can own text without owning its layout. The bounds use
 the layout root's border and padding inset once, matching the paint origin.

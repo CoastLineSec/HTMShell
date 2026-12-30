@@ -216,7 +216,35 @@ pub(super) fn select_damage_work(
         };
     }
     let target_pixels = u64::from(plan.physical_width) * u64::from(plan.physical_height);
-    if guarded_pixels.saturating_mul(100) > target_pixels.saturating_mul(MAX_PARTIAL_AREA_PERCENT) {
+    let text_changed = plan
+        .delta
+        .resource_changes
+        .iter()
+        .any(|change| change.id.kind == crate::render::ResourceKind::ShapedText)
+        || plan
+            .delta
+            .changes
+            .iter()
+            .any(|change| change.id.subpart == crate::render::scene::SceneSubpart::Text);
+    if text_changed && let Some(mut replay) = text_replay(&tiles) {
+        // A single contiguous update can straddle a tile boundary. If
+        // extending to y=0 would lose partial rendering, translate the
+        // entire run together, never each half of a glyph independently.
+        if damage.len() == 1 && !within_budget(replay.scratch_pixels(), target_pixels) {
+            let top = tiles[0].scratch_origin_y & !15;
+            let bottom = replay.scratch_origin_y + replay.scratch_height;
+            replay.scratch_origin_y = top;
+            replay.source_y = replay.core.y - top;
+            replay.scratch_height = bottom - top;
+        }
+        // Translating compact tiles can change glyph coverage. Never fall
+        // back to translated tiles when the phase-preserving replay is too
+        // expensive. The original tile count and actual area both bound work.
+        guarded_pixels = replay.scratch_pixels();
+        tiles.clear();
+        tiles.push(replay);
+    }
+    if !within_budget(guarded_pixels, target_pixels) {
         return DamageRenderDecision::FullGpu {
             damage,
             reason: FullRenderReason::AreaThreshold,
@@ -229,6 +257,48 @@ pub(super) fn select_damage_work(
         tile_pixels,
         guarded_pixels,
     }
+}
+
+fn within_budget(pixels: u64, target_pixels: u64) -> bool {
+    pixels.saturating_mul(100) <= target_pixels.saturating_mul(MAX_PARTIAL_AREA_PERCENT)
+        && pixels <= super::live::MAX_LIVE_SCRATCH_BYTES / 4
+}
+
+// Replay from absolute X. A single tile row can keep the guarded top
+// aligned to Vello's 16px raster phase. Across rows even phase-aligned
+// translations can give parts of one glyph different coverage. Use a
+// common origin there, preferring y=0. Copy only damaged intersections:
+// neither the prefix nor gaps between disjoint labels are backing writes.
+fn text_replay(tiles: &[DamageTile]) -> Option<DamageTile> {
+    let first = tiles.first()?;
+    let last = tiles.last()?;
+    let mut left = first.core.x;
+    let mut right = left + first.core.width;
+    let mut width = first.scratch_origin_x + first.scratch_width;
+    for tile in &tiles[1..] {
+        left = left.min(tile.core.x);
+        right = right.max(tile.core.x + tile.core.width);
+        width = width.max(tile.scratch_origin_x + tile.scratch_width);
+    }
+    let top = if first.core.y == last.core.y {
+        first.scratch_origin_y & !15
+    } else {
+        0
+    };
+    Some(DamageTile {
+        core: PhysicalDamageRect {
+            x: left,
+            y: first.core.y,
+            width: right - left,
+            height: last.core.y + last.core.height - first.core.y,
+        },
+        scratch_origin_x: 0,
+        scratch_origin_y: top,
+        source_x: left,
+        source_y: first.core.y - top,
+        scratch_width: width,
+        scratch_height: last.scratch_origin_y + last.scratch_height - top,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -433,6 +503,144 @@ mod tests {
             y,
             width,
             height,
+        }
+    }
+
+    #[test]
+    fn text_strip_preserves_phase_guard_and_copy_bounds_within_budget() {
+        use crate::render::{
+            ResourceChange, ResourceKind, ResourceOwner, SceneResourceId, SceneResourceKey,
+            SceneResourceVersion,
+        };
+        let mut frame = plan(
+            DamageRegion::Rects(vec![rect(120.0, 140.0, 80.0, 12.0)]),
+            800,
+            600,
+        );
+        frame.delta.resource_changes.push(ResourceChange {
+            id: SceneResourceId {
+                kind: ResourceKind::ShapedText,
+                owner: ResourceOwner::Process,
+                key: SceneResourceKey::Process { name: "run".into() },
+            },
+            old_version: Some(SceneResourceVersion(1)),
+            new_version: Some(SceneResourceVersion(2)),
+        });
+        let DamageRenderDecision::Partial {
+            tiles,
+            damage,
+            guarded_pixels,
+            tile_pixels,
+        } = select_damage_work(&frame, true, false)
+        else {
+            panic!("expected partial update")
+        };
+        assert_eq!(tiles.len(), 1);
+        let tile = tiles[0];
+        assert_eq!((tile.scratch_origin_x, tile.scratch_origin_y), (0, 112));
+        assert_eq!((tile.source_x, tile.source_y), (64, 16));
+        assert_eq!(tile_pixels, 3 * 64 * 64);
+        assert_eq!(guarded_pixels, 258 * 82);
+        assert_eq!(tile.damaged_core(damage[0]), Some(damage[0]));
+        frame.damage = DamageRegion::Rects(vec![rect(120.0, 127.0, 80.0, 12.0)]);
+        let DamageRenderDecision::Partial {
+            tiles,
+            tile_pixels,
+            guarded_pixels,
+            ..
+        } = select_damage_work(&frame, true, false)
+        else {
+            panic!("two rows should fit")
+        };
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(tile_pixels, 6 * 64 * 64);
+        assert_eq!(guarded_pixels, 258 * 194);
+        assert_eq!(
+            (tiles[0].scratch_origin_x, tiles[0].scratch_origin_y),
+            (0, 0)
+        );
+    }
+
+    fn moved_text(
+        damage: Vec<crate::model::LogicalRect>,
+        width: u32,
+        height: u32,
+    ) -> DamageRenderDecision {
+        let mut frame = plan(DamageRegion::Rects(damage), width, height);
+        frame.delta.changes.push(crate::render::SceneNodeChange {
+            id: SceneNodeId {
+                subpart: SceneSubpart::Text,
+                ..frame.scene.root
+            },
+            kinds: BTreeSet::new(),
+            old_bounds: None,
+            new_bounds: None,
+        });
+        select_damage_work(&frame, true, false)
+    }
+
+    #[test]
+    fn disjoint_text_keeps_exact_copies_and_small_panel_work() {
+        let DamageRenderDecision::Partial {
+            tiles,
+            damage,
+            guarded_pixels,
+            ..
+        } = moved_text(
+            vec![rect(8., 5., 20., 14.), rect(140., 5., 20., 14.)],
+            768,
+            32,
+        )
+        else {
+            panic!("a bounded update should remain partial")
+        };
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(guarded_pixels, 194 * 32);
+        assert_eq!(damage.len(), 2);
+        for rect in damage {
+            assert_eq!(tiles[0].damaged_core(rect), Some(rect));
+        }
+    }
+
+    #[test]
+    fn contiguous_text_across_rows_can_use_one_bounded_aligned_band() {
+        let DamageRenderDecision::Partial {
+            tiles,
+            damage,
+            guarded_pixels,
+            ..
+        } = moved_text(vec![rect(365., 246., 122., 28.)], 800, 450)
+        else {
+            panic!("one guarded band should fit")
+        };
+        assert_eq!(tiles.len(), 1);
+        let tile = tiles[0];
+        assert_eq!(tile.damaged_core(damage[0]), Some(damage[0]));
+        assert_eq!((tile.scratch_origin_x, tile.scratch_origin_y), (0, 176));
+        assert_eq!((tile.source_x, tile.source_y), (320, 16));
+        assert_eq!(guarded_pixels, 514 * 146);
+        assert!(!within_budget(514 * 322, 800 * 450));
+    }
+
+    #[test]
+    fn over_budget_text_uses_full_render_not_compact_translation() {
+        for (w, h, damage) in [
+            (768, 32, vec![rect(610., 4., 40., 18.)]),
+            // The two compact updates would fit separately. The absolute
+            // replay exceeds 64 MiB but not the 30 percent area budget.
+            (
+                8192,
+                8192,
+                vec![rect(4500., 40., 12., 10.), rect(16., 4096., 14., 12.)],
+            ),
+        ] {
+            assert!(matches!(
+                moved_text(damage, w, h),
+                DamageRenderDecision::FullGpu {
+                    reason: FullRenderReason::AreaThreshold,
+                    ..
+                }
+            ));
         }
     }
 

@@ -193,7 +193,9 @@ pub(super) fn parse_commands(
         let mut nodes = Vec::new();
         while *cursor < commands.len() {
             match &commands[*cursor] {
-                RenderCommand::PushLayer(_) | RenderCommand::PushClipLayer(_) => {
+                RenderCommand::PushLayer(_)
+                | RenderCommand::PushClipLayer(_)
+                | RenderCommand::PushMaskLayer(_) => {
                     let push = commands[*cursor].clone();
                     *cursor += 1;
                     let children = parse(commands, cursor, true)?;
@@ -865,6 +867,7 @@ pub(super) fn effect_replay_mode(
 pub(super) fn discard_effect_group(push: &mut RenderCommand, children: &mut Vec<RecordedNode>) {
     children.clear();
     *push = RenderCommand::PushClipLayer(ClipCommand {
+        fill: peniko::Fill::NonZero,
         transform: Affine::IDENTITY,
         clip: Rect::ZERO.to_path(0.1),
     });
@@ -989,6 +992,7 @@ pub(super) fn remove_identity_filter(
     layer.filter = None;
     if layer.alpha == 1.0 && layer.backdrop_filter.is_none() {
         *push = RenderCommand::PushClipLayer(ClipCommand {
+            fill: peniko::Fill::NonZero,
             transform: Affine::IDENTITY,
             clip,
         });
@@ -1028,7 +1032,7 @@ mod tests {
             ForegroundEffectId::for_node(
                 ExperimentalDocumentIdentity { serial: 1 },
                 ExperimentalNodeIdentity {
-                    slot: 2,
+                    slot: blitz_dom::NodeId::from_u64(2),
                     generation: 3,
                 },
             ),
@@ -1193,11 +1197,12 @@ mod tests {
 
     fn push_test_filter(scene: &mut Scene, bounds: Rect) {
         scene.push_layer(
+            peniko::Fill::NonZero,
             peniko::Mix::Normal,
             1.0,
             Affine::IDENTITY,
             &bounds,
-            Some(Arc::new(anyrender::Filter::empty())),
+            Some(Arc::new(anyrender::Filter::new(kurbo::Rect::ZERO))),
             None,
         );
     }
@@ -1266,11 +1271,12 @@ mod tests {
         let total = replay * ancestors * element;
         let mut recording = Scene::new();
         recording.push_layer(
+            peniko::Fill::NonZero,
             peniko::Mix::Normal,
             1.0,
             total,
             &Rect::new(0.0, 0.0, 2.0, 2.0),
-            Some(Arc::new(anyrender::Filter::empty())),
+            Some(Arc::new(anyrender::Filter::new(kurbo::Rect::ZERO))),
             None,
         );
         let (to_filter, from_filter) =
@@ -1306,11 +1312,12 @@ mod tests {
             for (x, y) in [(10.375, 17.625), (-53.125, -14.375)] {
                 let mut recording = Scene::new();
                 recording.push_layer(
+                    peniko::Fill::NonZero,
                     peniko::Mix::Normal,
                     1.0,
                     Affine::new([scale, 0.0, 0.0, scale, x, y]),
                     &Rect::new(0.0, 0.0, 2.0, 2.0),
-                    Some(Arc::new(anyrender::Filter::empty())),
+                    Some(Arc::new(anyrender::Filter::new(kurbo::Rect::ZERO))),
                     None,
                 );
                 assert_eq!(
@@ -1332,11 +1339,12 @@ mod tests {
             let make_command = |transform| {
                 let mut recording = Scene::new();
                 recording.push_layer(
+                    peniko::Fill::NonZero,
                     peniko::Mix::Normal,
                     1.0,
                     transform,
                     &Rect::new(0.0, 0.0, 2.0, 2.0),
-                    Some(Arc::new(anyrender::Filter::empty())),
+                    Some(Arc::new(anyrender::Filter::new(kurbo::Rect::ZERO))),
                     None,
                 );
                 recording.commands.remove(0)
@@ -1442,6 +1450,7 @@ mod tests {
             peniko::Color::from_rgb8(255, 0, 0),
             None,
             &Rect::new(2.0, 2.0, 4.0, 4.0),
+            anyrender::AntiAliasing::Enabled,
         );
         recording.pop_layer();
         let mut plans = vec![
@@ -1516,6 +1525,7 @@ mod tests {
                 peniko::Color::from_rgb8(255, 0, 0),
                 None,
                 &Rect::new(-4.0, 0.0, -2.0, 2.0),
+                anyrender::AntiAliasing::Enabled,
             );
             recording.pop_layer();
             recording.pop_layer();

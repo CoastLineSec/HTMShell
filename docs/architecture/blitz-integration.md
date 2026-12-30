@@ -2,15 +2,39 @@
 
 The workspace selects a single revision of [CoastLineSec/blitz](https://github.com/CoastLineSec/blitz)
 for DOM, HTML, Paint and Traits. See the workspace manifest and lockfile for
-the exact revision. The [integration register](https://github.com/CoastLineSec/blitz/blob/05e33130ea08b1dcac199054c8f65d047838fa02/docs/htmshell-integration.md)
-links each change to its source and tests. These corrections build on selector ownership
-revision `74b51b07ac0562b8de7a52bc6c1ba4511706af93`, based on DioxusLabs/blitz
-`389e3762fc0ac19f6de7c0cec7201d0c8bde393a`.
-The two packages use MIT OR Apache-2.0; both license texts remain in the
-integration tree. The MIT notice for adapted hit geometry remains in HTMShell.
+the exact revision. This beta.8-line integration uses DioxusLabs/blitz
+`b439e7440eabbc74e69a6ec311c3311ba12943ee`. The [prior integration register](https://github.com/CoastLineSec/blitz/blob/05e33130ea08b1dcac199054c8f65d047838fa02/docs/htmshell-integration.md)
+records the original corrections and attribution (MIT OR Apache-2.0).
+Both license texts remain in the fork. The MIT notice for adapted hit
+geometry remains in HTMShell.
 
-DOM: `packages/blitz-dom` (0.3.0-beta.1); changed paths are
-`src/stylo.rs`, `src/node/node.rs`, `assets/default.css` and `src/document.rs`.
+| Fork commit | Owner and scope |
+| --- | --- |
+| `c3253acd7` | DOM document, selector scope and Stylo bridge: generational membership, isolated selector matching, true document root, media change invalidation |
+| `75b562544` | DOM node: exact vertical line hit and glyph-only query |
+| `065502172` | UA CSS and paint: marked range dimensions, track and thumb |
+| `591941e98` | Paint: opt-in complete source recording |
+| `a8a730fa8` | DOM: explicitly enable legacy hidden-filter hoisting for this consumer only |
+| `e61dc388c` | DOM: seed Fontique's system Latin fallback once per default Linux font context; preserve shaping language |
+| `1a69d6d68` | DOM and paint: respect overflow and zero-opacity barriers when hoisting across a hidden filter |
+
+Keep versions synchronized across DOM, HTML, Paint and Traits. The same
+repository supplies the layout and text bridges. Use an exact Git revision,
+not a floating branch. For an update, start from a clean upstream revision,
+replay the focused changes in order, compare with and without each change
+and pin the verified result together with its Cargo lockfile. Do not drop
+a patch solely because an upstream issue closed. Repeat the consumer
+regressions below, including physical and retained-frame comparisons.
+
+## Independent overrides
+
+The [former Vello Encoding patch](https://github.com/CoastLineSec/HTMShell/blob/190fd6a134aa068958fdae3d169283c617d8f6f7/third-party/vello_encoding/HTMSHELL-PATCH.md)
+protected raster residency across image-free passes. Registry Vello and
+Vello Encoding 0.12.1 include the [atlas fix](https://github.com/linebender/vello/pull/2090).
+Keep the resolver and hardware persistence checks when upgrading; test
+alternating resources, partial updates and device reconstruction, not just
+the first frame. The separate libspa-sys patch belongs to PipeWire build
+compatibility and is not part of this engine integration.
 
 ## Responsive selector scopes
 
@@ -61,7 +85,7 @@ Keep the inheritance, projection and live resize regressions in HTMShell.
 ## Inline pointer coordinates
 
 Inline layout (`src/layout/inline.rs`) includes the container's border and
-padding in the position of each inline box. `Node::hit_inner` now visits
+padding in the position of each inline box. The upstream hit path visits
 child boxes before subtracting those insets for inline text. This keeps
 hover and pressed styles aligned with the painter's child transforms.
 
@@ -75,9 +99,13 @@ host's `first_shell_overlay_buttons_hit_their_painted_positions` test.
 
 ## Paint integration
 
-Paint: `packages/blitz-paint` (0.3.0-beta.1); changed paths are
-`src/lib.rs`, `src/render.rs`, `src/render/clip_path.rs` and
-`src/render/form_controls.rs`.
+The current engine supplies padded inline placement, scrolled inline
+positioning and empty inset clips directly. The tests below remain important
+even though these local corrections were retired. An explicit compatibility
+feature preserves an explicitly visible, raised child when a hidden parent
+would otherwise isolate it for a filter alone. It does not bypass a mask,
+transform, opacity or overflow boundary. Recheck
+`filter_plans_follow_hidden_and_hoisted_painter_reachability` before removal.
 
 ## Range controls
 

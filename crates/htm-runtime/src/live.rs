@@ -739,8 +739,8 @@ pub struct LiveDocument {
     scrolled_nodes: BTreeSet<ExperimentalNodeIdentity>,
     // Visual state only. Retire these slots before row removal, just like
     // Blitz's own hover/active state. Gesture identities remain separate.
-    scroll_hover: Option<usize>,
-    scroll_active: Option<usize>,
+    scroll_hover: Option<blitz_dom::NodeId>,
+    scroll_active: Option<blitz_dom::NodeId>,
     keyboard_focus: Option<ExperimentalNodeIdentity>,
     pressed_action: Option<PendingActivation>,
     mute_sink_guard: Option<u64>,
@@ -1459,7 +1459,11 @@ impl LiveDocument {
                 )
             }
             _ => (
-                HtmlDocument::from_html(html, config),
+                {
+                    let mut doc = HtmlDocument::from_html(html, config);
+                    crate::component::attach_template_contents(&mut doc);
+                    doc
+                },
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
@@ -1486,7 +1490,7 @@ impl LiveDocument {
             }
             _ => RepeatSelectorScopes::default(),
         };
-        document.set_incremental_layout(true);
+
         validate_document_limits(&document)?;
         let html_parse_ms = elapsed_ms(parse_started);
 
@@ -1598,7 +1602,7 @@ impl LiveDocument {
                 .enumerate()
                 .map(|(order, slot)| (slot, order))
                 .collect();
-            let position = |slot: usize| {
+            let position = |slot: blitz_dom::NodeId| {
                 positions.get(&slot).copied().ok_or_else(|| {
                     RuntimeError::InvalidPackage(
                         "compiled row binding is outside its prototype".into(),
@@ -5130,7 +5134,7 @@ impl LiveDocument {
     fn attach_outer_item_scopes(
         &mut self,
         repeat: &LiveRepeat,
-        clone_slots: &[usize],
+        clone_slots: &[blitz_dom::NodeId],
     ) -> Result<(), RuntimeError> {
         if let Some(component) = &repeat.component {
             self.repeat_selector_scopes.attach_row(
@@ -5982,11 +5986,23 @@ impl LiveDocument {
         }
         let started = Instant::now();
         let time = self.started.elapsed().as_secs_f64();
+        // Blitz re-hits the stationary pointer after layout. Consume its
+        // state invalidation before the first paint, at the same frame time.
+        let hover = self.document.get_hover_node_id();
         self.resolve_layout(time);
+        let hover_changed = self.document.get_hover_node_id() != hover;
         let scrolled = self.clamp_scrolled_nodes();
         let blurred = self.reconcile_keyboard_focus();
         let cancelled = self.reconcile_button_press();
-        if scrolled || blurred || cancelled {
+        // A :hover rule can remove the only dismissal route and thereby
+        // undo its own hover. Preserve that unsafe first layout for the
+        // host's atomic rejection / local dismissal policy, rather than
+        // oscillating back into apparent eligibility on a second pass.
+        let lost_close = hover_changed
+            && self.kind == LiveDocumentKind::TransientOverlay
+            && self.markup == MarkupProfile::Standalone
+            && self.validate_standalone_input().is_err();
+        if !lost_close && (hover_changed || scrolled || blurred || cancelled) {
             // A shorter list can expose a different hover target and move
             // hoisted paint children. A hidden or disabled button loses focus.
             // Allow one follow-up for style changes, not a layout loop.
@@ -6007,7 +6023,10 @@ impl LiveDocument {
                 Some(self.audit.request_count()),
             );
         } else {
-            self.document.resolve(time);
+            self.document
+                .resolve_frame(blitz_traits::time::Timestamp::from_duration(
+                    std::time::Duration::from_secs_f64(time),
+                ));
         }
     }
 }
@@ -6145,7 +6164,10 @@ fn blitz_viewport(viewport: ViewportSpec) -> Viewport {
     )
 }
 
-fn required_selector(document: &HtmlDocument, selector: &str) -> Result<usize, RuntimeError> {
+fn required_selector(
+    document: &HtmlDocument,
+    selector: &str,
+) -> Result<blitz_dom::NodeId, RuntimeError> {
     required_live_selector(document, selector, None, &[])
 }
 
@@ -6293,7 +6315,10 @@ fn validate_repeat_numeric_projections(
     Ok(())
 }
 
-fn subtree_slots(document: &HtmlDocument, root: usize) -> Result<Vec<usize>, RuntimeError> {
+fn subtree_slots(
+    document: &HtmlDocument,
+    root: blitz_dom::NodeId,
+) -> Result<Vec<blitz_dom::NodeId>, RuntimeError> {
     let mut slots = Vec::new();
     let mut stack = vec![root];
     while let Some(slot) = stack.pop() {
@@ -6306,7 +6331,10 @@ fn subtree_slots(document: &HtmlDocument, root: usize) -> Result<Vec<usize>, Run
     Ok(slots)
 }
 
-fn template_root_element(document: &HtmlDocument, template: usize) -> Result<usize, RuntimeError> {
+fn template_root_element(
+    document: &HtmlDocument,
+    template: blitz_dom::NodeId,
+) -> Result<blitz_dom::NodeId, RuntimeError> {
     let node = document.get_node(template).ok_or_else(|| {
         RuntimeError::InvalidMutationTarget("contextual template disappeared".into())
     })?;
@@ -6330,12 +6358,13 @@ fn template_root_element(document: &HtmlDocument, template: usize) -> Result<usi
 
 fn node_bounds(node: &blitz_dom::Node) -> LogicalRect {
     // The box itself moves with its ancestors, not with its own contents.
-    let absolute = node.absolute_position(node.scroll_offset.x as f32, node.scroll_offset.y as f32);
+    let absolute =
+        node.absolute_position(node.scroll_offset().x as f32, node.scroll_offset().y as f32);
     LogicalRect {
         x: absolute.x,
         y: absolute.y,
-        width: node.final_layout.size.width,
-        height: node.final_layout.size.height,
+        width: node.final_layout().size.width,
+        height: node.final_layout().size.height,
     }
 }
 
@@ -7171,6 +7200,42 @@ mod tests {
             "<!doctype html><style>html,body{margin:0;background:transparent}button{position:absolute;left:40px;top:40px;width:100px;height:100px;padding:0;border:0;background:red;outline:8px solid blue;clip-path:circle(45px at 50px 50px)}button:hover{HOVER_DECLARATIONS}</style><body id='panel-root'><button id='overlay-toggle' data-htm-element='action-button' data-htm-action='overlay.toggle'></button></body>".replace("HOVER_DECLARATIONS", hover)
         ).unwrap();
         root
+    }
+
+    #[test]
+    fn changing_only_outline_offset_damages_the_exterior_on_entry_and_exit() {
+        let root = paint_only_hover_fixture("offset", "outline-offset:16px");
+        let mut live = LiveDocument::load_surface_document(
+            &root,
+            "panel.html",
+            LiveDocumentKind::Panel,
+            200,
+            200,
+        )
+        .unwrap();
+        let request = LiveRenderRequest::new(200, 200, LIVE_SCALE_DENOMINATOR).unwrap();
+        let frame =
+            |live: &mut LiveDocument| live.render_pending_for(request, 44, 1).unwrap().unwrap();
+        let pixel = |f: &LiveFrame| {
+            let pos = (90 * 200 + 20) * 4;
+            <[u8; 4]>::try_from(&f.premultiplied_rgba[pos..pos + 4]).unwrap()
+        };
+        let initial = frame(&mut live);
+        assert_eq!(pixel(&initial), [0; 4]);
+        assert!(live.pointer_move(90., 90.).unwrap());
+        let hover = frame(&mut live);
+        assert_eq!(pixel(&hover), [0, 0, 255, 255]);
+        assert!(live.pointer_leave());
+        let restored = frame(&mut live);
+        for change in [&hover, &restored] {
+            let d = &change.damage_estimate;
+            assert!(d.x <= 16. && d.y <= 16.);
+            assert!(d.x + d.width >= 164. && d.y + d.height >= 164.);
+            assert!(d.width < 200. && d.height < 200.);
+        }
+        assert_eq!(restored.premultiplied_rgba, initial.premultiplied_rgba);
+        assert!(live.render_pending_for(request, 44, 1).unwrap().is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -9849,6 +9914,10 @@ mod tests {
             .unwrap();
         assert_eq!(enabled.changed_boolean_elements, 3);
         assert!(element_attribute(&panel, "performance", "disabled").is_none());
+        // The new layout pass already reconciles the stationary pointer.
+        // Exercise a genuine re-entry in click_action, not a redundant move.
+        assert_eq!(panel.pointer_position(), Some((x, y)));
+        assert!(panel.pointer_leave());
         assert_eq!(
             click_action(&mut panel, &disabled_bounds),
             LiveAction::PowerProfileSetPerformance

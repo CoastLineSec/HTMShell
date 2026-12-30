@@ -1837,7 +1837,7 @@ impl BuiltInElementIndex {
                 invalid_declaration(&context, format!("unknown built-in element `{kind_name}`"))
             })?;
             let definition = definition(kind);
-            let tag = element.name.local.as_ref();
+            let tag = element.name.local.as_str();
             if !definition.allowed_tags.contains(&tag) {
                 return Err(invalid_declaration(
                     &context,
@@ -1860,7 +1860,7 @@ impl BuiltInElementIndex {
                 ));
             }
             for attribute in element.attrs() {
-                let name = attribute.name.local.as_ref();
+                let name = attribute.name.local.as_str();
                 if name.starts_with("data-htm-")
                     && !allowed_behavior_attributes(kind).contains(&name)
                 {
@@ -2593,7 +2593,7 @@ impl BuiltInElementIndex {
                     "component action consumer no longer denotes an element".to_owned(),
                 )
             })?;
-            if element.name.local.as_ref() != "button" {
+            if element.name.local.as_str() != "button" {
                 return Err(component_action_binding_error(
                     "component action consumer must remain a button".to_owned(),
                 ));
@@ -3217,7 +3217,7 @@ pub(crate) fn allowed_behavior_attributes(kind: BuiltInElementKind) -> &'static 
     }
 }
 
-fn repeat_ancestor(document: &HtmlDocument, slot: usize) -> Option<usize> {
+fn repeat_ancestor(document: &HtmlDocument, slot: blitz_dom::NodeId) -> Option<blitz_dom::NodeId> {
     let mut parent = document.get_node(slot).and_then(|node| node.parent);
     while let Some(candidate) = parent {
         let node = document.get_node(candidate)?;
@@ -3233,7 +3233,10 @@ fn repeat_ancestor(document: &HtmlDocument, slot: usize) -> Option<usize> {
     None
 }
 
-fn peak_monitor_ancestor(document: &HtmlDocument, slot: usize) -> Option<usize> {
+fn peak_monitor_ancestor(
+    document: &HtmlDocument,
+    slot: blitz_dom::NodeId,
+) -> Option<blitz_dom::NodeId> {
     let mut parent = document.get_node(slot).and_then(|node| node.parent);
     while let Some(candidate) = parent {
         let node = document.get_node(candidate)?;
@@ -3275,7 +3278,7 @@ struct PeakMonitorAnalysis {
 
 fn analyze_peak_monitor(
     document: &HtmlDocument,
-    monitor_slot: usize,
+    monitor_slot: blitz_dom::NodeId,
     id: &str,
     analysis: PeakMonitorAnalysis,
     context: &str,
@@ -3387,7 +3390,7 @@ fn analyze_peak_monitor(
                     ));
                 }
                 let definition = definition(kind);
-                let tag = element.name.local.as_ref();
+                let tag = element.name.local.as_str();
                 if !definition.allowed_tags.contains(&tag) {
                     return Err(invalid_declaration(
                         context,
@@ -3395,7 +3398,7 @@ fn analyze_peak_monitor(
                     ));
                 }
                 for attribute in element.attrs() {
-                    let name = attribute.name.local.as_ref();
+                    let name = attribute.name.local.as_str();
                     if name.starts_with("data-htm-")
                         && name != LOCAL_ID_ATTRIBUTE
                         && !allowed_behavior_attributes(kind).contains(&name)
@@ -3554,8 +3557,8 @@ fn analyze_peak_monitor(
                 }
             } else {
                 for attribute in element.attrs() {
-                    if attribute.name.local.as_ref().starts_with("data-htm-")
-                        && attribute.name.local.as_ref() != LOCAL_ID_ATTRIBUTE
+                    if attribute.name.local.as_str().starts_with("data-htm-")
+                        && attribute.name.local.as_str() != LOCAL_ID_ATTRIBUTE
                     {
                         return Err(invalid_declaration(
                             context,
@@ -3589,7 +3592,7 @@ fn analyze_peak_monitor(
 
 fn analyze_peak_channel_repeat(
     document: &HtmlDocument,
-    template_slot: usize,
+    template_slot: blitz_dom::NodeId,
     template_prototype_order: usize,
     ordinal: usize,
     context: &str,
@@ -3601,7 +3604,7 @@ fn analyze_peak_channel_repeat(
         .element_data()
         .ok_or_else(|| invalid_declaration(context, "peak channel repeat must be a template"))?;
     for attribute in element.attrs() {
-        let name = attribute.name.local.as_ref();
+        let name = attribute.name.local.as_str();
         if name.starts_with("data-htm-") && !matches!(name, ELEMENT_ATTRIBUTE | SOURCE_ATTRIBUTE) {
             return Err(invalid_declaration(
                 context,
@@ -3665,7 +3668,7 @@ fn analyze_peak_channel_repeat(
                         format!("`{}` is forbidden inside `peak.channels`", kind.as_str()),
                     ));
                 }
-                let tag = element.name.local.as_ref();
+                let tag = element.name.local.as_str();
                 if !definition(kind).allowed_tags.contains(&tag) {
                     return Err(invalid_declaration(
                         context,
@@ -3770,8 +3773,8 @@ fn analyze_peak_channel_repeat(
                     ));
                 }
                 for attribute in element.attrs() {
-                    if attribute.name.local.as_ref().starts_with("data-htm-")
-                        && attribute.name.local.as_ref() != LOCAL_ID_ATTRIBUTE
+                    if attribute.name.local.as_str().starts_with("data-htm-")
+                        && attribute.name.local.as_str() != LOCAL_ID_ATTRIBUTE
                     {
                         return Err(invalid_declaration(
                             context,
@@ -3800,7 +3803,8 @@ fn analyze_peak_channel_repeat(
     })
 }
 
-type ComponentInputConsumerSlots<'a> = BTreeMap<usize, &'a ComponentInputConsumerRecord>;
+type ComponentInputConsumerSlots<'a> =
+    BTreeMap<blitz_dom::NodeId, &'a ComponentInputConsumerRecord>;
 
 fn index_component_input_consumers(
     consumers: &[ComponentInputConsumerRecord],
@@ -3938,7 +3942,7 @@ pub(crate) fn validate_component_repeat_rows(
                     .ok_or_else(|| {
                         invalid_declaration(context, "contextual component row has no container")
                     })?;
-                let plain_repeat = |slot: &usize| {
+                let plain_repeat = |slot: &blitz_dom::NodeId| {
                     !component_markers.contains(slot)
                         && document
                             .get_node(*slot)
@@ -3947,7 +3951,7 @@ pub(crate) fn validate_component_repeat_rows(
                                 element.attr(LocalName::from(ELEMENT_ATTRIBUTE)) == Some("repeat")
                             })
                 };
-                let is_element = |slot: &&usize| {
+                let is_element = |slot: &&blitz_dom::NodeId| {
                     document
                         .get_node(**slot)
                         .is_some_and(|node| node.is_element())
@@ -4003,7 +4007,7 @@ pub(crate) fn validate_component_repeat_rows(
                 invalid_declaration(context, "component repeat marker is not an element")
             })?;
         for attribute in element.attrs() {
-            let name = attribute.name.local.as_ref();
+            let name = attribute.name.local.as_str();
             if name.starts_with("data-htm-")
                 && !allowed_behavior_attributes(BuiltInElementKind::Repeat).contains(&name)
             {
@@ -4060,7 +4064,7 @@ pub(crate) fn validate_component_repeat_rows(
 fn analyze_repeat(
     document: &HtmlDocument,
     identities: &IdentityRegistry,
-    template_slot: usize,
+    template_slot: blitz_dom::NodeId,
     id: ElementInstanceId,
     source_value: &str,
     context: &str,
@@ -4153,8 +4157,8 @@ fn analyze_repeat(
                         ));
                     }
                     for attribute in element.attrs() {
-                        if attribute.name.local.as_ref().starts_with("data-htm-")
-                            && attribute.name.local.as_ref() != LOCAL_ID_ATTRIBUTE
+                        if attribute.name.local.as_str().starts_with("data-htm-")
+                            && attribute.name.local.as_str() != LOCAL_ID_ATTRIBUTE
                         {
                             return Err(invalid_declaration(
                                 context,
@@ -4175,7 +4179,7 @@ fn analyze_repeat(
                     })?;
                     if kind == BuiltInElementKind::PeakMonitor {
                         let definition = definition(kind);
-                        let tag = element.name.local.as_ref();
+                        let tag = element.name.local.as_str();
                         if !definition.allowed_tags.contains(&tag) {
                             return Err(invalid_declaration(
                                 context,
@@ -4187,7 +4191,7 @@ fn analyze_repeat(
                             ));
                         }
                         for attribute in element.attrs() {
-                            let name = attribute.name.local.as_ref();
+                            let name = attribute.name.local.as_str();
                             if name.starts_with("data-htm-")
                                 && name != LOCAL_ID_ATTRIBUTE
                                 && !allowed_behavior_attributes(kind).contains(&name)
@@ -4363,7 +4367,7 @@ fn analyze_repeat(
                         ));
                     }
                     let definition = definition(kind);
-                    let tag = element.name.local.as_ref();
+                    let tag = element.name.local.as_str();
                     if !definition.allowed_tags.contains(&tag) {
                         return Err(invalid_declaration(
                             context,
@@ -4371,7 +4375,7 @@ fn analyze_repeat(
                         ));
                     }
                     for attribute in element.attrs() {
-                        let name = attribute.name.local.as_ref();
+                        let name = attribute.name.local.as_str();
                         if name.starts_with("data-htm-")
                             && name != LOCAL_ID_ATTRIBUTE
                             && name != PROPERTY_KEY_ATTRIBUTE
@@ -4755,7 +4759,7 @@ fn valid_pipewire_property_key(key: &str) -> bool {
 
 fn analyze_contextual_repeat(
     document: &HtmlDocument,
-    template_slot: usize,
+    template_slot: blitz_dom::NodeId,
     template_prototype_order: usize,
     source: ContextualRepeatSource,
     ordinal: usize,
@@ -4768,14 +4772,14 @@ fn analyze_contextual_repeat(
     let element = template
         .element_data()
         .ok_or_else(|| invalid_declaration(context, "contextual repeat must be an element"))?;
-    if element.name.local.as_ref() != "template" {
+    if element.name.local.as_str() != "template" {
         return Err(invalid_declaration(
             context,
             "contextual repeat requires a `<template>` element",
         ));
     }
     for attribute in element.attrs() {
-        let name = attribute.name.local.as_ref();
+        let name = attribute.name.local.as_str();
         if name.starts_with("data-htm-") && !matches!(name, ELEMENT_ATTRIBUTE | SOURCE_ATTRIBUTE) {
             return Err(invalid_declaration(
                 context,
@@ -4876,7 +4880,7 @@ fn analyze_contextual_repeat(
                     ));
                 }
                 let definition = definition(kind);
-                let tag = element.name.local.as_ref();
+                let tag = element.name.local.as_str();
                 if !definition.allowed_tags.contains(&tag) {
                     return Err(invalid_declaration(
                         context,
@@ -4884,7 +4888,7 @@ fn analyze_contextual_repeat(
                     ));
                 }
                 for attribute in element.attrs() {
-                    let name = attribute.name.local.as_ref();
+                    let name = attribute.name.local.as_str();
                     if name.starts_with("data-htm-")
                         && name != LOCAL_ID_ATTRIBUTE
                         && !allowed_behavior_attributes(kind).contains(&name)
@@ -5079,8 +5083,8 @@ fn analyze_contextual_repeat(
                     ));
                 }
                 for attribute in element.attrs() {
-                    if attribute.name.local.as_ref().starts_with("data-htm-")
-                        && attribute.name.local.as_ref() != LOCAL_ID_ATTRIBUTE
+                    if attribute.name.local.as_str().starts_with("data-htm-")
+                        && attribute.name.local.as_str() != LOCAL_ID_ATTRIBUTE
                     {
                         return Err(invalid_declaration(
                             context,
@@ -5119,7 +5123,10 @@ fn analyze_contextual_repeat(
     })
 }
 
-fn subtree_node_count(document: &HtmlDocument, root: usize) -> Result<usize, RuntimeError> {
+fn subtree_node_count(
+    document: &HtmlDocument,
+    root: blitz_dom::NodeId,
+) -> Result<usize, RuntimeError> {
     let mut count = 0usize;
     let mut stack = vec![root];
     while let Some(slot) = stack.pop() {
@@ -5371,7 +5378,7 @@ fn component_action_targets(
 
 fn validate_state_text_children(
     document: &HtmlDocument,
-    slot: usize,
+    slot: blitz_dom::NodeId,
     context: &str,
 ) -> Result<(), RuntimeError> {
     let node = document
@@ -5390,7 +5397,7 @@ fn validate_state_text_children(
     Ok(())
 }
 
-fn node_depth(document: &HtmlDocument, slot: usize) -> usize {
+fn node_depth(document: &HtmlDocument, slot: blitz_dom::NodeId) -> usize {
     let mut depth = 0usize;
     let mut current = document.get_node(slot).and_then(|node| node.parent);
     while let Some(parent) = current {
@@ -5408,7 +5415,7 @@ mod tests {
     use std::sync::Arc;
 
     fn discover(body: &str, kind: BuiltInSurfaceKind) -> Result<BuiltInElementIndex, RuntimeError> {
-        let document = HtmlDocument::from_html(
+        let mut document = HtmlDocument::from_html(
             &format!("<!doctype html><html><body>{body}</body></html>"),
             DocumentConfig {
                 html_parser_provider: Some(Arc::new(HtmlProvider)),
@@ -5416,6 +5423,7 @@ mod tests {
                 ..Default::default()
             },
         );
+        crate::component::attach_template_contents(&mut document);
         let identities = IdentityRegistry::from_document(&document);
         BuiltInElementIndex::discover(
             &document,

@@ -256,13 +256,13 @@ pub(crate) fn validate_surface_action_targets(
         return Ok(());
     }
     let mut occurrences = std::collections::BTreeMap::<&str, Vec<bool>>::new();
-    let mut pending = vec![0usize];
+    let mut pending = vec![document.root_node().id];
     while let Some(slot) = pending.pop() {
         let Some(node) = document.get_node(slot) else {
             continue;
         };
         if let Some(element) = node.element_data() {
-            if element.name.ns == ns!(html) && element.name.local.as_ref() == "template" {
+            if element.name.ns == ns!(html) && element.name.local.as_str() == "template" {
                 continue;
             }
             if let Some(id) = element.attr(LocalName::from("id"))
@@ -270,7 +270,7 @@ pub(crate) fn validate_surface_action_targets(
             {
                 let is_clock = element.name.ns == ns!(html)
                     && element.attr(LocalName::from("data-htm-element")) == Some("clock-text")
-                    && element.name.local.as_ref() == "time";
+                    && element.name.local.as_str() == "time";
                 occurrences.entry(id).or_default().push(is_clock);
             }
         }

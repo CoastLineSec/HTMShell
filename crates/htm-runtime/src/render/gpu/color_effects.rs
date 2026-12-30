@@ -379,17 +379,14 @@ impl ColorEffectPipeline {
         operations: &PackedColorOperations,
         statistics: &mut GpuStatistics,
     ) -> Result<(), BackendError> {
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("HTMShell Vello color effect operations"),
-            size: u64::try_from(PACKED_OPERATION_BUFFER_BYTES).expect("bounded operation buffer"),
-            usage: wgpu::BufferUsages::UNIFORM,
-            mapped_at_creation: true,
-        });
-        {
-            let mut mapped = buffer.slice(..).get_mapped_range_mut();
-            mapped.copy_from_slice(operations.bytes());
-        }
-        buffer.unmap();
+        let buffer = wgpu::util::DeviceExt::create_buffer_init(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("HTMShell Vello color effect operations"),
+                contents: operations.bytes(),
+                usage: wgpu::BufferUsages::UNIFORM,
+            },
+        );
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("HTMShell Vello color effect bind group"),
             layout: &self.bind_group_layout,
@@ -1247,7 +1244,7 @@ mod tests {
             ForegroundEffectId::for_node(
                 ExperimentalDocumentIdentity { serial: 1 },
                 ExperimentalNodeIdentity {
-                    slot: 2,
+                    slot: blitz_dom::NodeId::from_u64(2),
                     generation: 3,
                 },
             ),

@@ -113,8 +113,14 @@ impl LiveDocument {
 
     fn begin_pointer_press(&mut self, point: Point<f32>) {
         if self.scrolled_nodes.is_empty() && self.scroll_hover.is_none() {
-            self.document
-                .handle_ui_event(UiEvent::PointerDown(pointer_event(point.x, point.y, true)));
+            self.document.handle_ui_event(UiEvent::untimed(
+                blitz_traits::events::UiEventData::PointerDown(pointer_event(
+                    point.x, point.y, true,
+                )),
+            ));
+            // Only keyboard traversal owns focus in an opted-in overlay.
+            // Newer Blitz also focuses buttons on pointer down.
+            self.document.clear_focus();
         } else {
             self.press_scroll_target(point);
         }
@@ -125,8 +131,9 @@ impl LiveDocument {
             self.refresh_hover(point);
             return;
         }
-        self.document
-            .handle_ui_event(UiEvent::PointerUp(pointer_event(point.x, point.y, false)));
+        self.document.handle_ui_event(UiEvent::untimed(
+            blitz_traits::events::UiEventData::PointerUp(pointer_event(point.x, point.y, false)),
+        ));
         self.document.set_mousedown_node_id(None);
     }
 
@@ -517,7 +524,11 @@ impl LiveDocument {
         Ok(self.node_attribute(identity, "disabled")?.is_some())
     }
 
-    pub(super) fn control_is_hit(&self, slot: usize, hit_path: &[usize]) -> bool {
+    pub(super) fn control_is_hit(
+        &self,
+        slot: blitz_dom::NodeId,
+        hit_path: &[blitz_dom::NodeId],
+    ) -> bool {
         let nearest_control = hit_path.iter().find(|candidate| {
             self.document.get_node(**candidate).is_some_and(|node| {
                 node.element_data().is_some_and(|element| {
@@ -602,9 +613,9 @@ impl LiveDocument {
         }
     }
 
-    // Blitz stores raw slots for focus, hover and active state. Clear them
+    // Blitz tracks focus, hover and active state by versioned key. Clear them
     // before retiring a row, while its descendants still exist.
-    pub(super) fn cancel_input_in_removed_slots(&mut self, slots: &[usize]) {
+    pub(super) fn cancel_input_in_removed_slots(&mut self, slots: &[blitz_dom::NodeId]) {
         if self.scroll_hover.is_some_and(|slot| slots.contains(&slot)) {
             self.clear_scroll_hover();
         }
@@ -717,7 +728,7 @@ fn checked_point(x: f64, y: f64) -> Result<Point<f32>, RuntimeError> {
 
 fn pointer_event(x: f32, y: f32, pressed: bool) -> BlitzPointerEvent {
     BlitzPointerEvent {
-        id: BlitzPointerId::Mouse,
+        id: BlitzPointerId::MOUSE,
         is_primary: true,
         coords: PointerCoords {
             page_x: x,

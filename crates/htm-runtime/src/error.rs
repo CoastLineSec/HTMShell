@@ -15,7 +15,7 @@ pub enum RuntimeError {
     Png(String),
     InvalidMutationTarget(String),
     StaleIdentity {
-        slot: usize,
+        slot: blitz_dom::NodeId,
         generation: u64,
     },
     StylesheetRejected(String),

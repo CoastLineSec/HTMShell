@@ -15,6 +15,7 @@ use crate::{
     ComponentResourceUsage, ExperimentalDocumentIdentity, ExperimentalNodeIdentity, RuntimeError,
 };
 use blitz_dom::node::NodeData;
+use blitz_dom::{CopyStyleGetters, NodeId};
 use blitz_html::HtmlDocument;
 use kurbo::Affine;
 use serde::{Deserialize, Serialize};
@@ -141,7 +142,7 @@ struct SourceGraphicGeometry {
 #[derive(Clone)]
 struct RecordedPaintGeometry {
     transform: Affine,
-    paint_parent: Option<usize>,
+    paint_parent: Option<NodeId>,
     external_clip: LogicalRect,
     content_clip: Option<LogicalRect>,
 }
@@ -166,10 +167,20 @@ pub enum ResourceOwner {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SceneResourceKey {
-    Dom { slot: usize, generation: u64 },
-    Process { name: String },
-    ComponentRaster { path: String },
-    ComponentSvg { path: String },
+    Dom {
+        #[serde(with = "crate::identity::wire")]
+        slot: NodeId,
+        generation: u64,
+    },
+    Process {
+        name: String,
+    },
+    ComponentRaster {
+        path: String,
+    },
+    ComponentSvg {
+        path: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -377,7 +388,7 @@ pub(crate) fn build_retained_scene_with_resources(
         // A child's layout position does not include ancestor transforms,
         // and hoisted descendants may bypass intermediate DOM overflow clips.
         needs_paint_ancestry = needs_paint_ancestry
-            || node.transform.is_some()
+            || node.element_data().is_some_and(|el| el.transform.is_some())
             || node
                 .stacking_context
                 .as_ref()
@@ -453,7 +464,7 @@ pub(crate) fn build_retained_scene_with_resources(
             (!styles.get_effects().filter.0.is_empty()).then(|| {
                 normalize_computed_filter(
                     &styles.get_effects().filter.0,
-                    &styles.clone_color(),
+                    &styles.get_inherited_text().color,
                     effect_id,
                 )
             })
@@ -516,18 +527,7 @@ pub(crate) fn build_retained_scene_with_resources(
         }
         depths.insert(slot, depth);
 
-        // Blitz subtracts every scroll offset, including this node's. Its
-        // own background and overflow clip stay fixed as its contents move.
-        let absolute =
-            node.absolute_position(node.scroll_offset.x as f32, node.scroll_offset.y as f32);
-        let layout = safe_rect(
-            absolute.x,
-            absolute.y,
-            node.final_layout.size.width,
-            node.final_layout.size.height,
-        );
-        validate_rect(&layout)?;
-        let display = format!("{:?}", node.style.display).to_ascii_lowercase();
+        let display = format!("{:?}", node.taffy_display()).to_ascii_lowercase();
         let visibility = node.primary_styles().map_or_else(
             || {
                 node.parent
@@ -553,20 +553,55 @@ pub(crate) fn build_retained_scene_with_resources(
             .unwrap_or(false);
         let subtree_suppressed = parent_suppressed || display == "none" || computed_opacity == 0.0;
         ancestor_suppression.insert(slot, subtree_suppressed);
-        let overflow_x = format!("{:?}", node.style.overflow.x).to_ascii_lowercase();
-        let overflow_y = format!("{:?}", node.style.overflow.y).to_ascii_lowercase();
-        let establishes_clip = overflow_x != "visible" || overflow_y != "visible";
+        // Blitz may retire anonymous layout boxes beneath display:none while
+        // retaining the author's nodes and their old layout IDs. Never follow
+        // those stale links. Unlike display:none, visibility:hidden permits
+        // visible descendants, so still compute its clipping geometry.
+        if subtree_suppressed {
+            visual_parents.insert(slot, visual_parent);
+            continue;
+        }
+        // Only ancestor scroll moves this box. Text and comments have no
+        // LayoutData; their own origin is their containing block's origin.
+        let mut absolute = node
+            .containing_block()
+            .and_then(|parent| document.get_node(parent))
+            .map(|parent| parent.absolute_position(0.0, 0.0))
+            .unwrap_or(blitz_dom::util::Point { x: 0.0, y: 0.0 });
+        let box_layout = node
+            .try_layout_data()
+            .map(|data| data.final_layout)
+            .unwrap_or_default();
+        absolute.x += box_layout.location.x;
+        absolute.y += box_layout.location.y;
+        let layout = safe_rect(
+            absolute.x,
+            absolute.y,
+            box_layout.size.width,
+            box_layout.size.height,
+        );
+        validate_rect(&layout)?;
+        let (establishes_clip, clips_both_axes) =
+            node.primary_styles().map_or((false, false), |style| {
+                use stylo::values::computed::Overflow;
+                let box_style = style.get_box();
+                let x = box_style.overflow_x != Overflow::Visible;
+                let y = box_style.overflow_y != Overflow::Visible;
+                (x || y, x && y)
+            });
         let inherited_clip = node
             .parent
             .and_then(|parent| effective_clips.get(&parent).cloned())
             .unwrap_or_else(|| surface.clone());
-        let effective_clip = if establishes_clip {
+        // A one-axis clip cannot bound a child's paint in the other axis.
+        // Keep its conservative damage; replay enforces the exact clip.
+        let effective_clip = if clips_both_axes {
             intersect_rect(&inherited_clip, &layout)
         } else {
             inherited_clip.clone()
         };
         effective_clips.insert(slot, effective_clip.clone());
-        let visible = !subtree_suppressed && visibility == "visible";
+        let visible = visibility == "visible";
         if !visible {
             visual_parents.insert(slot, visual_parent);
             continue;
@@ -586,7 +621,7 @@ pub(crate) fn build_retained_scene_with_resources(
         let parent = Some(visual_parent);
         visual_parents.insert(slot, id);
 
-        let transform = node.transform.map(|transform| transform.as_coeffs());
+        let transform = logical_transform(document, node).map(|transform| transform.as_coeffs());
         if transform.is_some_and(|values| values.into_iter().any(|value| !value.is_finite())) {
             return Err(RuntimeError::InvalidPackage(
                 "retained scene contains a nonfinite transform".into(),
@@ -689,7 +724,7 @@ pub(crate) fn build_retained_scene_with_resources(
         }
         // Blitz paints the outline outside this element's own overflow and
         // clip-path layers. Only the inherited external clip constrains it.
-        if let Some(outline_width) = painted_outline_width(node) {
+        if let Some(outline_width) = painted_outline_outset(node) {
             let local_outline = outset_rect(
                 &safe_rect(0.0, 0.0, layout.width, layout.height),
                 outline_width,
@@ -801,7 +836,7 @@ pub(crate) fn build_retained_scene_with_resources(
         effects.extend(backdrop_effect);
 
         let background = node.primary_styles().map(|styles| {
-            let current = styles.clone_color();
+            let current = styles.get_inherited_text().color;
             let color = styles
                 .get_background()
                 .background_color
@@ -815,9 +850,21 @@ pub(crate) fn build_retained_scene_with_resources(
                 round(values[3]),
             ]
         });
-        let clip_path = node.primary_styles().map(|style| style.clone_clip_path());
+        let clip_path = node
+            .primary_styles()
+            .map(|style| style.get_clip_path().clone());
+        let mask = node.primary_styles().and_then(|style| {
+            use stylo::values::generics::image::GenericImage;
+            let svg = style.get_svg();
+            svg.mask_image
+                .0
+                .iter()
+                .any(|image| !matches!(image, GenericImage::None))
+                .then(|| format!("{svg:?}"))
+        });
         if transform.is_some()
             || computed_opacity != 1.0
+            || mask.is_some()
             || clip_path
                 .as_ref()
                 .is_some_and(|clip| !matches!(clip, ClipPath::None | ClipPath::Url(_)))
@@ -847,7 +894,11 @@ pub(crate) fn build_retained_scene_with_resources(
                     clip_path_signature,
                 )
             })
-            .unwrap_or_else(|| format!("{:?}", paint_node.style));
+            .unwrap_or_else(|| format!("{:?}", paint_node.taffy_display()));
+        if let Some(mask) = mask {
+            style_debug.push_str("|mask:");
+            style_debug.push_str(&mask);
+        }
         // The range painter reads these attributes directly. A value or
         // availability change need not change layout or any computed style.
         if node
@@ -1274,7 +1325,7 @@ fn apply_group_damage_bounds(nodes: &mut [SceneNode], owners: &BTreeSet<SceneNod
     }
 }
 
-fn painted_outline_width(node: &blitz_dom::Node) -> Option<f32> {
+fn painted_outline_outset(node: &blitz_dom::Node) -> Option<f32> {
     use stylo::values::computed::{BorderStyle, OutlineStyle};
     let style = node.primary_styles()?;
     let outline = style.get_outline();
@@ -1284,7 +1335,10 @@ fn painted_outline_width(node: &blitz_dom::Node) -> Option<f32> {
         }
         OutlineStyle::BorderStyle(_) => {
             let width = outline.outline_width.0.to_f64_px() as f32;
-            (width.is_finite() && width > 0.0).then_some(width)
+            // Blitz paints an offset border. A negative offset can move
+            // inward; a positive gap increases the outside damage on all sides.
+            let offset = outline.outline_offset.to_f64_px() as f32;
+            (width.is_finite() && width > 0.0).then_some(width + offset.max(0.0))
         }
     }
 }
@@ -1399,13 +1453,21 @@ fn union_rect(left: &LogicalRect, right: &LogicalRect) -> LogicalRect {
     safe_rect(x1, y1, (x2 - x1).max(0.0), (y2 - y1).max(0.0))
 }
 
-/// Match the vendored blitz-paint render_element/draw_children traversal. Paint
+// Blitz stores element transforms in viewport pixels (S * T * S^-1).
+// Retained geometry and damage are in CSS pixels, even for HiDPI documents.
+fn logical_transform(document: &HtmlDocument, node: &blitz_dom::Node) -> Option<Affine> {
+    let [a, b, c, d, x, y] = node.element_data()?.transform.as_deref()?.as_coeffs();
+    let scale = document.viewport().scale_f64();
+    Some(Affine::new([a, b, c, d, x / scale, y / scale]))
+}
+
+/// Match the pinned blitz-paint render_element/draw_children traversal. Paint
 /// reachability, hoisted positions, scroll order and clipping are distinct from
 /// DOM ownership; these private dependencies never change SceneNode.parent.
 fn collect_recorded_paint_geometry(
     document: &HtmlDocument,
     surface: &LogicalRect,
-) -> Result<BTreeMap<usize, RecordedPaintGeometry>, RuntimeError> {
+) -> Result<BTreeMap<NodeId, RecordedPaintGeometry>, RuntimeError> {
     use stylo::properties::generated::longhands::visibility::computed_value::T as Visibility;
     use stylo::values::computed::Overflow;
     let mut output = BTreeMap::new();
@@ -1441,7 +1503,7 @@ fn collect_recorded_paint_geometry(
         let Some(styles) = node.primary_styles() else {
             continue;
         };
-        if format!("{:?}", node.style.display).eq_ignore_ascii_case("none")
+        if styles.clone_display().outside() == stylo::values::specified::box_::DisplayOutside::None
             || styles.get_inherited_box().visibility != Visibility::Visible
             || styles.get_effects().opacity == 0.0
             || (node
@@ -1453,10 +1515,10 @@ fn collect_recorded_paint_geometry(
         }
         let transform = parent_transform
             * Affine::translate((
-                f64::from(node.final_layout.location.x),
-                f64::from(node.final_layout.location.y),
+                f64::from(node.final_layout().location.x),
+                f64::from(node.final_layout().location.y),
             ))
-            * node.transform.unwrap_or(Affine::IDENTITY);
+            * logical_transform(document, node).unwrap_or(Affine::IDENTITY);
         if transform
             .as_coeffs()
             .into_iter()
@@ -1471,8 +1533,8 @@ fn collect_recorded_paint_geometry(
                 element.raster_image_data().is_some()
                     || element.sub_doc_data().is_some()
                     || element.text_input_data().is_some()
-            }) || styles.get_box().overflow_x != Overflow::Visible
-                || styles.get_box().overflow_y != Overflow::Visible);
+            }) || (styles.get_box().overflow_x != Overflow::Visible
+                && styles.get_box().overflow_y != Overflow::Visible));
         // A border-box rectangle conservatively encloses the painter's exact
         // padding/content rounded paths; recorded clip commands remain final.
         let content_clip = clips_content
@@ -1481,8 +1543,8 @@ fn collect_recorded_paint_geometry(
                     &safe_rect(
                         0.0,
                         0.0,
-                        node.final_layout.size.width,
-                        node.final_layout.size.height,
+                        node.final_layout().size.width,
+                        node.final_layout().size.height,
                     ),
                     transform.as_coeffs(),
                 )
@@ -1501,17 +1563,18 @@ fn collect_recorded_paint_geometry(
                 content_clip,
             },
         );
+        // The painter subtracts scroll in node-local space, before ancestor transforms.
         let children_transform =
-            transform.then_translate((-node.scroll_offset.x, -node.scroll_offset.y).into());
+            transform.pre_translate((-node.scroll_offset().x, -node.scroll_offset().y).into());
         // Reverse push order reproduces negative-hoisted, ordinary, then
         // positive-hoisted painting, including the hoisted position offset.
         if let Some(stacking) = &node.stacking_context {
             for child in stacking.pos_z_hoisted_children().rev() {
+                let position = child.position(node.tree(), node.id);
                 pending.push((
                     child.node_id,
-                    children_transform.pre_translate(
-                        (f64::from(child.position.x), f64::from(child.position.y)).into(),
-                    ),
+                    children_transform
+                        .pre_translate((f64::from(position.x), f64::from(position.y)).into()),
                     Some(slot),
                     child_clip.clone(),
                 ));
@@ -1519,16 +1582,27 @@ fn collect_recorded_paint_geometry(
         }
         if let Some(children) = &*node.paint_children.borrow() {
             for child in children.iter().rev() {
-                pending.push((*child, children_transform, Some(slot), child_clip.clone()));
+                let child_node = &node.tree()[*child];
+                let transform = if slot == root.id
+                    && child_node.position() == stylo::computed_values::position::T::Fixed
+                {
+                    children_transform.pre_translate((scroll.x, scroll.y).into())
+                } else if let Some(offset) = child_node.lifted_paint_offset(node.id) {
+                    children_transform
+                        .pre_translate((f64::from(offset.x), f64::from(offset.y)).into())
+                } else {
+                    children_transform
+                };
+                pending.push((*child, transform, Some(slot), child_clip.clone()));
             }
         }
         if let Some(stacking) = &node.stacking_context {
             for child in stacking.neg_z_hoisted_children().rev() {
+                let position = child.position(node.tree(), node.id);
                 pending.push((
                     child.node_id,
-                    children_transform.pre_translate(
-                        (f64::from(child.position.x), f64::from(child.position.y)).into(),
-                    ),
+                    children_transform
+                        .pre_translate((f64::from(position.x), f64::from(position.y)).into()),
                     Some(slot),
                     child_clip.clone(),
                 ));
@@ -1543,8 +1617,8 @@ fn collect_recorded_paint_geometry(
 /// route, preserving the inline/layout offsets without granting filter plans.
 fn resolve_recorded_paint_geometry(
     document: &HtmlDocument,
-    slot: usize,
-    recorded: &BTreeMap<usize, RecordedPaintGeometry>,
+    slot: NodeId,
+    recorded: &BTreeMap<NodeId, RecordedPaintGeometry>,
 ) -> Result<Option<RecordedPaintGeometry>, RuntimeError> {
     if let Some(geometry) = recorded.get(&slot) {
         return Ok(Some(geometry.clone()));
@@ -1554,20 +1628,27 @@ fn resolve_recorded_paint_geometry(
     while let Some(id) = current {
         if let Some(anchor) = recorded.get(&id) {
             let anchor_node = document.get_node(id).expect("recorded node exists");
-            let mut transform = anchor.transform.then_translate(
-                (-anchor_node.scroll_offset.x, -anchor_node.scroll_offset.y).into(),
+            let mut transform = anchor.transform.pre_translate(
+                (
+                    -anchor_node.scroll_offset().x,
+                    -anchor_node.scroll_offset().y,
+                )
+                    .into(),
             );
             for child in chain.into_iter().rev() {
                 let node = document.get_node(child).expect("validated layout ancestor");
+                if node.element_data().is_none() {
+                    continue;
+                }
                 transform = transform
                     * Affine::translate((
-                        f64::from(node.final_layout.location.x),
-                        f64::from(node.final_layout.location.y),
+                        f64::from(node.final_layout().location.x),
+                        f64::from(node.final_layout().location.y),
                     ))
-                    * node.transform.unwrap_or(Affine::IDENTITY);
+                    * logical_transform(document, node).unwrap_or(Affine::IDENTITY);
                 if child != slot {
                     transform = transform
-                        .then_translate((-node.scroll_offset.x, -node.scroll_offset.y).into());
+                        .pre_translate((-node.scroll_offset().x, -node.scroll_offset().y).into());
                 }
             }
             return Ok(Some(RecordedPaintGeometry {
@@ -1813,7 +1894,7 @@ mod tests {
             },
         );
         document.set_incremental_layout(true);
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         document
     }
 
@@ -1888,7 +1969,7 @@ mod tests {
             id: SceneNodeId::for_dom(
                 document,
                 ExperimentalNodeIdentity {
-                    slot,
+                    slot: blitz_dom::NodeId::from_u64(slot as u64),
                     generation: 0,
                 },
                 SceneSubpart::Box,
@@ -2029,7 +2110,7 @@ mod tests {
         let old_resource = old.resource.clone().unwrap();
 
         document.mutate().set_node_text(text, "beta");
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let second = build_retained_scene(
             &document,
             &identities,
@@ -2085,7 +2166,7 @@ mod tests {
         let old_resource = old.resource.clone().expect("preserved text resource");
 
         document.mutate().set_node_text(text, "  alpha ");
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let second = build_retained_scene(
             &document,
             &identities,
@@ -2143,7 +2224,7 @@ mod tests {
             },
             "color:blue",
         );
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let second = build_retained_scene(
             &document,
             &identities,
@@ -2201,6 +2282,48 @@ mod tests {
                 .all(|node| { node.id.dom != Some(hidden) && node.id.dom != Some(child) })
         );
         assert!(scene.nodes.iter().any(|node| node.id.dom == Some(visible)));
+    }
+
+    #[test]
+    fn responsive_inline_boxes_do_not_revisit_retired_anonymous_layout_parents() {
+        // Like Tide, a flex item mixes an inline label with a block reading.
+        // Reflow may retire the label's anonymous parent while its NodeId lives.
+        let mut document = document(
+            "<!doctype html><style>header{display:flex} data{display:block}
+             @media(max-width:150px){section{display:none}}</style>
+             <header><section><span id='label'>Sound</span><data>55%</data></section></header>",
+        );
+        let identities = IdentityRegistry::from_document(&document);
+        let label = identities
+            .identity_for_slot(
+                &document,
+                document.query_selector("#label").unwrap().unwrap(),
+            )
+            .unwrap();
+        let mut initial = None;
+        for (index, width) in [200, 100, 200, 100, 200].into_iter().enumerate() {
+            document.set_viewport(Viewport::new(width, 120, 1.0, ColorScheme::Dark));
+            document.resolve_at_time_origin();
+            let scene = build_retained_scene(
+                &document,
+                &identities,
+                ExperimentalDocumentIdentity { serial: 5 },
+                SceneRevision(index as u64 + 1),
+                ViewportSpec {
+                    logical_width: width,
+                    logical_height: 120,
+                    ..ViewportSpec::default()
+                },
+            )
+            .unwrap();
+            let current = scene.nodes.iter().find(|node| node.id.dom == Some(label));
+            if width == 100 {
+                assert!(current.is_none());
+            } else {
+                let bounds = current.unwrap().bounds.clone();
+                assert_eq!(*initial.get_or_insert_with(|| bounds.clone()), bounds);
+            }
+        }
     }
 
     #[test]
@@ -2344,8 +2467,8 @@ mod tests {
                     "<!doctype html><html><head><style>html,body{{margin:0;background:transparent}}#outer{{position:absolute;left:40px;top:20px;width:80px;height:80px;transform:{transform};transform-origin:0 0}}#scroll{{position:relative;width:60px;height:60px;overflow:auto}}#subject{{position:absolute;left:8px;top:8px;width:20px;height:20px;background:red;filter:brightness(.5);z-index:{z_index}}}#filler{{width:120px;height:120px}}</style></head><body><div id=\"outer\"><div id=\"scroll\"><div id=\"subject\"></div><div id=\"filler\"></div></div></div></body></html>"
                 ));
                 let scroll_slot = document.query_selector("#scroll").unwrap().unwrap();
-                assert!(document.scroll_node_by_has_changed(scroll_slot, -7.0, -5.0, |_| {}));
-                document.resolve(0.0);
+                assert!(document.scroll_node_by_has_changed(scroll_slot, -7.0, -5.0));
+                document.resolve_at_time_origin();
                 let subject_slot = document.query_selector("#subject").unwrap().unwrap();
                 let retained = retained(&document, 1);
                 let surface = safe_rect(0.0, 0.0, 200.0, 120.0);
@@ -2976,7 +3099,7 @@ mod tests {
             },
             "width:20px;height:10px;filter:blur(3px)",
         );
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let second = build_retained_scene(
             &document,
             &identities,
@@ -3050,7 +3173,7 @@ mod tests {
             },
             "filter:brightness(1.2)",
         );
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let second = build_retained_scene(
             &document,
             &identities,
@@ -3123,7 +3246,7 @@ mod tests {
                 },
                 style,
             );
-            document.resolve(0.0);
+            document.resolve_at_time_origin();
             revisions.push(
                 build_retained_scene(
                     &document,
@@ -3202,7 +3325,7 @@ mod tests {
             },
             "position:absolute;left:80px;top:30px;width:10px;height:10px;filter:blur(2px)",
         );
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let second = build_retained_scene(
             &document,
             &identities,
@@ -3228,7 +3351,7 @@ mod tests {
         );
 
         assert!(document.mutate().remove_and_drop_node(element).is_some());
-        document.resolve(0.0);
+        document.resolve_at_time_origin();
         let third = build_retained_scene(
             &document,
             &identities,
@@ -3284,7 +3407,7 @@ mod tests {
             },
             "color:blue;width:20px;height:10px;filter:drop-shadow(1px 2px currentColor)",
         );
-        live_document.resolve(0.0);
+        live_document.resolve_at_time_origin();
         let second = build_retained_scene(
             &live_document,
             &identities,
@@ -3518,7 +3641,7 @@ mod tests {
             },
             "filter:brightness(1.2)",
         );
-        update_document.resolve(0.0);
+        update_document.resolve_at_time_origin();
         let update_started = Instant::now();
         let update_after = build_retained_scene(
             &update_document,
@@ -3617,7 +3740,12 @@ mod tests {
         let updated = delta
             .changes
             .iter()
-            .find(|change| change.id.dom.is_some_and(|identity| identity.slot == 1))
+            .find(|change| {
+                change
+                    .id
+                    .dom
+                    .is_some_and(|identity| identity.slot == blitz_dom::NodeId::from_u64(1))
+            })
             .unwrap();
         assert!(updated.kinds.contains(&SceneChangeKind::Paint));
         assert!(updated.kinds.contains(&SceneChangeKind::StackingOrOrder));

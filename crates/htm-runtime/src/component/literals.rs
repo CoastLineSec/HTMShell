@@ -6,7 +6,7 @@ use super::{
 };
 use crate::StateToken;
 use crate::package::{PackageErrorKind, PackageLoadError};
-use cssparser::{Parser, ParserInput, Token};
+use cssparser::{Parser, Token};
 use selectors::matching::QuirksMode;
 use style_traits::ParsingMode;
 use stylo::parser::{Parse, ParserContext};
@@ -156,8 +156,7 @@ fn parse_component_color(value: &str) -> Result<ComponentColor, String> {
         None,
         Default::default(),
     );
-    let mut parser_input = ParserInput::new(value);
-    let mut parser = Parser::new(&mut parser_input);
+    let mut parser = Parser::new(value);
     let parsed = parser
         .parse_entirely(|parser| specified::Color::parse(&context, parser))
         .map_err(|_| "component color is not a supported context-free CSS color".to_owned())?;
@@ -178,18 +177,12 @@ fn parse_component_color(value: &str) -> Result<ComponentColor, String> {
 }
 
 fn parse_component_length(value: &str) -> Result<ComponentLength, String> {
-    let mut input = ParserInput::new(value);
-    let mut parser = Parser::new(&mut input);
+    let mut parser = Parser::new(value);
     let parsed = parser
-        .parse_entirely(|parser| {
-            let location = parser.current_source_location();
-            match parser.next()? {
-                Token::Number { value, .. } if *value == 0.0 => Ok(0.0),
-                Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => {
-                    Ok(*value)
-                }
-                _ => Err(location.new_custom_error::<(), ()>(())),
-            }
+        .parse_entirely(|parser| match parser.next()? {
+            Token::Number { value, .. } if *value == 0.0 => Ok(0.0),
+            Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => Ok(*value),
+            _ => Err(cssparser::ParseError::<()>::custom(())),
         })
         .map_err(|_| {
             "component length accepts only finite px values or unitless zero".to_owned()

@@ -207,7 +207,7 @@ fn check_markup(nodes: &[ComponentTemplateNode], content: Content) -> Result<(),
                 }
                 if !attributes
                     .iter()
-                    .any(|a| a.name.local.as_ref() == "type" && a.value.as_str() == "button")
+                    .any(|a| a.name.local.as_str() == "type" && a.value.as_str() == "button")
                 {
                     return Err(invalid("use type=\"button\" on a widget action-button"));
                 }
@@ -226,7 +226,7 @@ fn check_markup(nodes: &[ComponentTemplateNode], content: Content) -> Result<(),
                 children,
                 ..
             } => {
-                let tag = name.local.as_ref();
+                let tag = name.local.as_str();
                 if matches!(
                     tag,
                     "button" | "html" | "head" | "body" | "meta" | "title" | "template"
@@ -240,7 +240,7 @@ fn check_markup(nodes: &[ComponentTemplateNode], content: Content) -> Result<(),
             }
         };
         for attribute in attributes {
-            validate_static_attribute(attribute.name.local.as_ref(), &attribute.value)?;
+            validate_static_attribute(attribute.name.local.as_str(), &attribute.value)?;
         }
     }
     Ok(())

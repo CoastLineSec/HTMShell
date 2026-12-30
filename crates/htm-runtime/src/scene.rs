@@ -43,13 +43,7 @@ pub(crate) fn build_scene_snapshot(
             ))
         })?;
         let parent_identity = node.parent.and_then(|parent| live.get(&parent).copied());
-        let absolute = node.absolute_position(0.0, 0.0);
-        let logical_bounds = safe_rect(
-            absolute.x,
-            absolute.y,
-            node.final_layout.size.width,
-            node.final_layout.size.height,
-        );
+        let logical_bounds = crate::adapter::diagnostic_bounds(document, node);
         validate_rect(&logical_bounds)?;
 
         let element = node.element_data();
@@ -66,10 +60,7 @@ pub(crate) fn build_scene_snapshot(
         classes.sort();
         classes.dedup();
 
-        let display = format!("{:?}", node.style.display).to_ascii_lowercase();
-        let position = format!("{:?}", node.style.position).to_ascii_lowercase();
-        let overflow_x = format!("{:?}", node.style.overflow.x).to_ascii_lowercase();
-        let overflow_y = format!("{:?}", node.style.overflow.y).to_ascii_lowercase();
+        let [display, position, overflow_x, overflow_y] = crate::adapter::layout_labels(node);
         let visibility = node
             .primary_styles()
             .map(|styles| {
@@ -82,7 +73,7 @@ pub(crate) fn build_scene_snapshot(
             .map(|styles| round(styles.get_effects().opacity))
             .unwrap_or(1.0);
         let background_srgba = node.primary_styles().map(|styles| {
-            let current = styles.clone_color();
+            let current = styles.slow_clone_color();
             let color = styles
                 .get_background()
                 .background_color
@@ -103,14 +94,17 @@ pub(crate) fn build_scene_snapshot(
                 .map(|styles| format!("{:?}", styles.get_border()))
                 .unwrap_or_else(|| "unresolved".into()),
         );
-        let transform_signature = node.transform.map(|transform| {
-            transform
-                .as_coeffs()
-                .into_iter()
-                .map(|value| format!("{value:.6}"))
-                .collect::<Vec<_>>()
-                .join(",")
-        });
+        let transform_signature = node
+            .try_layout_data()
+            .and_then(|_| node.transform().as_deref().copied())
+            .map(|transform| {
+                transform
+                    .as_coeffs()
+                    .into_iter()
+                    .map(|value| format!("{value:.6}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            });
         let text = match &node.data {
             NodeData::Text(value) if !value.content.trim().is_empty() => {
                 let content = value.content.trim().to_owned();
@@ -389,7 +383,7 @@ mod tests {
     fn node(identity: u64, text: &str, x: f32) -> SceneNodeSnapshot {
         SceneNodeSnapshot {
             identity: crate::ExperimentalNodeIdentity {
-                slot: identity as usize,
+                slot: blitz_dom::NodeId::from_u64(identity),
                 generation: 0,
             },
             parent_identity: None,
@@ -511,14 +505,14 @@ mod tests {
         assert_eq!(
             diff.removed_nodes
                 .iter()
-                .map(|node| node.identity.slot)
+                .map(|node| node.identity.slot.as_u64())
                 .collect::<Vec<_>>(),
             vec![1, 3]
         );
         assert_eq!(
             diff.created_nodes
                 .iter()
-                .map(|node| node.identity.slot)
+                .map(|node| node.identity.slot.as_u64())
                 .collect::<Vec<_>>(),
             vec![2, 4]
         );

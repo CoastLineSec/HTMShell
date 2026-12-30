@@ -36,7 +36,7 @@ impl Requests {
             ));
         }
         for attr in &tag.attrs {
-            let key = attr.name.local.as_ref();
+            let key = attr.name.local.as_str();
             match key {
                 "width" | "height" => {
                     if !attr.value.bytes().all(|b| b.is_ascii_digit())
@@ -420,12 +420,12 @@ impl StandaloneImages {
                     ImageType::Image,
                     SvgImageData {
                         tree: Arc::clone(svg.tree()),
-                        intrinsic_width: Some(svg.width()),
-                        intrinsic_height: Some(svg.height()),
+                        intrinsic_dimensions: svg.intrinsic_dimensions(),
                     },
                 ),
             };
             document.load_resource(ResourceLoadResponse {
+                request_url: url.to_string(),
                 request_id: 0, // No requests exist in the empty document.
                 node_id: None,
                 resolved_url: Some(url.into()),

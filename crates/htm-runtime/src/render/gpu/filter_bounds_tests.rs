@@ -47,7 +47,7 @@ fn fixture(html: &str, logical: u32, numerator: u32) -> (FramePlan, GpuPreparedS
         },
     );
     document.set_incremental_layout(true);
-    document.resolve(0.0);
+    document.resolve_at_time_origin();
     let identity = ExperimentalDocumentIdentity { serial: 98_601 };
     let revision = SceneRevision(1);
     let identities = IdentityRegistry::from_document(&document);

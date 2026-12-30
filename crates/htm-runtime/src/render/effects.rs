@@ -1049,7 +1049,7 @@ mod tests {
         ForegroundEffectId::for_node(
             ExperimentalDocumentIdentity { serial: 7 },
             ExperimentalNodeIdentity {
-                slot: 3,
+                slot: blitz_dom::NodeId::from_u64(3),
                 generation: 2,
             },
         )
@@ -1124,7 +1124,7 @@ mod tests {
             ForegroundEffectId::for_node(
                 ExperimentalDocumentIdentity { serial: 9 },
                 ExperimentalNodeIdentity {
-                    slot: 10,
+                    slot: blitz_dom::NodeId::from_u64(10),
                     generation: 11,
                 },
             ),

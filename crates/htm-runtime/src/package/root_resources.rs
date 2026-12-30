@@ -94,7 +94,7 @@ impl Requests {
         let base =
             Url::parse(LocalOnlyResourceProvider::virtual_document_url()).expect("static root URL");
         let resolve = |value: &str| base.join(value).map_err(|_| invalid("invalid root URL"));
-        let mut stack = vec![0];
+        let mut stack = vec![document.root_node().id];
         while let Some(id) = stack.pop() {
             let node = document.get_node(id).expect("parsed document node");
             stack.extend(node.children.iter().copied());
@@ -104,7 +104,7 @@ impl Requests {
             if let Some(style) = element.attr(local_name!("style")) {
                 css::inline(style, &base, self)?;
             }
-            match element.name.local.as_ref() {
+            match element.name.local.as_str() {
                 "img" => {
                     if let Some(src) = element.attr(local_name!("src")).filter(|s| !s.is_empty()) {
                         self.asset(&resolve(src)?)?;

@@ -158,10 +158,7 @@ fn viewport_scroll_moves_the_card_but_scrolling_its_own_contents_does_not() {
         .unwrap()
         .unwrap();
     assert!(live.document.scroll_viewport_by_has_changed(0.0, -25.0));
-    assert!(
-        live.document
-            .scroll_node_by_has_changed(card, -10.0, -9.0, |_| {})
-    );
+    assert!(live.document.scroll_node_by_has_changed(card, -10.0, -9.0));
     live.resolve();
     let frame = live.render().unwrap();
     assert_eq!(frame.input_regions, [rect(60.0, 15.0, 160.0, 140.0)]);

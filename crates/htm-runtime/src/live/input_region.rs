@@ -7,8 +7,8 @@ use crate::model::LogicalRect;
 use blitz_dom::{LocalName, Node, local_name};
 use blitz_html::HtmlDocument;
 use kurbo::Rect;
+use stylo::computed_values::filter::single_value::T as Filter;
 use stylo::computed_values::visibility::T as Visibility;
-use stylo::values::computed::Overflow;
 use stylo::values::computed::basic_shape::ClipPath;
 use stylo::values::specified::box_::DisplayOutside;
 
@@ -175,7 +175,7 @@ impl LiveDocument {
         Ok(regions)
     }
 
-    pub(super) fn pointer_button_box(&self, slot: usize) -> Option<LogicalRect> {
+    pub(super) fn pointer_button_box(&self, slot: blitz_dom::NodeId) -> Option<LogicalRect> {
         let button = self.document.get_node(slot)?;
         if !self.button_visible(button) || !crate::hit::control_accepts_pointer(button) {
             return None;
@@ -189,15 +189,15 @@ impl LiveDocument {
         )
     }
 
-    fn validate_opener_shape(&self, slot: usize, id: &str) -> Result<(), RuntimeError> {
+    fn validate_opener_shape(&self, slot: blitz_dom::NodeId, id: &str) -> Result<(), RuntimeError> {
         let mut current = self.document.get_node(slot);
         while let Some(node) = current {
-            if node.transform.is_some_and(|transform| {
+            if node.transform().as_deref().is_some_and(|transform| {
                 let [_, yx, xy, _, _, _] = transform.as_coeffs();
                 yx != 0.0 || xy != 0.0
             }) || node
                 .primary_styles()
-                .is_some_and(|style| !matches!(style.clone_clip_path(), ClipPath::None))
+                .is_some_and(|style| !matches!(style.slow_clone_clip_path(), ClipPath::None))
             {
                 return Err(RuntimeError::InvalidMutationTarget(format!(
                     "panel button #{id} needs a rectangular input region; remove rotation, skew or clip-path from the button and its ancestors"
@@ -221,9 +221,14 @@ impl LiveDocument {
         !self.button_ancestors(button).any(|ancestor| {
             hidden_or_inert(ancestor)
                 || ancestor.primary_styles().is_some_and(|style| {
-                    style.clone_display().outside() == DisplayOutside::None
-                        || style.clone_visibility() != Visibility::Visible
+                    style.slow_clone_display().outside() == DisplayOutside::None
+                        || style.slow_clone_visibility() != Visibility::Visible
                         || style.get_effects().opacity == 0.0
+                        // A filter group now also contains raised descendants.
+                        // A fully transparent button cannot be a reachable Close.
+                        || style.get_effects().filter.0.iter().any(
+                            |filter| matches!(filter, Filter::Opacity(amount) if amount.0 == 0.0),
+                        )
                 })
         })
     }
@@ -254,12 +259,12 @@ fn rect(bounds: &LogicalRect) -> Rect {
 /// additionally excludes buttons wholly outside a scrolling ancestor.
 pub(super) fn viewport_box(
     document: &HtmlDocument,
-    slot: usize,
+    slot: blitz_dom::NodeId,
     width: u32,
     height: u32,
     clipping: Clip,
 ) -> Option<LogicalRect> {
-    let size = document.get_node(slot)?.final_layout.size;
+    let size = document.get_node(slot)?.final_layout().size;
     if size.width <= 0.0 || size.height <= 0.0 {
         return None;
     }
@@ -272,26 +277,13 @@ pub(super) fn viewport_box(
         transform = crate::hit::box_transform(transform.pre_translate(offset), node, scale);
         // A scroll moves the contents, never the target's own border box.
         if node.id != slot {
+            // Keep keyboard traversal's bounds policy, but clip the pointer
+            // mask to the same padding edge as painting and hit testing.
             if clipping != Clip::Viewport
-                && node.primary_styles().is_some_and(|style| {
-                    style.clone_overflow_x() != Overflow::Visible
-                        || style.clone_overflow_y() != Overflow::Visible
-                })
+                && let Some(overflow) =
+                    crate::hit::overflow_clip(node, clipping == Clip::ScrollPadding)
             {
-                let layout = node.final_layout;
-                // For precise button masks the painter and hit test clip to
-                // the padding edge. Keep keyboard traversal's bounds policy.
-                let border = if clipping == Clip::ScrollPadding {
-                    layout.border
-                } else {
-                    Default::default()
-                };
-                let bounds = transform.transform_rect_bbox(Rect::new(
-                    border.left.into(),
-                    border.top.into(),
-                    (layout.size.width - border.right).into(),
-                    (layout.size.height - border.bottom).into(),
-                ));
+                let bounds = transform.transform_rect_bbox(overflow.bounds);
                 clip = clip.intersect(bounds);
             }
             transform = crate::hit::content_transform(transform, node);
@@ -313,4 +305,56 @@ pub(super) fn viewport_box(
         width: clipped.width() as f32,
         height: clipped.height() as f32,
     })
+}
+
+#[test]
+fn single_axis_overflow_matches_painted_pixels_pointer_hits_and_button_regions() {
+    use anyrender_vello_cpu::VelloCpuImageRenderer;
+    use blitz_dom::{DocumentConfig, StyleThreading};
+    use blitz_traits::shell::{ColorScheme, Viewport};
+
+    for (axis, open, clipped) in [("x", (36, 64), (64, 36)), ("y", (64, 36), (36, 64))] {
+        let html = format!(
+            "<!doctype html><style>body{{margin:0}}
+            div{{position:absolute;left:16px;top:16px;width:40px;height:40px;
+                box-sizing:border-box;border:4px solid transparent;border-radius:16px;
+                overflow-{axis}:clip}}
+            button{{position:absolute;left:-12px;top:-12px;width:64px;height:64px;
+                border:0;padding:0;background:red}}
+            </style><div><button></button></div>"
+        );
+        let mut doc = HtmlDocument::from_html(
+            &html,
+            DocumentConfig {
+                viewport: Some(Viewport::new(100, 100, 1.25, ColorScheme::Dark)),
+                style_threading: StyleThreading::Sequential,
+                ..Default::default()
+            },
+        );
+        doc.resolve_at_time_origin();
+        let id = doc.query_selector("button").unwrap().unwrap();
+        let pixels = anyrender::render_to_buffer::<VelloCpuImageRenderer, _>(
+            |target| blitz_paint::paint_scene(target, &mut doc, 1.0, 100, 100, 0, 0),
+            100,
+            100,
+        );
+        let region = viewport_box(&doc, id, 80, 80, Clip::ScrollPadding).unwrap();
+        for ((x, y), visible) in [(open, true), (clipped, false), ((22, 22), true)] {
+            let offset = (y * 5 / 4 * 100 + x * 5 / 4) * 4;
+            let sample = &pixels[offset..offset + 4];
+            let expected = if visible { [255, 0, 0, 255] } else { [0; 4] };
+            assert_eq!(sample, expected, "{axis}: paint ({x}, {y})");
+            let painted = sample[3] != 0;
+            assert_eq!(
+                crate::hit::hit_target(&doc, x as f32, y as f32) == Some(id),
+                painted,
+                "{axis}: hit ({x},{y})"
+            );
+            assert_eq!(
+                rect(&region).contains((x as f64, y as f64)),
+                painted,
+                "{axis}: bounds {region:?}"
+            );
+        }
+    }
 }

@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn structural_documents_skip_paint_styles_and_system_font_discovery() {
     let first = structural_document_config("htm-local://package/root/index.html");
-    assert!(first.ua_stylesheets.as_ref().is_some_and(Vec::is_empty));
+    assert!(first.ua_stylesheets.is_empty());
     let mut fonts = first
         .font_ctx
         .expect("avoid Blitz's default system discovery");

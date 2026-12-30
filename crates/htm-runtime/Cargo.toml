@@ -29,6 +29,7 @@ serde.workspace = true
 serde_json.workspace = true
 skrifa.workspace = true
 stylo.workspace = true
+stylo_dom.workspace = true
 stylo_traits.workspace = true
 svgtypes.workspace = true
 usvg.workspace = true
