@@ -127,3 +127,109 @@ format, FIFO and alpha composition. Later presenters check compatibility
 against the shared device. A working offscreen GL context is not proof
 of transparent native presentation. Check live backend, fallback, frame
 and callback counters, not offscreen JSON, for a native session.
+
+## Check a retained update
+
+Choose **one** existing workload. The counter updates a label in a clipped
+package graph with raster and SVG artwork. The second test removes a shape,
+moves another across tile boundaries, then rejects a stale update. Neither
+command runs the whole suite.
+
+```sh
+counter=render::gpu::live::tests::package_graph_inline_counter_partial_backing_matches_fresh_full_render
+removal=render::gpu::live::tests::persistent_backing_partial_removal_matches_fresh_full_render
+python3 scripts/validate-gpu.py auto --test "$counter" --diagnostics counter-run
+python3 scripts/validate-gpu.py auto --test "$removal" --diagnostics movement-run
+```
+
+Use a new directory per invocation. The parent must exist. This option
+writes `report.json` itself; omit `--output`. For a specific adapter use
+`vulkan` or `gl` instead of `auto` with the exact filters described above.
+For example, to investigate a strict mismatch, substitute the PCI address
+from your own inventory:
+
+```sh
+python3 scripts/validate-gpu.py vulkan --pci 0000:03:00.0 --test "$counter" --diagnostics vk-counter
+```
+
+Save the console assertion and entire directory, even on nonzero exit.
+The ordinary test still decides the functional result. The report links
+each capture to a test, process, renderer, device generation and exact
+map sequence. See `events` for backend, identity and terminal counts.
+Supplemental reads count toward completion but cannot prove a missing
+primary draw. Captures are saved before the pixel assertions. A failure
+before all captures finish, including a missing second case, is incomplete.
+
+In each `counter/`, `removal/` or `movement/` directory, `capture.json`
+describes six tightly packed RGBA8 files (top-left origin; no row padding).
+These are actual offscreen texture bytes, not converted desktop screenshots.
+
+| Bytes | What to check |
+|---|---|
+| `I.rgba` | Initial full image. Movement inherits removal's P, already compared to its fresh full. |
+| `P.rgba` | Retained image after partial rendering. Compare I:P outside damage, including hidden RGB. |
+| `F.rgba` | Fresh full of the update without partial selection. Check P:F inside damage and I:F outside it. |
+| `I2.rgba`, `F2.rgba` | One new full draw each of the same initial and updated recordings on independent targets, same device. |
+| `R.rgba` | One additional map of the unchanged F texture before either extra draw. No replay. |
+
+For example, inspect the copy descriptors and exact counts, then the
+individual raw pixel records:
+
+```sh
+python3 -c 'import json; c=json.load(open("counter-run/report.json"))["diagnostics"]["cases"]["counter"]; print(c["capture"], c["geometry"], c["comparisons"])'
+head -n 8 counter-run/counter/differences.jsonl
+python3 -B -m unittest scripts/test_validate_gpu.py scripts/test_gpu_compare.py
+```
+
+### Interpret the evidence
+
+- Physical rectangles are `[x,y,width,height]`. `dst` is the actual backing
+  write; `src` is relative to the larger scratch texture, whose origin
+  is in surface coordinates. Check `scratch.origin + src = dst.origin`.
+  The tile core limits what may be copied. The independent scanline union
+  reports gaps, extra pixels, overlaps and invalid mappings. Equal summed
+  areas alone cannot establish coverage.
+- `diagnostics.cases` has SHA-256 hashes, geometry and six comparisons.
+  `raw` includes every changed pixel. `visible` requires nonzero alpha
+  on at least one side. `outside` and `visible_outside` are subsets of
+  those counts. Bounds are half-open [left, top, right, bottom].
+  Each JSON line identifies the pair, coordinate, both RGBA values,
+  signed deltas, damage membership and indices of intersecting copies.
+- A changed I:F pixel outside damage calls for investigation even when
+  I:P is unchanged. A visible difference stable in the sampled controls
+  is a missing-damage **candidate**, not proof of causality. Only synthetic
+  fixtures supply independently known changed regions. Likewise, an
+  inside P:F mismatch with an unstable F needs both findings retained.
+- A new draw differing from the same prepared scene indicates observed
+  full-render variability; F:R differences instead flag readback
+  instability. Neither identifies a faulty layer. One stable pair cannot
+  establish universal reproducibility. Do not retry failures until green.
+- `diagnostics.success` fails on incomplete evidence, execution or
+  selection failures, coverage or mapping errors, out-of-damage writes,
+  incorrect partial results, missing damage or a missing-damage candidate,
+  and unstable readback. Full-draw variability and unresolved differences
+  alone require review without assigning a partial failure. Inspect the
+  actual counts even when this gate passes. Top-level success **also**
+  requires the original assertion and GPU execution to pass. No historical
+  pixel coordinates are special.
+
+Each case saves six raw buffers (24 bytes per physical pixel on disk;
+about 105 MiB for the counter). Analysis streams six rows at a time,
+up to 8 Mi pixels per image, 8,192 per edge, 256 damage rectangles and
+4,096 copies. Each detail stream is capped at 64 MiB. If exceeded, totals
+and fingerprints still cover all pixels, but `truncated` is true,
+`complete` is false and validation fails. A missing or malformed artifact
+is not a clean comparison. Keep the directory private and budget disk
+space before starting.
+
+### Compare engine revisions
+
+Record both source and lockfile revisions, example and font inputs,
+viewport, scale, driver, adapter evidence and command line. Run the same
+exact workload and sample plan into different directories for each build.
+First check selection and execution, then retained correctness and the
+repeat controls **within each build**. Only then compare the fresh frames
+across builds. Inspect layout, text, artwork and clipping changes visually.
+An intentional, documented layout or rasterization improvement can change
+pixels between builds. It cannot excuse missed damage, stale content or a
+failed strict same-build comparison. Preserve both original reports.

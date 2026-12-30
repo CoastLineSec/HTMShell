@@ -92,6 +92,15 @@ impl Drop for Stream {
 }
 
 impl Trace {
+    /// Bind a diagnostic sidecar to the just-completed primary backing map.
+    pub(super) fn last_record(&self) -> Option<(u64, u64)> {
+        let stream = self.0.as_ref()?;
+        Some((
+            stream.id,
+            stream.records.load(Ordering::Relaxed).checked_sub(1)?,
+        ))
+    }
+
     fn new(mode: Mode) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(Some(Arc::new(Stream {
@@ -106,6 +115,21 @@ impl Trace {
             fields["generation"] = generation.into();
             stream.emit(fields);
         }
+    }
+
+    pub(super) fn diagnostic_failure(
+        &self,
+        generation: DeviceGeneration,
+        kind: &str,
+        reason: &str,
+    ) {
+        self.emit(
+            generation.0,
+            json!({
+                "event":"execution", "path":"physical", "status":"failed",
+                "readback":kind, "fallback":false, "reason":reason,
+            }),
+        );
     }
 
     pub(super) fn mapped(&self, generation: DeviceGeneration, kind: &str) {

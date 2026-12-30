@@ -442,7 +442,12 @@ struct ScratchTarget {
     height: u32,
 }
 
+#[cfg(test)]
+mod diagnostics;
+
 struct PersistentBacking {
+    #[cfg(test)]
+    capture: Option<diagnostics::Capture>,
     current: BackingImage,
     transaction: BackingImage,
     scratch: Vec<ScratchTarget>,
@@ -801,6 +806,8 @@ impl LiveGpuPresenter {
             "HTMShell live backing transaction",
         );
         let backing = PersistentBacking {
+            #[cfg(test)]
+            capture: None,
             current,
             transaction,
             scratch: Vec::new(),
@@ -1742,33 +1749,36 @@ fn update_persistent_backing(
                 // Translated tile replay can round unchanged edge colors
                 // differently. Do not write outside advertised physical damage.
                 for rect in damage.iter().filter_map(|rect| tile.damaged_core(*rect)) {
-                    encoder.copy_texture_to_texture(
-                        wgpu::TexelCopyTextureInfo {
-                            texture: &backing.scratch[index].texture,
-                            mip_level: 0,
-                            origin: wgpu::Origin3d {
-                                x: tile.source_x + (rect.x - tile.core.x),
-                                y: tile.source_y + (rect.y - tile.core.y),
-                                z: 0,
-                            },
-                            aspect: wgpu::TextureAspect::All,
+                    let source = wgpu::TexelCopyTextureInfo {
+                        texture: &backing.scratch[index].texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: tile.source_x + (rect.x - tile.core.x),
+                            y: tile.source_y + (rect.y - tile.core.y),
+                            z: 0,
                         },
-                        wgpu::TexelCopyTextureInfo {
-                            texture: &backing.current.texture,
-                            mip_level: 0,
-                            origin: wgpu::Origin3d {
-                                x: rect.x,
-                                y: rect.y,
-                                z: 0,
-                            },
-                            aspect: wgpu::TextureAspect::All,
+                        aspect: wgpu::TextureAspect::All,
+                    };
+                    let destination = wgpu::TexelCopyTextureInfo {
+                        texture: &backing.current.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: rect.x,
+                            y: rect.y,
+                            z: 0,
                         },
-                        wgpu::Extent3d {
-                            width: rect.width,
-                            height: rect.height,
-                            depth_or_array_layers: 1,
-                        },
-                    );
+                        aspect: wgpu::TextureAspect::All,
+                    };
+                    let extent = wgpu::Extent3d {
+                        width: rect.width,
+                        height: rect.height,
+                        depth_or_array_layers: 1,
+                    };
+                    encoder.copy_texture_to_texture(source, destination, extent);
+                    #[cfg(test)]
+                    if let Some(capture) = &mut backing.capture {
+                        capture.copy(tile, &source, &destination, extent);
+                    }
                     backing_pixels += u64::from(rect.width) * u64::from(rect.height);
                 }
             }
@@ -2362,6 +2372,7 @@ mod tests {
         height: u32,
     ) -> PersistentBacking {
         PersistentBacking {
+            capture: diagnostics::Capture::requested(),
             current: create_backing_image(
                 &backend.device,
                 layout,
@@ -2432,6 +2443,16 @@ mod tests {
         width: u32,
         height: u32,
     ) -> Vec<u8> {
+        read_as(backend, texture, width, height, "backing").unwrap()
+    }
+
+    pub(super) fn read_as(
+        backend: &VelloOffscreenRenderer,
+        texture: &wgpu::Texture,
+        width: u32,
+        height: u32,
+        kind: &str,
+    ) -> std::io::Result<Vec<u8>> {
         let (device, queue) = (&backend.device, &backend.queue);
         let row_bytes = width * 4;
         let padded = row_bytes.next_multiple_of(256);
@@ -2464,18 +2485,18 @@ mod tests {
         let slice = buffer.slice(..);
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         slice.map_async(wgpu::MapMode::Read, move |result| {
-            sender.send(result).unwrap();
+            let _ = sender.send(result);
         });
         device
             .poll(wgpu::PollType::Wait {
                 submission_index: None,
                 timeout: Some(Duration::from_secs(5)),
             })
-            .unwrap();
+            .map_err(std::io::Error::other)?;
         receiver
             .recv_timeout(Duration::from_secs(1))
-            .unwrap()
-            .unwrap();
+            .map_err(std::io::Error::other)?
+            .map_err(std::io::Error::other)?;
         let mapped = slice.get_mapped_range();
         let mut output = vec![0; row_bytes as usize * height as usize];
         for row in 0..height as usize {
@@ -2485,8 +2506,8 @@ mod tests {
         }
         drop(mapped);
         buffer.unmap();
-        backend.trace.mapped(backend.device_generation, "backing");
-        output
+        backend.trace.mapped(backend.device_generation, kind);
+        Ok(output)
     }
 
     #[test]
@@ -2543,9 +2564,6 @@ mod tests {
         )
         .unwrap();
         partial.history.accept(updated_plan.scene_revision);
-        assert!(update.selected_tiles > 0);
-        assert!(update.selected_tiles <= super::super::partial::MAX_PARTIAL_TILE_REPLAYS);
-        assert!(update.rasterized_pixels < update.surface_pixels);
         let actual = read_texture(&backend, &partial.current.texture, 768, 768);
 
         let mut fresh = persistent_backing(&backend, &layout);
@@ -2567,6 +2585,21 @@ mod tests {
         )
         .unwrap();
         let expected = read_texture(&backend, &fresh.current.texture, 768, 768);
+        if let Some(capture) = &mut partial.capture {
+            capture.save(
+                "removal",
+                &mut backend,
+                &layout,
+                &fresh.current.texture,
+                &decision,
+                (&initial_plan, &initial_prepared),
+                (&updated_plan, &updated_prepared),
+                [&initial, &actual, &expected],
+            );
+        }
+        assert!(update.selected_tiles > 0);
+        assert!(update.selected_tiles <= super::super::partial::MAX_PARTIAL_TILE_REPLAYS);
+        assert!(update.rasterized_pixels < update.surface_pixels);
         assert_eq!(actual, expected);
         let unchanged_pixel = (60 * 768 + 60) * 4;
         assert_eq!(
@@ -2613,14 +2646,7 @@ mod tests {
             &moved_decision,
         )
         .unwrap();
-        assert!(moved_update.selected_tiles > 0);
-        assert!(moved_update.rasterized_pixels < moved_update.surface_pixels);
         let moved = read_texture(&backend, &partial.current.texture, 768, 768);
-        let old_pixel = (60 * 768 + 60) * 4;
-        let new_pixel = (60 * 768 + 420) * 4;
-        assert_eq!(&moved[old_pixel..old_pixel + 4], &[0, 0, 0, 0]);
-        assert_eq!(&moved[new_pixel..new_pixel + 4], &[0x20, 0x70, 0xc0, 0xff]);
-
         let mut moved_fresh = persistent_backing(&backend, &layout);
         update_persistent_backing(
             &mut backend,
@@ -2631,6 +2657,25 @@ mod tests {
         )
         .unwrap();
         let moved_expected = read_texture(&backend, &moved_fresh.current.texture, 768, 768);
+        if let Some(capture) = &mut partial.capture {
+            // Previous P is the actual retained input, proved equal to the previous full.
+            capture.save(
+                "movement",
+                &mut backend,
+                &layout,
+                &moved_fresh.current.texture,
+                &moved_decision,
+                (&updated_plan, &updated_prepared),
+                (&moved_plan, &moved_prepared),
+                [&actual, &moved, &moved_expected],
+            );
+        }
+        assert!(moved_update.selected_tiles > 0);
+        assert!(moved_update.rasterized_pixels < moved_update.surface_pixels);
+        let old_pixel = (60 * 768 + 60) * 4;
+        let new_pixel = (60 * 768 + 420) * 4;
+        assert_eq!(&moved[old_pixel..old_pixel + 4], &[0, 0, 0, 0]);
+        assert_eq!(&moved[new_pixel..new_pixel + 4], &[0x20, 0x70, 0xc0, 0xff]);
         assert_eq!(moved, moved_expected);
 
         let stale_plan = partial_plan(
@@ -2893,6 +2938,7 @@ mod tests {
         .unwrap();
         backing.history.accept(initial_plan.scene_revision);
         let initial_pixels = read_texture(backend, &backing.current.texture, width, height);
+        let replay_plan = backing.capture.as_ref().map(|_| initial_plan.clone());
         live.accept_gpu_frame(initial);
 
         change_text(live);
@@ -2920,15 +2966,6 @@ mod tests {
             &partial_decision,
         )
         .unwrap();
-        assert!(update.selected_tiles > 0);
-        assert!(update.rasterized_pixels < update.surface_pixels);
-        let damage_pixels: u64 = partial_decision
-            .physical_damage()
-            .iter()
-            .map(|r| u64::from(r.width) * u64::from(r.height))
-            .sum();
-        assert_eq!(update.backing_pixels, damage_pixels);
-        assert!(update.backing_pixels < update.rasterized_pixels);
         let actual = read_texture(backend, &backing.current.texture, width, height);
 
         // The full reference deliberately ignores the computed damage. Using
@@ -2948,6 +2985,27 @@ mod tests {
         )
         .unwrap();
         let expected = read_texture(backend, &fresh.current.texture, width, height);
+        if let (Some(capture), Some(plan)) = (&mut backing.capture, replay_plan) {
+            capture.save(
+                "counter",
+                backend,
+                &layout,
+                &fresh.current.texture,
+                &partial_decision,
+                (&plan, &initial_prepared),
+                (updated_plan, &updated_prepared),
+                [&initial_pixels, &actual, &expected],
+            );
+        }
+        assert!(update.selected_tiles > 0);
+        assert!(update.rasterized_pixels < update.surface_pixels);
+        let damage_pixels: u64 = partial_decision
+            .physical_damage()
+            .iter()
+            .map(|r| u64::from(r.width) * u64::from(r.height))
+            .sum();
+        assert_eq!(update.backing_pixels, damage_pixels);
+        assert!(update.backing_pixels < update.rasterized_pixels);
         let (initial_pixels, initial_remainder) = initial_pixels.as_chunks::<4>();
         let (actual, actual_remainder) = actual.as_chunks::<4>();
         let (expected, expected_remainder) = expected.as_chunks::<4>();

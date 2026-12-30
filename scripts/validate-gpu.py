@@ -17,6 +17,12 @@ PHYSICAL = ("auto", "vulkan", "gl")
 OWNERSHIP = "style_owner::tests::ownership_aware_physical_gpu_scope_proof"
 SHARED = "render::gpu::tests::hardware_offscreen_proof_renders_reads_back_and_shares_device"
 COUNTER = "render::gpu::live::tests::package_graph_inline_counter_partial_backing_matches_fresh_full_render"
+REMOVAL = "render::gpu::live::tests::persistent_backing_partial_removal_matches_fresh_full_render"
+# Expected primary backing map sequences (I, P, F). Movement inherits
+# removal's P. Each F is immediately followed by three supplemental maps.
+CAPTURES = {COUNTER: {"counter": (1, 2, 3)},
+            REMOVAL: {"removal": (1, 2, 3), "movement": (2, 7, 8)}}
+EXTRA = ("diagnostic-R", "diagnostic-I2", "diagnostic-F2")
 CONTROL = {
     "list": "render::gpu::validation::tests::list_adapters",
     "cpu": "render::gpu::tests::validation_cpu_reference",
@@ -46,6 +52,8 @@ def arguments():
     parser.add_argument("--output", type=Path, action=Once, help="create a new JSON report")
     group = parser.add_argument_group("physical modes only (auto, vulkan, gl)")
     group.add_argument("--test", action=Once, help="exact full name of one ignored GPU test")
+    group.add_argument("--diagnostics", type=Path, action=Once, metavar="NEW_DIR",
+                       help="save retained evidence for the exact counter or removal test")
     group = parser.add_argument_group("exact filters (vulkan or gl only)")
     group.add_argument("--name", action=Once, help="exact adapter name")
     group.add_argument("--vendor", action=Once, type=hex_id, help="hexadecimal vendor ID")
@@ -53,6 +61,11 @@ def arguments():
     group.add_argument("--pci", action=Once, help="lowercase PCI bus ID (dddd:bb:ss.f)")
     args = vars(parser.parse_args())
     output, focus = args.pop("output"), args.pop("test")
+    diagnostics = args.pop("diagnostics")
+    if diagnostics is not None and output is not None:
+        parser.error("--diagnostics writes DIR/report.json; omit --output")
+    if diagnostics is not None and focus not in CAPTURES:
+        parser.error("--diagnostics requires --test " + " or ".join(CAPTURES))
     request = {key: value for key, value in args.items() if value is not None}
     if request["mode"] in CONTROL and (len(request) > 1 or focus is not None):
         parser.error("adapter filters and --test are for physical modes only")
@@ -68,7 +81,7 @@ def arguments():
         parser.error("expected a lowercase PCI address (dddd:bb:ss.f)")
     if not ("name" in request or "pci" in request) and ("vendor" in request) != ("device" in request):
         parser.error("specify both vendor and device IDs, an exact name, or a PCI address")
-    return request, focus, output
+    return request, focus, output, diagnostics
 
 
 def build():
@@ -219,7 +232,18 @@ def verified_candidate(event, request):
     return rows[0]["evidence"] == identity
 
 
-def validate(test, request, events):
+def expected_readbacks(test):
+    # Primary maps remain backing reads. Removal also maps the backing
+    # twice to verify that rejected stale work left it intact.
+    cases = CAPTURES[test]
+    count = max(seq[2] for seq in cases.values()) + len(EXTRA)
+    kinds = ["backing"] * (count + (2 if test == REMOVAL else 0))
+    for _, _, fresh in cases.values():
+        kinds[fresh:fresh + len(EXTRA)] = EXTRA
+    return kinds
+
+
+def validate(test, request, events, diagnostics=False):
     """Require a complete stream per renderer and execution per used generation."""
     mode = request["mode"]
     expected_status = {"cpu": "not-requested", "fallback": "modeled-unavailable"}.get(mode, "ready")
@@ -275,7 +299,9 @@ def validate(test, request, events):
                                         f"fallback={event.get('fallback')}")
             elif gpu_path and event.get("readback") not in (
                     "frame", "hybrid-resource", "texture", "backing"):
-                if event.get("readback") != "retained":
+                # Supplemental maps never establish primary execution.
+                if (event.get("readback") != "retained"
+                        and not (diagnostics and event.get("readback") in EXTRA)):
                     execution_errors.append(f"renderer {renderer}: missing GPU result evidence")
             else:
                 executed.add((renderer, generation))
@@ -292,14 +318,21 @@ def validate(test, request, events):
             execution_errors.append("missing renderer completion")
         if not generations or not set(generations.items()) <= executed:
             execution_errors.append(f"missing successful {path} execution")
+    if diagnostics:
+        kinds = [e.get("readback") for e in events if e.get("event") == "execution"]
+        if kinds != expected_readbacks(test):
+            execution_errors.append("missing or unexpected primary or diagnostic readbacks")
     return selection_errors, execution_errors
 
 
-def run(request, focus):
+def run(request, focus, diagnostics=None):
     mode = request["mode"]
     binary = build()
     with tempfile.TemporaryDirectory(prefix="htmshell-gpu-") as tmp:
         env = dict(os.environ, TMPDIR=tmp, HTMSHELL_GPU_VALIDATION=json.dumps(request))
+        env.pop("HTMSHELL_GPU_DIAGNOSTICS", None)
+        if diagnostics is not None:
+            env["HTMSHELL_GPU_DIAGNOSTICS"] = str(diagnostics.resolve())
         tests = discover(binary, mode, focus, env)
         args = [binary, "--test-threads=1", "--nocapture", "--color=never", "--exact"]
         if mode in PHYSICAL:
@@ -309,10 +342,10 @@ def run(request, focus):
             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
         ) as child:
             results, events, errors = parse(child.stdout, tests, child.pid)
-    return evaluate(request, tests, child.returncode, results, events, errors, focus)
+    return evaluate(request, tests, child.returncode, results, events, errors, focus, diagnostics)
 
 
-def evaluate(request, tests, exit_code, results, events, errors, focus=None):
+def evaluate(request, tests, exit_code, results, events, errors, focus=None, diagnostics=None):
     mode = request["mode"]
     scope = "control" if mode in CONTROL else ("filtered" if focus is not None else "full")
     if (not tests or len(set(tests)) != len(tests) or set(results) != set(tests)
@@ -323,7 +356,7 @@ def evaluate(request, tests, exit_code, results, events, errors, focus=None):
     outcomes = {}
     for test in tests:
         records = [event for event in events if event["test"] == test]
-        selection, execution = validate(test, request, records)
+        selection, execution = validate(test, request, records, diagnostics is not None)
         outcomes[test] = {
             "functional": results.get(test, "missing"),
             "selection": not selection,
@@ -335,13 +368,99 @@ def evaluate(request, tests, exit_code, results, events, errors, focus=None):
     execution = None if mode == "list" else (
         not errors and all(outcome["execution"] for outcome in outcomes.values())
     )
-    return {
+    report = {
         "scope": scope, "filter": focus,
         "request": request, "exit_code": exit_code, "tests": outcomes,
         "events": events, "errors": errors, "functional": functional,
         "selection": selection, "execution": execution,
         "success": functional and selection and execution is not False,
     }
+    if diagnostics is not None:
+        report["diagnostics"] = inspect_captures(report, diagnostics)
+        report["success"] &= report["diagnostics"]["success"]
+    return report
+
+
+def read_capture(directory, case, sequences, primary):
+    path = directory / "capture.json"
+    if path.stat().st_size > 1024 * 1024:
+        raise ValueError("oversized capture metadata")
+    data = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
+    if not isinstance(data, dict):
+        raise ValueError("missing capture metadata")
+    identity = {k: primary[k] for k in ("test", "process", "id", "generation")}
+    identity.update(case=case, fresh_sequence=sequences[2], format="Rgba8Unorm")
+    for key, expected in identity.items():
+        if type(data.get(key)) is not type(expected) or data[key] != expected:
+            raise ValueError(f"{case}: wrong {key}")
+    for key, minimum in (("scale", 1), ("revisions", 0)):
+        pair = data.get(key)
+        if (not isinstance(pair, list) or len(pair) != 2
+                or not all(type(n) is int and n >= minimum for n in pair)):
+            raise ValueError(f"{case}: invalid {key}")
+    if data["revisions"][0] >= data["revisions"][1]:
+        raise ValueError(f"{case}: missing scene transition")
+    if not isinstance(data.get("copies"), list) or not all(
+            isinstance(c, dict) and {"target", "single_layer"} <= c.keys() for c in data["copies"]):
+        raise ValueError(f"{case}: incomplete copy descriptors")
+    return data
+
+
+def inspect_captures(report, directory):
+    """Join receipts to the exact maps, even if the Rust comparison panicked."""
+    try:
+        from gpu_compare import compare
+    except ModuleNotFoundError:  # unittest from the repository root
+        from scripts.gpu_compare import compare
+
+    events = report["events"]
+    workload = report["filter"]
+    expected = CAPTURES[workload]
+    records = [e for e in events if e.get("event") == "execution"]
+    findings, errors, cases = set(), [], {}
+    if not report["selection"]:
+        findings.add("adapter_selection_failure")
+    if not report["execution"]:
+        findings.add("execution_failure")
+    if any(e.get("fallback") is True for e in records):
+        findings.add("unexpected_cpu_fallback")
+
+    kinds = expected_readbacks(workload)
+    for case, sequences in expected.items():
+        try:
+            fresh = sequences[2]
+            samples = dict(zip(("I", "P", "F", "R", "I2", "F2"),
+                               (*sequences, fresh + 1, fresh + 2, fresh + 3)))
+            primary = records[fresh - 1]
+            for index in samples.values():
+                e = records[index - 1]
+                if (any(e[k] != primary[k] for k in ("process", "test", "id", "generation"))
+                        or e["sequence"] != index or e["readback"] != kinds[index - 1]
+                        or e["status"] != "ok" or e["path"] != "physical" or e["fallback"] is not False):
+                    raise ValueError("inconsistent samples")
+            folder = directory / case
+            data = read_capture(folder, case, sequences, primary)
+            result = compare(folder, data)
+            cases[case] = dict(capture=data, sequences=samples, **result)
+            findings.update(result["findings"])
+            if not result["complete"]:
+                errors.append(f"{case}: incomplete differences")
+        except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
+            errors.append(f"{case}: {error}")
+
+    if "movement" in cases and "removal" in cases:
+        prior, current = cases["removal"]["capture"], cases["movement"]["capture"]
+        if (any(prior[k] != current[k] for k in ("width", "height", "scale"))
+                or prior["revisions"][1] != current["revisions"][0]
+                or cases["movement"]["buffers"]["I"] != cases["removal"]["buffers"]["P"]):
+            errors.append("movement did not start from retained removal")
+    if errors or report["errors"] or not report["execution"]:
+        findings.add("incomplete")
+    # Hidden RGB and independent redraw differences are findings, not proof
+    # of a missed update. Keep them visible without rewriting Rust's verdict.
+    blocking = findings - {"full_variability", "unresolved"}
+    return dict(complete="incomplete" not in findings, findings=sorted(findings),
+                success=not blocking, errors=errors, cases=cases)
 
 
 def summary(report):
@@ -369,13 +488,28 @@ def summary(report):
     print(f"{report['request']['mode']} ({report['scope']}): {passed}/{len(report['tests'])} tests passed; "
           f"functional={labels[report['functional']]} selection={labels[report['selection']]} "
           f"execution={labels[report['execution']]}")
+    if "diagnostics" in report:
+        diag = report["diagnostics"]
+        print(f"diagnostics={labels[diag['success']]} complete={diag['complete']} "
+              f"findings={', '.join(diag['findings']) or 'none'}")
+        for error in diag["errors"]:
+            print(error, file=sys.stderr)
+        for case, result in diag["cases"].items():
+            stats = result["comparisons"]
+            pf = stats["P:F"]
+            print(f"{case}: I:P outside={stats['I:P']['outside']} "
+                  f"P:F inside={pf['raw'] - pf['outside']} "
+                  f"P:F visible={pf['visible']} F:R raw={stats['F:R']['raw']}")
 
 
 def main():
-    request, focus, output = arguments()
+    request, focus, output, diagnostics = arguments()
     if output and os.path.lexists(output):
         raise FileExistsError(f"report already exists: {output}")
-    report = run(request, focus)
+    if diagnostics is not None:
+        diagnostics.mkdir(mode=0o700)
+        output = diagnostics / "report.json"
+    report = run(request, focus, diagnostics)
     summary(report)
     if output:
         with output.open("x", encoding="utf-8") as file:
