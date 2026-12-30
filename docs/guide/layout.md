@@ -34,6 +34,8 @@ branding and output name, clock, and controls. Compare their rules in
 The outer tracks share the remaining width equally, so a longer output
 name need not move the clock. Flex places the items inside each track.
 `min-width: 0` lets the group shrink, but it does not shorten long labels.
+[Fit the text inside the group](text-fitting.md) with wrapping, clipping
+or an ellipsis on the label itself.
 Check the narrowest output with real labels. Remove secondary text or reduce
 spacing before clipping a control. Give image icons explicit sizes and allow
 room for the widest clock string you display.

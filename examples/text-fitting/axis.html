@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Axis</title>
+  <link rel="stylesheet" href="axis.css">
+
+  <!-- The same control works in both the compact bar and the card. -->
+  <template data-htm-component="mute-switch">
+    <htm-input name="label" required></htm-input>
+    <htm-input name="art" type="resource-reference" resource-types="svg" required></htm-input>
+    <htm-input name="status" type="state-reference" value-type="string" required></htm-input>
+    <htm-input name="mode" type="state-reference" value-type="token" required></htm-input>
+    <htm-input name="press" type="action-reference" required></htm-input>
+    <style>
+      button {
+        display: flex; flex-direction: var(--direction, row);
+        align-items: center; justify-content: center; gap: var(--gap, 10px);
+        box-sizing: border-box; flex-shrink: 0; width: var(--size, 134px); height: 44px;
+        border-radius: 12px; border: 1px solid transparent; padding: 0;
+        background: #2b2c40; color: #fbf9ff; text-align: left;
+        font: 600 13px/16px "Noto Sans", sans-serif;
+      }
+      .caption { width: var(--caption, 79px); }
+      .device { display: var(--show-name, block); }
+      .mode { display: none; }
+      .status { display: block; font-size: var(--status-size, 12px); font-weight: 500; color: #c8c5e4; }
+      [data-htm-state="muted"] + .status { color: #ffb592; }
+      button:hover { background: #404057; }
+      button:active { background: #141422; }
+      button:disabled { background: #252532; color: #bbb9c5; }
+      button[data-htm-state="pending"] { border-color: #ffe6cc; }
+      button[data-htm-state="failed"] { border-color: #ff848c; }
+      button:focus { outline: 2px solid #ffb592; outline-offset: 2px; }
+    </style>
+    <button type="button" data-htm-element="action-button" data-htm-action="input:press">
+      <img src="input:art" width="20" height="20" alt="">
+      <span class="caption">
+        <span class="device" data-htm-element="state-text" data-htm-bind="input.label"></span>
+        <span class="mode" data-htm-element="state-token" data-htm-bind="input.mode"></span>
+        <span class="status" data-htm-element="state-text" data-htm-bind="input.status"></span>
+      </span>
+    </button>
+  </template>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="64">
+    <htm-resource name="speaker" src="art/output.svg"></htm-resource>
+    <htm-resource name="mic" src="art/input.svg"></htm-resource>
+    <htm-state name="speaker-state" source="pipewire.default_sink.mute_state" value-type="string"></htm-state>
+    <htm-state name="mic-state" source="pipewire.default_source.mute_state" value-type="string"></htm-state>
+    <htm-state name="speaker-mode" source="pipewire.default_sink.mute_state" value-type="token"></htm-state>
+    <htm-state name="mic-mode" source="pipewire.default_source.mute_state" value-type="token"></htm-state>
+    <htm-action name="speaker" source="pipewire.audio.toggle_mute" target="pipewire.default_sink"></htm-action>
+    <htm-action name="mic" source="pipewire.audio.toggle_mute" target="pipewire.default_source"></htm-action>
+
+    <div class="rail">
+      <div class="brand">
+        <img src="art/axis.svg" width="32" height="32" alt="">
+        <strong>AXIS</strong>
+      </div>
+      <div class="now">
+        <div class="kicker"><span>AUDIO </span>OUTPUT</div>
+        <span class="title" id="current" data-htm-element="state-text"
+              data-htm-bind="pipewire.default_sink.description"></span>
+      </div>
+      <div class="switches">
+        <htm-use component="mute-switch" input-label="Speaker" input-art="resource:speaker"
+                 input-status="state:speaker-state" input-mode="state:speaker-mode" input-press="action:speaker"></htm-use>
+        <htm-use component="mute-switch" input-label="Microphone" input-art="resource:mic"
+                 input-status="state:mic-state" input-mode="state:mic-mode" input-press="action:mic"></htm-use>
+      </div>
+      <time id="local" data-htm-element="clock-text" data-htm-format="%H:%M"></time>
+      <button id="open" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.toggle" data-htm-target="details">Details</button>
+    </div>
+  </header>
+
+  <aside id="details" data-htm-surface="overlay" data-htm-keyboard-interactivity="on-demand">
+    <htm-resource name="speaker" src="art/output.svg"></htm-resource>
+    <htm-resource name="mic" src="art/input.svg"></htm-resource>
+    <htm-state name="speaker-state" source="pipewire.default_sink.mute_state" value-type="string"></htm-state>
+    <htm-state name="mic-state" source="pipewire.default_source.mute_state" value-type="string"></htm-state>
+    <htm-state name="speaker-mode" source="pipewire.default_sink.mute_state" value-type="token"></htm-state>
+    <htm-state name="mic-mode" source="pipewire.default_source.mute_state" value-type="token"></htm-state>
+    <htm-action name="speaker" source="pipewire.audio.toggle_mute" target="pipewire.default_sink"></htm-action>
+    <htm-action name="mic" source="pipewire.audio.toggle_mute" target="pipewire.default_source"></htm-action>
+
+    <div class="heading">
+      <div>
+        <div class="kicker">AXIS</div>
+        <strong>Audio devices</strong>
+      </div>
+      <button id="close" type="button" data-htm-element="action-button"
+              data-htm-action="overlay.close">Close</button>
+    </div>
+    <div class="scroll">
+      <img class="contour" src="art/contour.svg" width="360" height="52" alt="">
+      <section>
+        <div class="reading">
+          <htm-use component="mute-switch" input-label="Speaker" input-art="resource:speaker"
+                   input-status="state:speaker-state" input-mode="state:speaker-mode" input-press="action:speaker"></htm-use>
+          <data id="out-volume" data-htm-element="state-value"
+                data-htm-bind="pipewire.default_sink.volume" data-htm-format="percent"></data>
+        </div>
+        <p id="output" data-htm-element="state-text" data-htm-bind="pipewire.default_sink.description"></p>
+      </section>
+      <section>
+        <div class="reading">
+          <htm-use component="mute-switch" input-label="Microphone" input-art="resource:mic"
+                   input-status="state:mic-state" input-mode="state:mic-mode" input-press="action:mic"></htm-use>
+          <data id="in-volume" data-htm-element="state-value"
+                data-htm-bind="pipewire.default_source.volume" data-htm-format="percent"></data>
+        </div>
+        <p id="input" data-htm-element="state-text" data-htm-bind="pipewire.default_source.description"></p>
+      </section>
+      <div class="hint">Select a device button to toggle mute.</div>
+    </div>
+  </aside>
+</body>
+</html>

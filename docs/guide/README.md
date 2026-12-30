@@ -15,6 +15,7 @@ If you know Quickshell, [compare common tasks and limits](from-quickshell.md).
 
 ## Reuse and style
 
+- [Fit text beside fixed controls](text-fitting.md): wrap, clip or show an ellipsis as a label changes.
 - [Link a local stylesheet](single-file.md#link-a-local-stylesheet): edit a shared panel and card theme without a manifest.
 - [Show a local image](single-file.md#show-a-local-image): share a PNG and a simple SVG across two panels and a card.
 - [Reuse a widget in one file](widgets.md): give each clock its own label, content and colors.

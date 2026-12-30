@@ -17,6 +17,19 @@ geometry remains in HTMShell.
 | `a8a730fa8` | DOM: explicitly enable legacy hidden-filter hoisting for this consumer only |
 | `e61dc388c` | DOM: seed Fontique's system Latin fallback once per default Linux font context; preserve shaping language |
 | `1a69d6d68` | DOM and paint: respect overflow and zero-opacity barriers when hoisting across a hidden filter |
+| `ef3a0a51` through `6cb700c6` | Nico Burns, [#2032](https://github.com/DioxusLabs/blitz/pull/2032), through `f00f1822656d03428252a64aa358fa2fc3fc3a0f`: Parley marker layout, cluster and inline cuts |
+| `8f830ad8`, `97380774` | Nico Burns, [#2033](https://github.com/DioxusLabs/blitz/pull/2033), through `a1187b80954bd5d49cab66f6cd9dc79ded009095`: block ownership and paint integration |
+| `eb79b9c0` | Compare fractional advances in layout space before pixel rounding |
+| `84220058` | Refresh wrap-mode shaping and anonymous block cuts; skip hidden run ink, shadows and decoration |
+| `64be5545` | Share the painter's suppressed inline-box identities with native consumers |
+
+The six upstream commits retain the original authors, license and origin
+trailers. These changes are carried by revision, not by following live PR
+branches. On synchronization, check the upstream equivalents first. Run
+the fork's `parley_web` and `blitz-tests` tests, HTMShell's fitting and
+text overflow regressions and the [retained GPU workload](gpu-validation.md#check-a-retained-update)
+before retiring a change. The fork measures and paints; HTMShell owns the
+source value, retained invalidation, control eligibility and authorization.
 
 Keep versions synchronized across DOM, HTML, Paint and Traits. The same
 repository supplies the layout and text bridges. Use an exact Git revision,

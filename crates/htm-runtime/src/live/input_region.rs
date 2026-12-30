@@ -270,6 +270,9 @@ pub(super) fn viewport_box(
     }
 
     let path = crate::hit::paint_path(document, slot)?;
+    if clipping != Clip::Viewport && crate::hit::suppressed_by_marker(document, &path) {
+        return None;
+    }
     let scale = document.viewport().scale_f64();
     let mut transform = crate::hit::root_transform(document);
     let mut clip = Rect::new(0.0, 0.0, width.into(), height.into());

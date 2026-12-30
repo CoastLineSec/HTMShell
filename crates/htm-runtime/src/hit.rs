@@ -188,6 +188,61 @@ pub(crate) fn paint_path(
     Some(path)
 }
 
+/// Ellipsed glyphs still hit their underlying content. The narrower exception
+/// for native actions is an atomic box that Paint completely skips. Its old
+/// layout rectangle may intersect the clip even though it cannot be seen.
+pub(crate) fn suppressed_by_marker(document: &HtmlDocument, path: &[(&Node, Vec2)]) -> bool {
+    path.windows(2).any(|edge| {
+        let (child, root) = (edge[0].0, edge[1].0);
+        if !root.flags.is_inline_root() {
+            return false;
+        }
+        let Some(layout) = root
+            .element_data()
+            .and_then(|e| e.inline_layout_data.as_deref())
+        else {
+            return false;
+        };
+        let Some(overflow) = layout.text_overflow.as_deref() else {
+            return false;
+        };
+        // Only regular paint children, never hoisted stacking roots.
+        if layout.inline_box_char_index(child.id).is_none()
+            || !root
+                .paint_children
+                .borrow()
+                .as_ref()
+                .is_some_and(|ids| ids.contains(&child.id))
+        {
+            return false;
+        }
+        let block = if root.is_anonymous() {
+            root.parent
+                .and_then(|id| document.get_node(id))
+                .unwrap_or(root)
+        } else {
+            root
+        };
+        if document.get_focussed_node_id() == Some(block.id)
+            && block
+                .attr(blitz_dom::local_name!("contenteditable"))
+                .is_some_and(|value| !value.eq_ignore_ascii_case("false"))
+        {
+            return false;
+        }
+        let scroll = (block.scroll_offset().x * document.viewport().scale_f64()) as f32;
+        overflow.lines.iter().any(|line| {
+            overflow
+                .resolve(&layout.layout, line, scroll)
+                .is_some_and(|cut| {
+                    layout
+                        .hidden_inline_boxes(line.line_index, cut)
+                        .any(|id| id == child.id)
+                })
+        })
+    })
+}
+
 /// A drag may leave the clip. Invert the captured control's current
 /// stationary transform without re-hitting or changing the gesture owner.
 pub(crate) fn captured_control_x(

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>One title, three ways to fit</title>
+  <style>
+    body { margin: 0; font: 16px/1.4 sans-serif; color: #162036; }
+    header {
+      display: flex; flex-direction: column; justify-content: center; gap: 8px;
+      height: 100vh; background: #eff3fa;
+    }
+    .row {
+      display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center;
+      width: 380px; max-width: 94%; margin: 0 auto;
+    }
+    strong { font-size: 13px; color: #405ca3; }
+    span { background: white; }
+    .wrap { white-space: normal; overflow-wrap: break-word; }
+    .line { white-space: nowrap; overflow: hidden; }
+    .clip { text-overflow: clip; }
+    .dots { text-overflow: ellipsis; }
+  </style>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="160">
+    <div class="row">
+      <strong>Wrap</strong>
+      <span class="wrap">Field recordings from the northern coastline</span>
+    </div>
+    <div class="row">
+      <strong>Clip</strong>
+      <span class="line clip">Field recordings from the northern coastline</span>
+    </div>
+    <div class="row">
+      <strong>Ellipsis</strong>
+      <span class="line dots">Field recordings from the northern coastline</span>
+    </div>
+  </header>
+</body>
+</html>

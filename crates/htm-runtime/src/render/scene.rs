@@ -634,18 +634,18 @@ pub(crate) fn build_retained_scene_with_resources(
         } else {
             node
         };
+        let mut marker_signature = None;
         let text = match &node.data {
             NodeData::Text(value) if !value.content.is_empty() => {
                 // Blitz paints the text from its inline layout root, which may
                 // be above its DOM parent or be an anonymous layout box.
                 let measured = node.inline_root_ancestor().and_then(|root| {
                     let layout = root.element_data()?.inline_layout_data.as_deref()?;
-                    Some(
-                        inline_bounds
-                            .entry(root.id)
-                            .or_insert_with(|| inline_text_layout_bounds(root, layout))
-                            .clone(),
-                    )
+                    let (bounds, signature) = inline_bounds
+                        .entry(root.id)
+                        .or_insert_with(|| inline_paint(document, root, layout));
+                    marker_signature = *signature;
+                    Some(bounds.clone())
                 });
                 Some((value.content.clone(), measured))
             }
@@ -899,6 +899,21 @@ pub(crate) fn build_retained_scene_with_resources(
             style_debug.push_str("|mask:");
             style_debug.push_str(&mask);
         }
+        if let Some(signature) = marker_signature {
+            use std::fmt::Write;
+            write!(style_debug, "|marker:{signature}").expect("writing to a String cannot fail");
+        }
+        if establishes_clip && let Some(styles) = node.primary_styles() {
+            // An overflowing row of atomic boxes can paint a marker even
+            // when it contains no text nodes of its own.
+            use std::fmt::Write;
+            write!(
+                style_debug,
+                "|overflow:{:?}",
+                styles.get_text().text_overflow
+            )
+            .expect("writing to a String cannot fail");
+        }
         // The range painter reads these attributes directly. A value or
         // availability change need not change layout or any computed style.
         if node
@@ -1080,6 +1095,46 @@ pub(crate) fn build_retained_scene_with_resources(
         resources,
         content_fingerprint: fingerprint,
     })
+}
+
+// A clip/ellipsis switch can leave child styles, glyph runs and layout
+// unchanged. Attribute the block's marker to the shaped text so a style-only
+// switch still requests phase-preserving text replay, even for a nested span.
+fn inline_paint(
+    document: &HtmlDocument,
+    root: &blitz_dom::Node,
+    layout: &blitz_dom::node::TextLayout,
+) -> (LogicalRect, Option<u64>) {
+    let mut bounds = inline_text_layout_bounds(root, layout);
+    let signature = layout.text_overflow.as_deref().and_then(|overflow| {
+        let block = if root.is_anonymous() {
+            document.get_node(root.parent?)?
+        } else {
+            root
+        };
+        let style = block.primary_styles()?;
+        // The block's marker can be taller than the replaced run. Include
+        // its clip before the usual ancestor clip and damage intersection.
+        let origin = root.absolute_position(0., 0.);
+        let size = root.final_layout().size;
+        bounds = union_rect(
+            &bounds,
+            &safe_rect(origin.x, origin.y, size.width, size.height),
+        );
+        // The owner already tracks its inherited text and font styles.
+        Some(stable_hash_bytes(
+            format!(
+                "{:?}|{}|{}|{}|{}",
+                style.get_text().text_overflow,
+                overflow.max_width,
+                overflow.is_rtl,
+                overflow.marker.full_width(),
+                block.scroll_offset().x,
+            )
+            .as_bytes(),
+        ))
+    });
+    (bounds, signature)
 }
 
 fn register_component_resource(

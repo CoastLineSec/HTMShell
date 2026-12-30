@@ -544,6 +544,11 @@ impl LiveDocument {
                 .document
                 .get_node(slot)
                 .is_some_and(crate::hit::control_accepts_pointer)
+            // Registered controls do not go through the standalone pointer
+            // box gate. Do not dispatch through a wholly elided inline box.
+            && (self.markup == MarkupProfile::Standalone
+                || !crate::hit::paint_path(&self.document, slot)
+                    .is_some_and(|path| crate::hit::suppressed_by_marker(&self.document, &path)))
     }
 
     fn update_pressed_range(&mut self, point: Point<f32>) -> Result<bool, RuntimeError> {

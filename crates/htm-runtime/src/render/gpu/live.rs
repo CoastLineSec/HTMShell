@@ -2849,7 +2849,7 @@ mod tests {
             ),
         ])
         .unwrap();
-        check_partial_text_update(&mut backend, &mut live, request, 93, 0, |live| {
+        check_partial_text_update(&mut backend, &mut live, request, 93, "counter", 0, |live| {
             // Exercise retained damage, not the component Clock binding's
             // conservative full-repaint path.
             let mutation = live
@@ -2900,12 +2900,149 @@ mod tests {
             // On the gradient behind the clock, tile-local sampling can
             // round an unchanged color one RGB step differently. Never
             // allow this for a pixel that the new digit actually changes.
-            check_partial_text_update(&mut backend, &mut live, request, owner, 1, |live| {
-                let mutation = live
-                    .apply_clock_output(&clock.id, "10:22:31", "2026-12-25T10:22:31+00:00", true)
-                    .unwrap();
-                assert!(mutation.changed_text);
-                assert_eq!(live.element_text("details-time").unwrap(), "10:22:31");
+            check_partial_text_update(
+                &mut backend,
+                &mut live,
+                request,
+                owner,
+                "details",
+                1,
+                |live| {
+                    let mutation = live
+                        .apply_clock_output(
+                            &clock.id,
+                            "10:22:31",
+                            "2026-12-25T10:22:31+00:00",
+                            true,
+                        )
+                        .unwrap();
+                    assert!(mutation.changed_text);
+                    assert_eq!(live.element_text("details-time").unwrap(), "10:22:31");
+                },
+            );
+        }
+    }
+
+    // Use the real retained delta and partial-work selector without needing
+    // an adapter. Check each changed pixel independently of declared damage.
+    #[test]
+    fn text_overflow_damage_covers_old_and_new_paint() {
+        use crate::live::standalone_tests::text_overflow::{
+            CLIP, LONG, SHORT, description, overflow_panel,
+        };
+        for (name, scale, rule, before, after) in [
+            ("grow", 120, "", SHORT, LONG),
+            ("shrink", 150, "", LONG, SHORT),
+            ("clip", 180, CLIP, LONG, LONG),
+            ("width", 240, "#open:hover .label {width:80px}", LONG, LONG),
+            (
+                "font",
+                150,
+                "#open:hover .label {font-size:22px}",
+                LONG,
+                LONG,
+            ),
+            (
+                "align",
+                120,
+                "#open:hover .label {text-align:right}",
+                SHORT,
+                SHORT,
+            ),
+        ] {
+            let mut live = overflow_panel(&format!("plan-{name}"), rule);
+            description(&mut live, before);
+            let request = crate::LiveRenderRequest::new(1280, 40, scale).unwrap();
+            let initial = live
+                .prepare_gpu_pending_for(request, 99, 1)
+                .unwrap()
+                .unwrap();
+            let old = live.render_gpu_frame_on_cpu(initial).unwrap();
+            if rule.is_empty() {
+                description(&mut live, after);
+            } else {
+                live.pointer_move(32., 20.).unwrap();
+            }
+            let update = live
+                .prepare_gpu_pending_for(request, 99, 1)
+                .unwrap()
+                .unwrap();
+            let decision = select_damage_work(update.plan(), true, false);
+            if name == "width" {
+                // The clip itself changed. The retained damage policy
+                // deliberately replaces the complete backing in this case.
+                assert!(
+                    matches!(
+                        decision,
+                        DamageRenderDecision::FullGpu {
+                            reason:
+                                super::super::partial::FullRenderReason::AuthoritativeFullDamage,
+                            ..
+                        }
+                    ),
+                    "{name}: {decision:?}"
+                );
+            } else {
+                assert!(
+                    matches!(decision, DamageRenderDecision::Partial { .. }),
+                    "{name}: {decision:?}"
+                );
+            }
+            let new = live.render_gpu_frame_on_cpu(update).unwrap();
+            let mut changes = 0;
+            for (i, (left, right)) in old
+                .premultiplied_rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(new.premultiplied_rgba.as_chunks::<4>().0)
+                .enumerate()
+            {
+                if left != right {
+                    changes += 1;
+                    let x = i as u32 % request.buffer_width;
+                    let y = i as u32 / request.buffer_width;
+                    assert!(
+                        decision
+                            .physical_damage()
+                            .iter()
+                            .any(|r| (r.x..r.x + r.width).contains(&x)
+                                && (r.y..r.y + r.height).contains(&y)),
+                        "{name}: missed ({x},{y}), {decision:?}"
+                    );
+                }
+            }
+            assert!(changes > 0, "{name}: no visible change");
+        }
+    }
+
+    #[test]
+    #[ignore = "explicit retained-text diagnostic; requires a physical Vulkan or GLES adapter"]
+    fn text_overflow_partial_backing_matches_fresh_full_render() {
+        use crate::live::standalone_tests::text_overflow::{
+            CLIP, LONG, SHORT, description, overflow_panel,
+        };
+
+        let mut backend = VelloOffscreenRenderer::new(false).unwrap();
+        assert_ne!(
+            backend.info().device_type,
+            "Cpu",
+            "physical adapter required"
+        );
+        for (owner, case, scale, before, after) in [
+            (96, "grow", 120, SHORT, LONG),
+            (97, "shrink", 150, LONG, SHORT),
+            (98, "clip", 180, LONG, LONG),
+        ] {
+            let mut live = overflow_panel(case, if case == "clip" { CLIP } else { "" });
+            description(&mut live, before);
+            let request = crate::LiveRenderRequest::new(1280, 40, scale).unwrap();
+            check_partial_text_update(&mut backend, &mut live, request, owner, case, 0, |live| {
+                if case == "clip" {
+                    live.pointer_move(32., 20.).unwrap();
+                } else {
+                    description(live, after);
+                }
             });
         }
     }
@@ -2915,6 +3052,7 @@ mod tests {
         live: &mut LiveDocument,
         request: crate::LiveRenderRequest,
         owner: u64,
+        case: &str,
         unchanged_rgb_tolerance: u8,
         change_text: impl FnOnce(&mut LiveDocument),
     ) {
@@ -2992,7 +3130,7 @@ mod tests {
         let expected = read_texture(backend, &fresh.current.texture, width, height);
         if let (Some(capture), Some(plan)) = (&mut backing.capture, replay_plan) {
             capture.save(
-                "counter",
+                case,
                 backend,
                 &layout,
                 &fresh.current.texture,

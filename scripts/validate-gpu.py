@@ -18,9 +18,11 @@ OWNERSHIP = "style_owner::tests::ownership_aware_physical_gpu_scope_proof"
 SHARED = "render::gpu::tests::hardware_offscreen_proof_renders_reads_back_and_shares_device"
 COUNTER = "render::gpu::live::tests::package_graph_inline_counter_partial_backing_matches_fresh_full_render"
 REMOVAL = "render::gpu::live::tests::persistent_backing_partial_removal_matches_fresh_full_render"
+TEXT_OVERFLOW = "render::gpu::live::tests::text_overflow_partial_backing_matches_fresh_full_render"
 # Expected primary backing map sequences (I, P, F). Movement inherits
 # removal's P. Each F is immediately followed by three supplemental maps.
 CAPTURES = {COUNTER: {"counter": (1, 2, 3)},
+            TEXT_OVERFLOW: {"grow": (1, 2, 3), "shrink": (7, 8, 9), "clip": (13, 14, 15)},
             REMOVAL: {"removal": (1, 2, 3), "movement": (2, 7, 8)}}
 EXTRA = ("diagnostic-R", "diagnostic-I2", "diagnostic-F2")
 CONTROL = {
@@ -118,13 +120,16 @@ def discover(binary, mode, focus, env):
     )
     tests = [name for name in re.findall(r"^(\S+): test$", listing, re.MULTILINE)
              if name.startswith("render::gpu::") or name == OWNERSHIP]
-    if not complete_inventory(tests):
-        raise ValueError(f"incomplete ignored GPU test inventory ({len(tests)} discovered)")
+    # Text fitting is an explicit diagnostic, not a new automatic campaign
+    # member. Its presence must not hide a missing ordinary workload.
+    automatic = [test for test in tests if test != TEXT_OVERFLOW]
+    if not complete_inventory(automatic):
+        raise ValueError(f"incomplete ignored GPU test inventory ({len(automatic)} discovered)")
     if focus is not None:
         if focus not in tests:
             raise ValueError(f"not an ignored GPU test: {focus!r}")
         return [focus]
-    return tests
+    return automatic
 
 
 def unique_fields(pairs):

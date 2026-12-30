@@ -132,14 +132,18 @@ and callback counters, not offscreen JSON, for a native session.
 
 Choose **one** existing workload. The counter updates a label in a clipped
 package graph with raster and SVG artwork. The second test removes a shape,
-moves another across tile boundaries, then rejects a stale update. Neither
-command runs the whole suite.
+moves another across tile boundaries, then rejects a stale update. The
+opt-in text test checks label growth, shrinkage and a clip-to-ellipsis
+style change. It is separate from the ordinary automatic inventory.
+Each command below runs just one workload.
 
 ```sh
 counter=render::gpu::live::tests::package_graph_inline_counter_partial_backing_matches_fresh_full_render
 removal=render::gpu::live::tests::persistent_backing_partial_removal_matches_fresh_full_render
 python3 scripts/validate-gpu.py auto --test "$counter" --diagnostics counter-run
 python3 scripts/validate-gpu.py auto --test "$removal" --diagnostics movement-run
+fitting=render::gpu::live::tests::text_overflow_partial_backing_matches_fresh_full_render
+python3 scripts/validate-gpu.py auto --test "$fitting" --diagnostics fitting-run
 ```
 
 Use a new directory per invocation. The parent must exist. This option

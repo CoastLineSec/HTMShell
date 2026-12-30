@@ -183,7 +183,7 @@ checksum = "b588b76d00fde79687d7646a9b5bdf3cc0f655e0bbd080335a95d7e96f3587da"
 [[package]]
 name = "blitz-dom"
 version = "0.3.0-beta.8"
-source = "git+https://github.com/CoastLineSec/blitz?rev=1a69d6d6858960f21d2e23e91e85aa55f739a5f3#1a69d6d6858960f21d2e23e91e85aa55f739a5f3"
+source = "git+https://github.com/CoastLineSec/blitz?rev=64be5545a6d572e5330151b5848b7401fb60112a#64be5545a6d572e5330151b5848b7401fb60112a"
 dependencies = [
  "app_units",
  "atomic_refcell",
@@ -192,7 +192,7 @@ dependencies = [
  "color",
  "cssparser",
  "cursor-icon",
- "debug_timer 0.1.3 (git+https://github.com/CoastLineSec/blitz?rev=1a69d6d6858960f21d2e23e91e85aa55f739a5f3)",
+ "debug_timer 0.1.3 (git+https://github.com/CoastLineSec/blitz?rev=64be5545a6d572e5330151b5848b7401fb60112a)",
  "euclid",
  "html-escape",
  "icu_properties",
@@ -227,7 +227,7 @@ dependencies = [
 [[package]]
 name = "blitz-html"
 version = "0.3.0-beta.8"
-source = "git+https://github.com/CoastLineSec/blitz?rev=1a69d6d6858960f21d2e23e91e85aa55f739a5f3#1a69d6d6858960f21d2e23e91e85aa55f739a5f3"
+source = "git+https://github.com/CoastLineSec/blitz?rev=64be5545a6d572e5330151b5848b7401fb60112a#64be5545a6d572e5330151b5848b7401fb60112a"
 dependencies = [
  "blitz-dom",
  "blitz-traits",
@@ -238,7 +238,7 @@ dependencies = [
 [[package]]
 name = "blitz-paint"
 version = "0.3.0-beta.8"
-source = "git+https://github.com/CoastLineSec/blitz?rev=1a69d6d6858960f21d2e23e91e85aa55f739a5f3#1a69d6d6858960f21d2e23e91e85aa55f739a5f3"
+source = "git+https://github.com/CoastLineSec/blitz?rev=64be5545a6d572e5330151b5848b7401fb60112a#64be5545a6d572e5330151b5848b7401fb60112a"
 dependencies = [
  "anyrender",
  "anyrender_svg",
@@ -258,7 +258,7 @@ dependencies = [
 [[package]]
 name = "blitz-traits"
 version = "0.3.0-beta.8"
-source = "git+https://github.com/CoastLineSec/blitz?rev=1a69d6d6858960f21d2e23e91e85aa55f739a5f3#1a69d6d6858960f21d2e23e91e85aa55f739a5f3"
+source = "git+https://github.com/CoastLineSec/blitz?rev=64be5545a6d572e5330151b5848b7401fb60112a#64be5545a6d572e5330151b5848b7401fb60112a"
 dependencies = [
  "atomic_refcell",
  "bitflags",
@@ -557,7 +557,7 @@ checksum = "da220af51a1a335e9a930beaaef53d261e41ea9eecfb3d973a3ddae1a7284b9c"
 [[package]]
 name = "debug_timer"
 version = "0.1.3"
-source = "git+https://github.com/CoastLineSec/blitz?rev=1a69d6d6858960f21d2e23e91e85aa55f739a5f3#1a69d6d6858960f21d2e23e91e85aa55f739a5f3"
+source = "git+https://github.com/CoastLineSec/blitz?rev=64be5545a6d572e5330151b5848b7401fb60112a#64be5545a6d572e5330151b5848b7401fb60112a"
 
 [[package]]
 name = "derive_more"
@@ -1885,7 +1885,7 @@ dependencies = [
 [[package]]
 name = "parley_web"
 version = "0.2.0"
-source = "git+https://github.com/CoastLineSec/blitz?rev=1a69d6d6858960f21d2e23e91e85aa55f739a5f3#1a69d6d6858960f21d2e23e91e85aa55f739a5f3"
+source = "git+https://github.com/CoastLineSec/blitz?rev=64be5545a6d572e5330151b5848b7401fb60112a#64be5545a6d572e5330151b5848b7401fb60112a"
 dependencies = [
  "icu_locale_core",
  "icu_properties",
@@ -2669,7 +2669,7 @@ dependencies = [
 [[package]]
 name = "stylo_taffy"
 version = "0.3.0-beta.8"
-source = "git+https://github.com/CoastLineSec/blitz?rev=1a69d6d6858960f21d2e23e91e85aa55f739a5f3#1a69d6d6858960f21d2e23e91e85aa55f739a5f3"
+source = "git+https://github.com/CoastLineSec/blitz?rev=64be5545a6d572e5330151b5848b7401fb60112a#64be5545a6d572e5330151b5848b7401fb60112a"
 dependencies = [
  "bitflags",
  "stylo",

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Default devices</title>
+  <style>
+    body { margin: 0; font: 15px sans-serif; background: #f0f5f4; color: #173b34; }
+    header {
+      display: flex; flex-direction: column; justify-content: center; gap: 8px;
+      width: 680px; max-width: 94%; height: 100vh; margin: 0 auto;
+    }
+    .device {
+      display: grid; grid-template-columns: 60px minmax(0, 1fr) auto;
+      align-items: center; gap: 10px;
+    }
+    strong { font-size: 13px; }
+    .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    button {
+      box-sizing: border-box; width: 116px; height: 34px; border: none; border-radius: 8px;
+      background: #156556; color: white; font: bold 13px sans-serif;
+    }
+    button:hover { background: #22766c; }
+    button:active { background: #104239; }
+    button:disabled { background: #d7e4e0; color: #405955; }
+  </style>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="100">
+    <div class="device">
+      <strong>Output</strong>
+      <span class="name" id="speaker" data-htm-element="state-text"
+            data-htm-bind="pipewire.default_sink.description"></span>
+      <button id="toggle-output" type="button" data-htm-element="action-button"
+              data-htm-action="pipewire.audio.toggle_mute"
+              data-htm-target="pipewire.default_sink">Toggle mute</button>
+    </div>
+    <div class="device">
+      <strong>Input</strong>
+      <span class="name" id="mic" data-htm-element="state-text"
+            data-htm-bind="pipewire.default_source.description"></span>
+      <button id="toggle-input" type="button" data-htm-element="action-button"
+              data-htm-action="pipewire.audio.toggle_mute"
+              data-htm-target="pipewire.default_source">Toggle mute</button>
+    </div>
+  </header>
+</body>
+</html>

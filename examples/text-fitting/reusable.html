@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>One label, different widths</title>
+  <style>
+    body { margin: 0; font: 15px/1.4 sans-serif; color: #ecf7ff; }
+    header {
+      display: flex; flex-direction: column; justify-content: center; gap: 8px;
+      height: 100vh; padding: 0 18px; background: #101d27;
+    }
+    .short { width: 180px; }
+    .medium { width: 320px; }
+    .wide { width: 520px; }
+    header > div { max-width: 100%; }
+  </style>
+
+  <template data-htm-component="title-strip">
+    <htm-input name="title" required></htm-input>
+    <style>
+      .strip {
+        display: flex; align-items: center; gap: 10px;
+        padding: 8px 12px; border-radius: 8px; background: #203747;
+      }
+      .mark { flex-shrink: 0; width: 4px; height: 16px; border-radius: 2px; background: #8be2cd; }
+      .title {
+        flex: 1; min-width: 0; white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis;
+      }
+    </style>
+    <div class="strip">
+      <span class="mark"></span>
+      <span class="title" data-htm-element="state-text" data-htm-bind="input.title"></span>
+    </div>
+  </template>
+</head>
+<body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="160">
+    <div class="short">
+      <htm-use component="title-strip" input-title="Field recordings from the northern coastline"></htm-use>
+    </div>
+    <div class="medium">
+      <htm-use component="title-strip" input-title="Field recordings from the northern coastline"></htm-use>
+    </div>
+    <div class="wide">
+      <htm-use component="title-strip" input-title="Field recordings from the northern coastline"></htm-use>
+    </div>
+  </header>
+</body>
+</html>

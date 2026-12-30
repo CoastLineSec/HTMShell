@@ -1,10 +1,12 @@
 use super::*;
 use crate::ValidatedManifest;
 
+mod fitting;
 pub(crate) mod images;
 mod independent;
 mod overlay;
 mod power_actions;
+pub(crate) mod text_overflow;
 mod transformed_scroll;
 pub(crate) mod widgets;
 

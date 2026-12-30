@@ -364,6 +364,116 @@ fn full_control_budget_replicates_and_disabled_secondary_widgets_stay_click_thro
 }
 
 #[test]
+fn text_overflow_imported_buttons_recover_the_latest_reading_without_reusing_a_press() {
+    use htm_runtime::StateBindingKey::PipeWireDefaultSinkDescription;
+    const FIRST: &str = "Studio speakers digital output A";
+    const SECOND: &str = "Studio speakers digital output B";
+    let html = r#"<!doctype html><head>
+      <link rel="htm-library" href="kit" data-htm-alias="ui" data-htm-package="test.kit">
+      <style>
+        body { margin:0 } header { display:flex; gap:12px }
+        aside { width:240px; height:140px }
+        .wide { --button-width:420px }
+      </style></head><body>
+      <header id="bar" data-htm-surface="panel" data-htm-thickness="60">
+        <htm-action name="go" source="overlay.toggle" target="details"></htm-action>
+        <htm-state name="device" source="pipewire.default_sink.description"></htm-state>
+        <htm-use component="ui.device-chip" input-label="state:device" input-press="action:go"></htm-use>
+        <div class="wide"><htm-use component="ui.device-chip" input-label="state:device" input-press="action:go"></htm-use></div>
+      </header>
+      <aside id="details" data-htm-surface="overlay">
+        <htm-action name="go" source="overlay.close"></htm-action>
+        <htm-state name="device" source="pipewire.default_sink.description"></htm-state>
+        <htm-use component="ui.device-chip" input-label="state:device" input-press="action:go"></htm-use>
+      </aside></body>"#;
+    let fixture = TestPackage::new("text-overflow");
+    let kit = fixture.0.join("kit");
+    fs::create_dir(&kit).unwrap();
+    fs::write(
+        kit.join("shell.json"),
+        r#"{"version":2,"package":{"kind":"library","id":"test.kit"},
+      "components":[{"name":"device-chip","source":"face.html","styles":["face.css"],"inputs":[
+        {"name":"press","type":"action-reference","required":true},
+        {"name":"label","type":"state-reference","valueType":"string","required":true}]}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        kit.join("face.html"),
+        r#"<template data-htm-component="device-chip">
+      <button type="button" data-htm-element="action-button" data-htm-action="input:press">
+        <span data-htm-element="state-text" data-htm-bind="input.label"></span>
+      </button></template>"#,
+    )
+    .unwrap();
+    let css = "button { display:block; width:var(--button-width,112px); height:32px; padding:0; border:0; margin:0 }
+               span { display:block; font:16px sans-serif; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }";
+    fs::write(kit.join("face.css"), css).unwrap();
+    let (fixture, events, mut state) = session_in(fixture, html, true);
+    state.pipewire = PipeWireSource::modeled_default_sink(FIRST, 0.5, false);
+    for id in [41, 42] {
+        events.advertise(&mut state, id);
+    }
+    present(&events, &mut state);
+    let bar = state.output_instances[0].panel_owner();
+    let card = state.output_instances[0].overlay_owner();
+    let other = state.output_instances[1].overlay_owner();
+    let check = |state: &State, expected: &str| {
+        for (owner, count) in [(bar, 2), (card, 1), (other, 1)] {
+            let doc = live(state, owner);
+            assert_eq!(
+                doc.text_binding_target_count(PipeWireDefaultSinkDescription),
+                count
+            );
+            for label in doc
+                .built_in_declarations()
+                .into_iter()
+                .filter(|d| d.binding == Some(PipeWireDefaultSinkDescription))
+            {
+                assert_eq!(doc.element_text(&label.id.html_id).unwrap(), expected);
+            }
+        }
+        assert_eq!(surface(state, other).summary.frames_committed, 0);
+    };
+    check(&state, FIRST);
+    assert_eq!(button(&state, bar, 1).0, 124.);
+    click(&mut state, bar, 1);
+    present(&events, &mut state);
+    click(&mut state, card, 0);
+    present(&events, &mut state);
+    let closed = surface(&state, card).summary.frames_committed;
+    state.pipewire.modeled_audio_disconnect();
+    state.fanout_current_pipewire_snapshot();
+    present(&events, &mut state);
+    check(&state, "—");
+    state.pipewire.modeled_audio_reconnect();
+    state.pipewire.update_modeled_sink(SECOND, 0.5, false);
+    state.fanout_current_pipewire_snapshot();
+    present(&events, &mut state);
+    check(&state, SECOND);
+
+    let before = serials(&state);
+    let path = fixture.0.join("desktop.html");
+    fs::write(&path, html.replacen("action:go", "action:invalid", 1)).unwrap();
+    fs::write(kit.join("face.css"), css.replace("112px", "180px")).unwrap();
+    assert!(state.prepare_replacement().is_err());
+    assert_eq!(serials(&state), before);
+    assert_eq!(button(&state, bar, 1).0, 124.);
+    press(&mut state, bar, 0);
+    fs::write(path, html).unwrap();
+    let next = state.prepare_replacement().unwrap();
+    state.commit_replacement(next).unwrap();
+    state.pointer_button(bar, false);
+    present(&events, &mut state);
+    assert_eq!(state.manifest_actions, 2);
+    assert_eq!(button(&state, bar, 1).0, 192.);
+    assert_eq!(surface(&state, card).summary.frames_committed, closed);
+    click(&mut state, bar, 0);
+    present(&events, &mut state);
+    assert!(surface(&state, card).mapped);
+    check(&state, SECOND);
+}
+
+#[test]
 fn imported_button_edit_retires_press_even_when_release_hits_the_same_artwork() {
     let (fixture, events, mut state) = start();
     let bar = state.output_instances[0].panel_owner();

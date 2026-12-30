@@ -100,6 +100,12 @@ offers are selectable. Validation alone won't change a setting:
 htmshell-live examples/power-actions/desktop.html --validate-live
 ```
 
+To [fit a changing name beside fixed buttons](docs/guide/text-fitting.md),
+compare [wrapping, clipping and ellipsis](examples/text-fitting/minimal.html).
+[Axis](examples/text-fitting/axis.html) keeps the current audio output on
+one line and shows full device names in **Details**. Its mute buttons
+change real speaker and microphone settings.
+
 See [running from source](docs/guide/running-from-source.md#run-a-single-html-file)
 if you haven't installed the executable.
 

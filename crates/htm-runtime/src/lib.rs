@@ -171,7 +171,7 @@ pub use render::{
     LiveGpuStatistics, LiveWaylandHandle, PendingLiveGpuFrame, RenderSurfaceId,
 };
 
-pub const BLITZ_REVISION: &str = "a8a730fa80912c50291bd8cead0bfda9e31b052f";
+pub const BLITZ_REVISION: &str = "64be5545a6d572e5330151b5848b7401fb60112a";
 pub const DIAGNOSTIC_SCHEMA_VERSION: &str = "htmshell.experimental-diagnostic.v1";
 pub const INCREMENTAL_SNAPSHOT_SCHEMA_VERSION: &str = "htmshell.experimental-scene-snapshot.v1";
 pub const INCREMENTAL_DIFF_SCHEMA_VERSION: &str = "htmshell.experimental-scene-diff.v1";

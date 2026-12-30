@@ -93,6 +93,11 @@ the latter has no box. The document rule for `time` still matches the
 clocks you supplied, while the template's `.chip` rule only styles the
 box it creates.
 
+When copies have different amounts of space, set each wrapper's width
+and [fit the text inside the widget](text-fitting.md#reuse-a-label).
+The [title strip](../../examples/text-fitting/reusable.html) shows one
+title at three widths without shortening the input.
+
 ## Edit both instances together
 
 With your copy of Twins still running:
