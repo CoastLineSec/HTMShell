@@ -3029,19 +3029,27 @@ mod tests {
             "Cpu",
             "physical adapter required"
         );
-        for (owner, case, scale, before, after) in [
-            (96, "grow", 120, SHORT, LONG),
-            (97, "shrink", 150, LONG, SHORT),
-            (98, "clip", 180, LONG, LONG),
+        for (owner, case, scale, rule, before, after) in [
+            (96, "grow", 120, "", SHORT, LONG),
+            (97, "shrink", 150, "", LONG, SHORT),
+            (98, "clip", 180, CLIP, LONG, LONG),
+            (99, "restore", 180, CLIP, LONG, LONG),
         ] {
-            let mut live = overflow_panel(case, if case == "clip" { CLIP } else { "" });
+            let mut live = overflow_panel(case, rule);
             description(&mut live, before);
+            if case == "restore" {
+                live.pointer_move(32., 20.).unwrap();
+            }
             let request = crate::LiveRenderRequest::new(1280, 40, scale).unwrap();
             check_partial_text_update(&mut backend, &mut live, request, owner, case, 0, |live| {
-                if case == "clip" {
-                    live.pointer_move(32., 20.).unwrap();
-                } else {
-                    description(live, after);
+                match case {
+                    "clip" => {
+                        live.pointer_move(32., 20.).unwrap();
+                    }
+                    "restore" => {
+                        live.pointer_move(164., 20.).unwrap();
+                    }
+                    _ => description(live, after),
                 }
             });
         }

@@ -22,7 +22,8 @@ TEXT_OVERFLOW = "render::gpu::live::tests::text_overflow_partial_backing_matches
 # Expected primary backing map sequences (I, P, F). Movement inherits
 # removal's P. Each F is immediately followed by three supplemental maps.
 CAPTURES = {COUNTER: {"counter": (1, 2, 3)},
-            TEXT_OVERFLOW: {"grow": (1, 2, 3), "shrink": (7, 8, 9), "clip": (13, 14, 15)},
+            TEXT_OVERFLOW: {"grow": (1, 2, 3), "shrink": (7, 8, 9),
+                            "clip": (13, 14, 15), "restore": (19, 20, 21)},
             REMOVAL: {"removal": (1, 2, 3), "movement": (2, 7, 8)}}
 EXTRA = ("diagnostic-R", "diagnostic-I2", "diagnostic-F2")
 CONTROL = {

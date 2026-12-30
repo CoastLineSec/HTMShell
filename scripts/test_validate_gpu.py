@@ -256,7 +256,7 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(runner.discover("unused", "auto", runner.TEXT_OVERFLOW, {}),
                              [runner.TEXT_OVERFLOW])
             self.assertEqual(runner.expected_readbacks(runner.TEXT_OVERFLOW),
-                             (["backing"] * 3 + list(runner.EXTRA)) * 3)
+                             (["backing"] * 3 + list(runner.EXTRA)) * 4)
         with patch.object(runner.subprocess, "check_output",
                           return_value=listing.replace(f"{names[-1]}: test\n", extra)):
             with self.assertRaises(ValueError):

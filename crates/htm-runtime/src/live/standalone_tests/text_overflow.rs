@@ -237,16 +237,72 @@ fn text_overflow_cannot_hide_an_atomic_close_inside_a_reachable_clip() {
     card.set_viewport(440, 200).unwrap();
     card.pointer_primary(false).unwrap();
     assert_eq!(card.take_action(), None);
+    assert!(card.keyboard_traverse(false).unwrap());
+    let close = card.builtins.indexed_node("close").unwrap();
+    assert_eq!(card.keyboard_focus, Some(close));
+    assert_eq!(card.document.get_focussed_node_id(), Some(close.slot));
     card.set_viewport(400, 200).unwrap();
+    assert!(card.keyboard_focus.is_none());
+    // Blitz reports the root as the default target after blur.
+    assert_eq!(
+        card.document.get_focussed_node_id(),
+        card.document.try_root_element().map(|root| root.id)
+    );
     card.pointer_primary(true).unwrap();
     card.pointer_primary(false).unwrap();
     card.keyboard_traverse(false).unwrap();
     card.keyboard_activate().unwrap();
     assert_eq!(card.take_action(), None);
     card.set_viewport(440, 200).unwrap();
+    card.keyboard_activate().unwrap();
+    assert_eq!(card.take_action(), None);
     card.pointer_primary(true).unwrap();
     card.pointer_primary(false).unwrap();
     assert_eq!(card.take_action(), Some(LiveAction::CloseOverlay));
+}
+
+#[test]
+fn only_the_painted_part_of_a_clipped_opener_can_claim_panel_input() {
+    let entry = prepare_html(
+        "overflow-opener",
+        r#"<!doctype html><style>
+        body {margin:0} header {height:40px}
+        .line {width:100px;white-space:nowrap;overflow:hidden}
+        @media (max-width:420px) {.line {text-overflow:ellipsis}}
+        .line > * {display:inline-block;vertical-align:top;height:32px;width:72px}
+        #open {border:0;margin:0;padding:0;width:56px;background:red}
+        aside {width:160px;height:80px}
+        </style><header id="bar" data-htm-surface="panel">
+        <div class="line"><span>Label</span><button id="open" type="button"
+        data-htm-element="action-button" data-htm-action="overlay.toggle"
+        data-htm-target="details">Details</button></div></header>
+        <aside id="details" data-htm-surface="overlay"><button id="close" type="button"
+        data-htm-element="action-button" data-htm-action="overlay.close">Close</button></aside>"#,
+    );
+    let mut doc = panel(&entry, 421);
+    doc.reconcile_reading_input().unwrap();
+    let regions = doc.render().unwrap().input_regions;
+    assert_eq!(regions.len(), 1);
+    assert_eq!((regions[0].x, regions[0].width), (72., 28.));
+    doc.pointer_move(101., 10.).unwrap();
+    assert!(!doc.pointer_primary(true).unwrap());
+    doc.pointer_move(80., 10.).unwrap();
+    assert!(doc.pointer_primary(true).unwrap());
+    doc.set_viewport(420, 40).unwrap();
+    assert!(doc.validate_standalone_input().is_err());
+    assert!(doc.reconcile_reading_input().is_err());
+    assert!(doc.render().unwrap().input_regions.is_empty());
+    doc.pointer_move(80., 10.).unwrap();
+    assert!(!doc.pointer_primary(true).unwrap());
+    doc.set_viewport(421, 40).unwrap();
+    doc.reconcile_reading_input().unwrap();
+    assert_eq!(doc.render().unwrap().input_regions, regions);
+    doc.pointer_move(80., 10.).unwrap();
+    doc.pointer_primary(false).unwrap();
+    assert_eq!(doc.take_action(), None);
+    doc.pointer_primary(true).unwrap();
+    doc.pointer_primary(false).unwrap();
+    assert_eq!(doc.take_action(), Some(LiveAction::ToggleOverlay));
 }
 
 #[test]

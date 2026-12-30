@@ -133,8 +133,8 @@ and callback counters, not offscreen JSON, for a native session.
 Choose **one** existing workload. The counter updates a label in a clipped
 package graph with raster and SVG artwork. The second test removes a shape,
 moves another across tile boundaries, then rejects a stale update. The
-opt-in text test checks label growth, shrinkage and a clip-to-ellipsis
-style change. It is separate from the ordinary automatic inventory.
+opt-in text test checks label growth, shrinkage, a clip-to-ellipsis
+style change and restoration of clipping. It is separate from the ordinary automatic inventory.
 Each command below runs just one workload.
 
 ```sh
@@ -165,7 +165,7 @@ primary draw. Captures are saved before the pixel assertions. A failure
 before all captures finish, including a missing second case, is incomplete.
 
 In each case directory (`counter/`, `removal/`, `movement/` or the text
-test's `grow/`, `shrink/` and `clip/`), `capture.json`
+test's `grow/`, `shrink/`, `clip/` and `restore/`), `capture.json`
 describes six tightly packed RGBA8 files (top-left origin; no row padding).
 These are actual offscreen texture bytes, not converted desktop screenshots.
 

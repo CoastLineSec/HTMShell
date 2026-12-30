@@ -629,6 +629,131 @@ fn widget_only_close_lost_to_hover_dismisses_only_that_output_without_readings()
     assert_eq!(state.manifest_actions, 2);
 }
 
+// When muted on the narrow card, Close has 28px inside the clip. Switching
+// from clip to ellipsis removes its *whole* atomic box, not its layout bounds.
+const ATOMIC: &str = r#"<!doctype html><head><style>
+  body { margin:0 }
+  header { height:60px; background:#123456 }
+  aside { width:300px; height:140px; background:#123456 }
+  .line { width:160px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  @media (max-width:480px) { .line { width:100px } }
+  .line > * { display:inline-block; vertical-align:top; height:32px }
+  #flag { width:32px }
+  #flag[data-htm-state=muted] { width:72px }
+  button { border:0; margin:0; padding:0; width:56px; height:32px; background:red }
+  </style></head><body>
+  <header id="bar" data-htm-surface="panel" data-htm-thickness="60">
+    <button type="button" id="open" data-htm-element="action-button"
+      data-htm-action="overlay.toggle" data-htm-target="details">Details</button>
+  </header>
+  <aside id="details" data-htm-surface="overlay" data-htm-keyboard-interactivity="on-demand">
+    <div class="line"><div id="flag" data-htm-element="state-token"
+      data-htm-bind="pipewire.default_sink.mute_state"></div><button id="close" type="button"
+      data-htm-element="action-button" data-htm-action="overlay.close">Close</button></div>
+    <data id="level" data-htm-element="state-value" data-htm-bind="pipewire.default_sink.volume"
+      data-htm-format="percent"></data>
+  </aside></body>"#;
+
+fn open_atomic_cards(events: &LayerEventFixture, state: &mut State) -> [u64; 2] {
+    let cards = [0, 1].map(|i| state.output_instances[i].overlay_owner());
+    for bar in [0, 1].map(|i| state.output_instances[i].panel_owner()) {
+        click(state, bar, 0);
+    }
+    let role = surface(state, cards[1]).layer_surface.clone().unwrap();
+    events.configure(state, &role, 1, 480, 480);
+    present(events, state);
+    assert!(cards.iter().all(|&id| surface(state, id).mapped));
+    cards
+}
+
+#[test]
+fn ellipsis_suppressing_a_staged_close_rejects_both_outputs_until_repaired() {
+    let (fixture, events, mut state) =
+        start_with(&ATOMIC.replace("text-overflow:ellipsis", "text-overflow:clip"));
+    let cards = open_atomic_cards(&events, &mut state);
+    let ids = serials(&state);
+    let entry = fixture.0.join("desktop.html");
+    let proposed = ATOMIC.replace("#123456", "#ff00ff");
+    fs::write(&entry, &proposed).unwrap();
+    let next = state.prepare_replacement().unwrap();
+    speaker(&mut state, 0.5, true);
+    let error = state.commit_replacement(next).unwrap_err().to_string();
+    assert!(error.contains("reachable overlay.close"), "{error}");
+    assert_eq!(serials(&state), ids);
+    assert_eq!(generation(&state), 1);
+    present(&events, &mut state);
+    assert_theme(&mut state, [0x12, 0x34, 0x56, 255]);
+    // In particular the old narrow card's clipped 28px must still work.
+    for card in cards {
+        assert_eq!(button(&state, card, 0).0, 72.);
+        assert_eq!(pixel(&frame(&mut state, card), 74, 2), [255, 0, 0, 255]);
+        click(&mut state, card, 0);
+        assert!(!surface(&state, card).mapped);
+    }
+    open_atomic_cards(&events, &mut state);
+    assert_eq!(state.manifest_actions, 6);
+    assert_eq!(serials(&state), ids);
+    let mut watch = DevelopmentWatch::start(&mut state.active_manifest().unwrap().clone()).unwrap();
+    fs::write(entry, proposed.replace("width:100px", "width:128px")).unwrap();
+    drive(&mut watch, &mut state);
+    assert_idle(&mut watch);
+    present(&events, &mut state);
+    assert_eq!(generation(&state), 2);
+    assert!(serials(&state).iter().all(|id| !ids.contains(id)));
+    assert!(cards.iter().all(|&id| surface(&state, id).mapped));
+    assert_theme(&mut state, [255, 0, 255, 255]);
+    for card in cards {
+        click(&mut state, card, 0);
+    }
+    assert_eq!(state.manifest_actions, 8);
+}
+
+#[test]
+fn ellipsis_suppressing_a_live_close_retires_only_its_own_card_and_press() {
+    let (_fixture, events, mut state) = start_with(ATOMIC);
+    let [wide, narrow] = open_atomic_cards(&events, &mut state);
+    let ids = serials(&state);
+    let frames = surface(&state, narrow).summary.frames_committed;
+    let role_generation = surface(&state, narrow).role_generation;
+    press(&mut state, narrow, 0);
+    speaker(&mut state, 0.5, true);
+    present(&events, &mut state);
+    assert!(surface(&state, narrow).surface.is_none());
+    assert!(surface(&state, wide).mapped);
+    assert!(state.pointer_focus.is_none());
+    assert_eq!(button(&state, narrow, 0).0, 72.);
+    assert_eq!(button(&state, wide, 0).0, 72.);
+    state.pointer_button(wide, false);
+    assert_eq!(state.manifest_actions, 2);
+    click(&mut state, wide, 0);
+    assert!(!surface(&state, wide).mapped);
+    for (volume, muted) in [(0.25, true), (0.75, false)] {
+        speaker(&mut state, volume, muted);
+        present(&events, &mut state);
+        let closed = surface(&state, narrow);
+        assert_eq!(closed.summary.frames_committed, frames);
+        assert_eq!(closed.pool.stats().total_mapped_bytes, 0);
+    }
+    let bar = state.output_instances[1].panel_owner();
+    click(&mut state, bar, 0);
+    let role = surface(&state, narrow).layer_surface.clone().unwrap();
+    events.configure(&mut state, &role, 1, 480, 480);
+    present(&events, &mut state);
+    assert_eq!(serials(&state), ids);
+    assert!(surface(&state, narrow).role_generation > role_generation);
+    assert_eq!(surface(&state, narrow).summary.frames_committed, frames + 1);
+    assert_volume(live(&state, narrow), "75%");
+    let (x, y) = button(&state, narrow, 0);
+    move_to(&mut state, narrow, x + 10., y);
+    state.pointer_button(narrow, false);
+    assert_eq!(state.manifest_actions, 4);
+    assert!(surface(&state, narrow).mapped);
+    click(&mut state, narrow, 0);
+    assert_eq!(state.manifest_actions, 5);
+    assert!(!surface(&state, narrow).mapped);
+    present(&events, &mut state);
+}
+
 #[test]
 fn imported_widget_close_is_rechecked_at_commit_on_live_readings_and_on_hover() {
     let (fixture, events, mut state) = start();
