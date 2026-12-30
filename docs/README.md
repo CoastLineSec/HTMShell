@@ -28,6 +28,7 @@ Follow the [step-by-step guide](guide/README.md) or go directly to a topic:
 - [Choose a power profile](guide/power-actions.md)
 - [Create a panel and overlay package](guide/first-shell.md)
 - [Lay out a panel and an overlay](guide/layout.md)
+- [Fit a changing label beside fixed controls](guide/text-fitting.md)
 - [Local packages](guide/packages.md)
 - [Components](guide/components.md)
 - [Edit a running shell](guide/reload-a-shell.md)

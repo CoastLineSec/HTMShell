@@ -4,6 +4,7 @@
 
 Bounded CSS rendering behavior.
 
+- [`text-overflow` and wrapping](HTMShell.CSS/TextOverflow.md)
 - [`filter`](HTMShell.CSS/Filter.md)
 - [Color filter functions](HTMShell.CSS/ColorFilterFunctions.md)
 - [`blur()`](HTMShell.CSS/Blur.md)
