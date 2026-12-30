@@ -67,6 +67,7 @@ Browse the [full type reference](types/README.md) or start with a module:
 ## Architecture
 
 - [Renderer architecture](architecture/renderer.md)
+- [Offscreen GPU validation](architecture/gpu-validation.md)
 - [Paint, damage and hit coverage](architecture/paint-coverage.md)
 - [Service contract validation](architecture/service-validation.md)
 - [Composition status and native checks](architecture/composition-status.md)

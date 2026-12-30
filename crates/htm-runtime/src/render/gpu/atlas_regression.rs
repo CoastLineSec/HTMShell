@@ -57,7 +57,7 @@ fn render_pixels(
         },
     );
     renderer.queue.submit([encoder.finish()]);
-    VelloOffscreenRenderer::read_target(&renderer.device, target).unwrap()
+    renderer.read_proof(target).unwrap()
 }
 
 fn image(width: u32, height: u32) -> ImageData {

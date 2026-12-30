@@ -68,7 +68,18 @@ mismatch, then runs formatting, all-target checks and tests, strict Clippy, and
 release builds with the lockfile and offline mode. Documentation and public
 example checks are part of the workspace tests. Ignored hardware tests are
 not included; run the applicable ones explicitly and serially on physical
-hardware. Native visual acceptance remains a separate user-observed procedure.
+hardware. For a discoverable adapter list, per-renderer evidence and strict
+[offscreen GPU validation](../architecture/gpu-validation.md), use:
+
+```sh
+python3 scripts/validate-gpu.py list
+python3 scripts/validate-gpu.py auto --output /tmp/htmshell-auto.json
+```
+
+Choose a new report filename for each invocation. The script uses the
+standard library and the locked offline GPU test build. CPU-only developers
+can still run `scripts/validate.sh cpu` without a GPU or this script.
+Native Wayland presentation remains a separate check.
 
 ## Build
 

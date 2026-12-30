@@ -80,7 +80,9 @@ GPU draws can differ by one 8-bit channel step at a few pixels even without
 a document change. The CPU reference remains exact. Vello can also present
 directly to an existing Wayland layer-shell surface. The
 live path reuses the host's Wayland connection and keeps frame callbacks as the
-scheduling authority. Successful GPU frames use neither CPU frame
+scheduling authority. [Offscreen validation](gpu-validation.md) verifies
+adapter choice and mapped output separately from presentation.
+Successful live GPU frames use neither CPU frame
 rasterization, GPU readback, nor shared-memory presentation.
 
 Vello renders solid and rounded geometry, text, SVG, opacity, clips, affine

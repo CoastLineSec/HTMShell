@@ -608,8 +608,13 @@ impl LiveGpuPresenter {
         // lifetime through presenter teardown. The returned surface does not
         // own or destroy either object.
         let surface = unsafe { create_surface(&instance, handle)? };
-        let mut backend =
-            VelloOffscreenRenderer::new_with_instance(instance, false, Some(&surface))?;
+        let mut backend = VelloOffscreenRenderer::new_with_instance(
+            instance,
+            false,
+            Some(&surface),
+            #[cfg(test)]
+            None,
+        )?;
         backend.device_generation = DeviceGeneration(device_generation);
         let bind_group_layout =
             backend
@@ -2422,12 +2427,12 @@ mod tests {
     }
 
     fn read_texture(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        backend: &VelloOffscreenRenderer,
         texture: &wgpu::Texture,
         width: u32,
         height: u32,
     ) -> Vec<u8> {
+        let (device, queue) = (&backend.device, &backend.queue);
         let row_bytes = width * 4;
         let padded = row_bytes.next_multiple_of(256);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -2480,6 +2485,7 @@ mod tests {
         }
         drop(mapped);
         buffer.unmap();
+        backend.trace.mapped(backend.device_generation, "backing");
         output
     }
 
@@ -2508,13 +2514,7 @@ mod tests {
         )
         .unwrap();
         partial.history.accept(initial_plan.scene_revision);
-        let initial = read_texture(
-            &backend.device,
-            &backend.queue,
-            &partial.current.texture,
-            768,
-            768,
-        );
+        let initial = read_texture(&backend, &partial.current.texture, 768, 768);
 
         let updated_plan = partial_plan(
             2,
@@ -2546,13 +2546,7 @@ mod tests {
         assert!(update.selected_tiles > 0);
         assert!(update.selected_tiles <= super::super::partial::MAX_PARTIAL_TILE_REPLAYS);
         assert!(update.rasterized_pixels < update.surface_pixels);
-        let actual = read_texture(
-            &backend.device,
-            &backend.queue,
-            &partial.current.texture,
-            768,
-            768,
-        );
+        let actual = read_texture(&backend, &partial.current.texture, 768, 768);
 
         let mut fresh = persistent_backing(&backend, &layout);
         let full_decision = DamageRenderDecision::FullGpu {
@@ -2572,13 +2566,7 @@ mod tests {
             &full_decision,
         )
         .unwrap();
-        let expected = read_texture(
-            &backend.device,
-            &backend.queue,
-            &fresh.current.texture,
-            768,
-            768,
-        );
+        let expected = read_texture(&backend, &fresh.current.texture, 768, 768);
         assert_eq!(actual, expected);
         let unchanged_pixel = (60 * 768 + 60) * 4;
         assert_eq!(
@@ -2627,13 +2615,7 @@ mod tests {
         .unwrap();
         assert!(moved_update.selected_tiles > 0);
         assert!(moved_update.rasterized_pixels < moved_update.surface_pixels);
-        let moved = read_texture(
-            &backend.device,
-            &backend.queue,
-            &partial.current.texture,
-            768,
-            768,
-        );
+        let moved = read_texture(&backend, &partial.current.texture, 768, 768);
         let old_pixel = (60 * 768 + 60) * 4;
         let new_pixel = (60 * 768 + 420) * 4;
         assert_eq!(&moved[old_pixel..old_pixel + 4], &[0, 0, 0, 0]);
@@ -2648,13 +2630,7 @@ mod tests {
             &full_decision,
         )
         .unwrap();
-        let moved_expected = read_texture(
-            &backend.device,
-            &backend.queue,
-            &moved_fresh.current.texture,
-            768,
-            768,
-        );
+        let moved_expected = read_texture(&backend, &moved_fresh.current.texture, 768, 768);
         assert_eq!(moved, moved_expected);
 
         let stale_plan = partial_plan(
@@ -2674,13 +2650,7 @@ mod tests {
             effect_plans: Vec::new(),
         };
         let stale_decision = select_damage_work(&stale_plan, true, false);
-        let before_stale = read_texture(
-            &backend.device,
-            &backend.queue,
-            &partial.current.texture,
-            768,
-            768,
-        );
+        let before_stale = read_texture(&backend, &partial.current.texture, 768, 768);
         let error = update_persistent_backing(
             &mut backend,
             &mut partial,
@@ -2691,13 +2661,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.kind, LiveGpuErrorKind::StaleGeneration);
         assert!(partial.history.force_full_repaint);
-        let after_stale = read_texture(
-            &backend.device,
-            &backend.queue,
-            &partial.current.texture,
-            768,
-            768,
-        );
+        let after_stale = read_texture(&backend, &partial.current.texture, 768, 768);
         assert_eq!(after_stale, before_stale);
     }
 
@@ -2780,13 +2744,7 @@ mod tests {
             &updated_decision,
         )
         .unwrap();
-        let actual = read_texture(
-            &backend.device,
-            &backend.queue,
-            &backing.current.texture,
-            3440,
-            52,
-        );
+        let actual = read_texture(&backend, &backing.current.texture, 3440, 52);
 
         let mut fresh = persistent_backing_for_size(&backend, &layout, 3440, 52);
         update_persistent_backing(
@@ -2797,13 +2755,7 @@ mod tests {
             &updated_decision,
         )
         .unwrap();
-        let expected = read_texture(
-            &backend.device,
-            &backend.queue,
-            &fresh.current.texture,
-            3440,
-            52,
-        );
+        let expected = read_texture(&backend, &fresh.current.texture, 3440, 52);
         assert_eq!(actual, expected);
     }
 
@@ -2940,13 +2892,7 @@ mod tests {
         )
         .unwrap();
         backing.history.accept(initial_plan.scene_revision);
-        let initial_pixels = read_texture(
-            &backend.device,
-            &backend.queue,
-            &backing.current.texture,
-            width,
-            height,
-        );
+        let initial_pixels = read_texture(backend, &backing.current.texture, width, height);
         live.accept_gpu_frame(initial);
 
         change_text(live);
@@ -2983,13 +2929,7 @@ mod tests {
             .sum();
         assert_eq!(update.backing_pixels, damage_pixels);
         assert!(update.backing_pixels < update.rasterized_pixels);
-        let actual = read_texture(
-            &backend.device,
-            &backend.queue,
-            &backing.current.texture,
-            width,
-            height,
-        );
+        let actual = read_texture(backend, &backing.current.texture, width, height);
 
         // The full reference deliberately ignores the computed damage. Using
         // the same partial decision for both images would hide missing glyphs.
@@ -3007,13 +2947,7 @@ mod tests {
             &full_decision,
         )
         .unwrap();
-        let expected = read_texture(
-            &backend.device,
-            &backend.queue,
-            &fresh.current.texture,
-            width,
-            height,
-        );
+        let expected = read_texture(backend, &fresh.current.texture, width, height);
         let (initial_pixels, initial_remainder) = initial_pixels.as_chunks::<4>();
         let (actual, actual_remainder) = actual.as_chunks::<4>();
         let (expected, expected_remainder) = expected.as_chunks::<4>();
@@ -3159,13 +3093,7 @@ mod tests {
         assert!(update.color_filter_passes > 0);
         assert!(update.backing_pixels < u64::from(width) * u64::from(height));
 
-        let actual = read_texture(
-            &backend.device,
-            &backend.queue,
-            &partial.current.texture,
-            width,
-            height,
-        );
+        let actual = read_texture(&backend, &partial.current.texture, width, height);
         let mut fresh = persistent_backing_for_size(&backend, &layout, width, height);
         let full = DamageRenderDecision::FullGpu {
             damage: vec![crate::render::PhysicalDamageRect {
@@ -3184,13 +3112,7 @@ mod tests {
             &full,
         )
         .unwrap();
-        let expected = read_texture(
-            &backend.device,
-            &backend.queue,
-            &fresh.current.texture,
-            width,
-            height,
-        );
+        let expected = read_texture(&backend, &fresh.current.texture, width, height);
         assert_eq!(actual, expected);
     }
 
@@ -3279,13 +3201,7 @@ mod tests {
         assert!(update.guard_pixels > 0);
         assert!(update.backing_pixels < u64::from(width) * u64::from(height));
 
-        let actual = read_texture(
-            &backend.device,
-            &backend.queue,
-            &partial.current.texture,
-            width,
-            height,
-        );
+        let actual = read_texture(&backend, &partial.current.texture, width, height);
         let mut fresh = persistent_backing_for_size(&backend, &layout, width, height);
         let full = DamageRenderDecision::FullGpu {
             damage: vec![crate::render::PhysicalDamageRect {
@@ -3304,13 +3220,7 @@ mod tests {
             &full,
         )
         .unwrap();
-        let expected = read_texture(
-            &backend.device,
-            &backend.queue,
-            &fresh.current.texture,
-            width,
-            height,
-        );
+        let expected = read_texture(&backend, &fresh.current.texture, width, height);
         assert_eq!(actual, expected);
     }
 
@@ -3407,13 +3317,7 @@ mod tests {
         assert!(update.guard_pixels > 0);
         assert!(update.backing_pixels < u64::from(width) * u64::from(height));
 
-        let actual = read_texture(
-            &backend.device,
-            &backend.queue,
-            &partial.current.texture,
-            width,
-            height,
-        );
+        let actual = read_texture(&backend, &partial.current.texture, width, height);
         let mut fresh = persistent_backing_for_size(&backend, &layout, width, height);
         let full = DamageRenderDecision::FullGpu {
             damage: vec![crate::render::PhysicalDamageRect {
@@ -3432,13 +3336,7 @@ mod tests {
             &full,
         )
         .unwrap();
-        let expected = read_texture(
-            &backend.device,
-            &backend.queue,
-            &fresh.current.texture,
-            width,
-            height,
-        );
+        let expected = read_texture(&backend, &fresh.current.texture, width, height);
         assert_eq!(actual, expected);
     }
 

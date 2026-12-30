@@ -9,6 +9,8 @@ mod shadow_effects;
 mod atlas_regression;
 #[cfg(test)]
 mod filter_bounds_tests;
+#[cfg(test)]
+mod validation;
 
 pub use live::{
     LiveGpuBackendInfo, LiveGpuConfiguration, LiveGpuError, LiveGpuErrorKind, LiveGpuPresenter,
@@ -360,6 +362,8 @@ pub(crate) struct VelloOffscreenRenderer {
     blur_effect_pipelines: Option<blur_effects::BlurEffectPipelines>,
     shadow_effect_pipelines: Option<shadow_effects::ShadowEffectPipelines>,
     info: BackendInfo,
+    #[cfg(test)]
+    trace: validation::Trace,
     device_generation: DeviceGeneration,
     next_target_generation: u64,
     targets: BTreeMap<RenderSurfaceId, OffscreenTarget>,
@@ -373,16 +377,15 @@ pub(crate) struct VelloOffscreenRenderer {
 impl VelloOffscreenRenderer {
     #[cfg(test)]
     pub(crate) fn new(force_software_adapter: bool) -> Result<Self, BackendError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        Self::new_with_instance(instance, force_software_adapter, None)
+        validation::initialize(force_software_adapter).0
     }
 
-    fn new_with_instance(
-        instance: wgpu::Instance,
+    fn adapters(
+        instance: &wgpu::Instance,
         force_software_adapter: bool,
         compatible_surface: Option<&wgpu::Surface<'_>>,
-    ) -> Result<Self, BackendError> {
-        let adapter_selection_started = Instant::now();
+        #[cfg(test)] mut audit: Option<&mut validation::Attempt>,
+    ) -> Result<Vec<wgpu::Adapter>, BackendError> {
         let mut adapters = bounded_block_on(
             instance.enumerate_adapters(wgpu::Backends::VULKAN | wgpu::Backends::GL),
             GPU_WAIT_TIMEOUT,
@@ -390,36 +393,38 @@ impl VelloOffscreenRenderer {
         adapters.retain(|adapter| {
             let info = adapter.get_info();
             let format = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba8Unorm);
-            let required_usage = wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::COPY_SRC;
-            format.allowed_usages.contains(required_usage)
-                && (!force_software_adapter || info.device_type == wgpu::DeviceType::Cpu)
-                && compatible_surface.is_none_or(|surface| {
-                    let capabilities = surface.get_capabilities(adapter);
-                    capabilities.formats.iter().any(|format| {
-                        matches!(
-                            format,
-                            wgpu::TextureFormat::Rgba8Unorm
-                                | wgpu::TextureFormat::Bgra8Unorm
-                                | wgpu::TextureFormat::Rgba8UnormSrgb
-                                | wgpu::TextureFormat::Bgra8UnormSrgb
-                        )
-                    }) && capabilities
-                        .present_modes
-                        .contains(&wgpu::PresentMode::Fifo)
-                        && capabilities.alpha_modes.iter().any(|mode| {
-                            matches!(
-                                mode,
-                                wgpu::CompositeAlphaMode::PreMultiplied
-                                    | wgpu::CompositeAlphaMode::PostMultiplied
-                                    | wgpu::CompositeAlphaMode::Inherit
-                            )
-                        })
-                })
+            let eligible =
+                adapter_eligibility(&info, format.allowed_usages, force_software_adapter, || {
+                    compatible_surface.map(|surface| surface.get_capabilities(adapter))
+                });
+            #[cfg(test)]
+            if let Some(audit) = audit.as_mut() {
+                return audit.inspect(&info, eligible);
+            }
+            eligible.is_ok()
         });
         adapters.sort_by_key(|adapter| adapter_rank(&adapter.get_info()));
+        Ok(adapters)
+    }
+
+    fn new_with_instance(
+        instance: wgpu::Instance,
+        force_software_adapter: bool,
+        compatible_surface: Option<&wgpu::Surface<'_>>,
+        #[cfg(test)] mut audit: Option<&mut validation::Attempt>,
+    ) -> Result<Self, BackendError> {
+        let adapter_selection_started = Instant::now();
+        let adapters = Self::adapters(
+            &instance,
+            force_software_adapter,
+            compatible_surface,
+            #[cfg(test)]
+            audit.as_deref_mut(),
+        )?;
+        #[cfg(test)]
+        if let Some(audit) = audit.as_mut() {
+            audit.select(adapters.first().map(wgpu::Adapter::get_info).as_ref())?;
+        }
         let adapter = adapters.into_iter().next().ok_or_else(|| {
             BackendError::new(
                 BackendErrorKind::AdapterUnavailable,
@@ -478,6 +483,10 @@ impl VelloOffscreenRenderer {
         let statistics = GpuStatistics::default();
         let pipeline_creation_micros = pipeline_creation_started.elapsed().as_micros();
         let adapter_info = adapter.get_info();
+        #[cfg(test)]
+        if let Some(audit) = audit.as_ref() {
+            audit.verify(&adapter_info)?;
+        }
         let info = BackendInfo {
             name: adapter_info.name,
             backend: format!("{:?}", adapter_info.backend),
@@ -500,6 +509,8 @@ impl VelloOffscreenRenderer {
             blur_effect_pipelines: None,
             shadow_effect_pipelines: None,
             info,
+            #[cfg(test)]
+            trace: audit.map(|a| a.trace.clone()).unwrap_or_default(),
             device_generation: DeviceGeneration(1),
             next_target_generation: 0,
             targets: BTreeMap::new(),
@@ -617,6 +628,13 @@ impl VelloOffscreenRenderer {
             ));
         }
         Ok(coverage)
+    }
+
+    #[cfg(test)]
+    fn read_proof(&self, target: &OffscreenTarget) -> Result<Vec<u8>, BackendError> {
+        let pixels = Self::read_target(&self.device, target)?;
+        self.trace.mapped(self.device_generation, "texture");
+        Ok(pixels)
     }
 
     fn read_target(
@@ -923,6 +941,17 @@ impl Renderer for VelloOffscreenRenderer {
             .get(&plan.surface)
             .expect("validated offscreen target remains present");
         let pixels = Self::read_target(&self.device, offscreen)?;
+        #[cfg(test)]
+        self.trace.mapped(
+            self.device_generation,
+            if matches!(plan.damage, DamageRegion::Empty) {
+                "retained"
+            } else if Self::coverage(plan)? == GpuCoverage::HybridResource {
+                "hybrid-resource"
+            } else {
+                "frame"
+            },
+        );
         let readback_micros =
             u64::try_from(readback_started.elapsed().as_micros()).unwrap_or(u64::MAX);
         self.statistics.last_readback_micros = readback_micros;
@@ -1042,8 +1071,10 @@ impl Drop for VelloOffscreenRenderer {
 }
 
 #[cfg(test)]
-pub(crate) struct OffscreenRenderer {
-    gpu: Option<VelloOffscreenRenderer>,
+pub(crate) struct OffscreenRenderer<G = VelloOffscreenRenderer> {
+    gpu: Option<G>,
+    trace: validation::Trace,
+    generation: u64,
     cpu: CpuReferenceRenderer,
     target: Option<(RenderSurfaceId, RenderTarget)>,
     last_gpu_error: Option<BackendErrorKind>,
@@ -1052,19 +1083,14 @@ pub(crate) struct OffscreenRenderer {
 #[cfg(test)]
 impl OffscreenRenderer {
     pub(crate) fn new(force_software_adapter: bool) -> Self {
-        match VelloOffscreenRenderer::new(force_software_adapter) {
-            Ok(gpu) => Self {
-                gpu: Some(gpu),
-                cpu: CpuReferenceRenderer::default(),
-                target: None,
-                last_gpu_error: None,
-            },
-            Err(error) => Self {
-                gpu: None,
-                cpu: CpuReferenceRenderer::default(),
-                target: None,
-                last_gpu_error: Some(error.kind),
-            },
+        let (gpu, trace) = validation::initialize(force_software_adapter);
+        Self {
+            last_gpu_error: gpu.as_ref().err().map(|e| e.kind),
+            generation: u64::from(gpu.is_ok()),
+            gpu: gpu.ok(),
+            trace,
+            cpu: CpuReferenceRenderer::default(),
+            target: None,
         }
     }
 
@@ -1075,13 +1101,17 @@ impl OffscreenRenderer {
             cpu: CpuReferenceRenderer::default(),
             target: None,
             last_gpu_error: Some(error),
+            trace: validation::Trace::reference(true),
+            generation: 0,
         }
     }
 
     pub(crate) fn backend_info(&self) -> Option<&BackendInfo> {
         self.gpu.as_ref().map(VelloOffscreenRenderer::info)
     }
-
+}
+#[cfg(test)]
+impl<G: Renderer<Prepared = GpuPreparedScene>> OffscreenRenderer<G> {
     pub(crate) fn last_gpu_error(&self) -> Option<BackendErrorKind> {
         self.last_gpu_error
     }
@@ -1118,6 +1148,7 @@ impl OffscreenRenderer {
         }
         let result = self.cpu.render(plan, target)?;
         let pixels = self.cpu.readback(result)?;
+        self.trace.cpu(self.generation, self.last_gpu_error);
         Ok((pixels, RenderPath::CpuFallback))
     }
 
@@ -1174,8 +1205,12 @@ pub(crate) fn render_prepared_for_test(
         height: prepared.plan.physical_height,
         pixel_format: PixelFormat::PremultipliedRgba8,
     };
-    let info = renderer.backend_info().cloned();
     let (pixels, path) = renderer.render(&prepared.plan, target, prepared.prepared.clone())?;
+    let info = if path == RenderPath::Gpu {
+        renderer.backend_info().cloned()
+    } else {
+        None
+    };
     Ok((pixels, path == RenderPath::Gpu, info))
 }
 
@@ -1187,6 +1222,51 @@ fn merge_coverage(left: GpuCoverage, right: GpuCoverage) -> GpuCoverage {
         (HybridResource, _) | (_, HybridResource) => HybridResource,
         (Native, Native) => Native,
     }
+}
+
+fn adapter_eligibility(
+    info: &wgpu::AdapterInfo,
+    usages: wgpu::TextureUsages,
+    software_only: bool,
+    surface: impl FnOnce() -> Option<wgpu::SurfaceCapabilities>,
+) -> Result<(), &'static str> {
+    let required = wgpu::TextureUsages::STORAGE_BINDING
+        | wgpu::TextureUsages::TEXTURE_BINDING
+        | wgpu::TextureUsages::RENDER_ATTACHMENT
+        | wgpu::TextureUsages::COPY_SRC;
+    if !usages.contains(required) {
+        return Err("RGBA8 storage, sampling, rendering and copy-source usage required");
+    }
+    if software_only && info.device_type != wgpu::DeviceType::Cpu {
+        return Err("software adapter required");
+    }
+    if let Some(caps) = surface() {
+        if !caps.formats.iter().any(|format| {
+            matches!(
+                format,
+                wgpu::TextureFormat::Rgba8Unorm
+                    | wgpu::TextureFormat::Bgra8Unorm
+                    | wgpu::TextureFormat::Rgba8UnormSrgb
+                    | wgpu::TextureFormat::Bgra8UnormSrgb
+            )
+        }) {
+            return Err("no compatible RGBA/BGRA surface format");
+        }
+        if !caps.present_modes.contains(&wgpu::PresentMode::Fifo) {
+            return Err("FIFO presentation unavailable");
+        }
+        if !caps.alpha_modes.iter().any(|mode| {
+            matches!(
+                mode,
+                wgpu::CompositeAlphaMode::PreMultiplied
+                    | wgpu::CompositeAlphaMode::PostMultiplied
+                    | wgpu::CompositeAlphaMode::Inherit
+            )
+        }) {
+            return Err("surface lacks compatible alpha composition");
+        }
+    }
+    Ok(())
 }
 
 fn adapter_rank(info: &wgpu::AdapterInfo) -> (u8, u8, String, u32, u32) {
@@ -2472,6 +2552,27 @@ mod tests {
     }
 
     #[test]
+    fn validation_cpu_reference() {
+        let trace = validation::Trace::reference(false);
+        let plan = proof_plan(
+            RenderSurfaceId {
+                instance: 20,
+                generation: 2,
+            },
+            None,
+        );
+        let pixels = cpu_reference_pixels(
+            &plan,
+            CpuPreparedScene {
+                revision: plan.scene_revision,
+                recording: solid_recording(),
+            },
+        );
+        trace.cpu(0, None);
+        assert_eq!(pixels, cpu_pixels(solid_recording(), &plan));
+    }
+
+    #[test]
     fn modeled_adapter_absence_preserves_complete_cpu_fallback() {
         let plan = proof_plan(
             RenderSurfaceId {
@@ -2882,7 +2983,7 @@ mod tests {
             })
             .unwrap_or(0);
         eprintln!(
-            "backend={GPU_BACKEND_NAME} version={GPU_BACKEND_VERSION} adapter={} api={} device_type={} driver={} required_features=empty texture=Rgba8Unorm targets=64x48,80x60,96x72 coverage=native+hybrid+cpu-fallback comparison=pass max_texture={} max_buffer={} init_us={} adapter_us={} device_us={} pipeline_us={} first_target_us={} primitive_render_map_us={} primitive_contract_readback_us={} hybrid_upload_frame_us={} hybrid_cache_hit_frame_us={} cpu_comparison_us={} proof_us={} final_render_map_us={} final_contract_readback_us={} threads={} fds={} rss_kib={} stats={:?} cache={:?}",
+            "backend={GPU_BACKEND_NAME} version={GPU_BACKEND_VERSION} adapter={} api={} device_type={} driver={} required_features=empty texture=Rgba8Unorm targets=64x48,80x60,96x72 coverage=native+hybrid+gpu-facade comparison=pass max_texture={} max_buffer={} init_us={} adapter_us={} device_us={} pipeline_us={} first_target_us={} primitive_render_map_us={} primitive_contract_readback_us={} hybrid_upload_frame_us={} hybrid_cache_hit_frame_us={} cpu_comparison_us={} proof_us={} final_render_map_us={} final_contract_readback_us={} threads={} fds={} rss_kib={} stats={:?} cache={:?}",
             renderer.info.name,
             renderer.info.backend,
             renderer.info.device_type,
@@ -2946,6 +3047,7 @@ mod tests {
     }
 
     mod examples;
+    mod execution;
     mod standalone_images;
     mod standalone_widgets;
 
