@@ -250,12 +250,16 @@ class RunnerTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     runner.discover("unused", "auto", focus, {})
             self.assertEqual(runner.discover("unused", "auto", None, {}), names)
-        extra = f"{runner.TEXT_OVERFLOW}: test\n"
+        extra = f"{runner.TEXT_OVERFLOW}: test\n{runner.FOCUS}: test\n"
         with patch.object(runner.subprocess, "check_output", return_value=listing + extra):
             self.assertEqual(runner.discover("unused", "auto", None, {}), names)
             self.assertEqual(runner.discover("unused", "auto", runner.TEXT_OVERFLOW, {}),
                              [runner.TEXT_OVERFLOW])
             self.assertEqual(runner.expected_readbacks(runner.TEXT_OVERFLOW),
+                             (["backing"] * 3 + list(runner.EXTRA)) * 4)
+            self.assertEqual(runner.discover("unused", "auto", runner.FOCUS, {}),
+                             [runner.FOCUS])
+            self.assertEqual(runner.expected_readbacks(runner.FOCUS),
                              (["backing"] * 3 + list(runner.EXTRA)) * 4)
         with patch.object(runner.subprocess, "check_output",
                           return_value=listing.replace(f"{names[-1]}: test\n", extra)):

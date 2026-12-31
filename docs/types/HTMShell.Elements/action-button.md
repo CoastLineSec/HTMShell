@@ -4,6 +4,11 @@
 
 `action-button` dispatches one approved action from an ordinary HTML button.
 
+In a [keyboard-enabled overlay](../../guide/surfaces.md#keyboard-navigation),
+use `button:focus-visible` for the keyboard cue and `:focus-within` on
+its group. Existing `:focus` rules still work. These selectors grant
+neither keyboard focus to a panel nor permission to invoke an action.
+
 ## Usage
 
 The example below uses a manifest panel. In standalone HTML, use an

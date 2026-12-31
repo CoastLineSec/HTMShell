@@ -2,6 +2,7 @@ use super::*;
 use crate::ValidatedManifest;
 
 mod fitting;
+pub(crate) mod focus;
 pub(crate) mod images;
 mod independent;
 mod overlay;

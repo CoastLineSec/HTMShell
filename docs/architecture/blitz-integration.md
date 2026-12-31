@@ -22,6 +22,18 @@ geometry remains in HTMShell.
 | `eb79b9c0` | Compare fractional advances in layout space before pixel rounding |
 | `84220058` | Refresh wrap-mode shaping and anonymous block cuts; skip hidden run ink, shadows and decoration |
 | `64be5545` | Share the painter's suppressed inline-box identities with native consumers |
+| `f10fe6b5` | DOM, state matching and default button outline: explicit focus origin and same-node indication changes |
+
+The focus change adapts Nico Burns's [#799](https://github.com/DioxusLabs/blitz/pull/799)
+(`047389e0ec238218f8e980f2527e13d7a2dbc40b`, MIT OR Apache-2.0) to
+timestamped events and per-scope invalidation. Cue-only changes request
+a redraw without focus events. It does not import the broader modality,
+scrolling, editing or Dioxus APIs of [#1567](https://github.com/DioxusLabs/blitz/pull/1567)
+(`296936f9a8ac89bbf66a31f72d0250ed0a27a735`). HTMShell owns traversal,
+seat lifetime, control eligibility and dismissal. Retire the patch only
+when the replacement passes the fork's focus redraw and pointer tests
+and HTMShell's scoped, two-output, reachability and retained Axis checks
+without changing activation or automatically scrolling.
 
 The six upstream commits retain the original authors, license and origin
 trailers. These changes are carried by revision, not by following live PR

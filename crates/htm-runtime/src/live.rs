@@ -742,6 +742,9 @@ pub struct LiveDocument {
     scroll_hover: Option<blitz_dom::NodeId>,
     scroll_active: Option<blitz_dom::NodeId>,
     keyboard_focus: Option<ExperimentalNodeIdentity>,
+    // The first layout hid the sole Close. The host must see it before
+    // we restyle the already-cleared focus for a retained card's next map.
+    deferred_blur: bool,
     pressed_action: Option<PendingActivation>,
     mute_sink_guard: Option<u64>,
     mute_source_guard: Option<u64>,
@@ -1668,6 +1671,7 @@ impl LiveDocument {
             scroll_hover: None,
             scroll_active: None,
             keyboard_focus: None,
+            deferred_blur: false,
             pressed_action: None,
             mute_sink_guard: None,
             mute_source_guard: None,
@@ -5994,23 +5998,36 @@ impl LiveDocument {
         let scrolled = self.clamp_scrolled_nodes();
         let blurred = self.reconcile_keyboard_focus();
         let cancelled = self.reconcile_button_press();
-        // A :hover rule can remove the only dismissal route and thereby
-        // undo its own hover. Preserve that unsafe first layout for the
+        // A hover or focus rule can remove the only dismissal route and
+        // undo its own state. Preserve that unsafe first layout for the
         // host's atomic rejection / local dismissal policy, rather than
         // oscillating back into apparent eligibility on a second pass.
-        let lost_close = hover_changed
-            && self.kind == LiveDocumentKind::TransientOverlay
-            && self.markup == MarkupProfile::Standalone
-            && self.validate_standalone_input().is_err();
+        let lost_close = (hover_changed || blurred) && self.lost_standalone_close();
+        self.deferred_blur = lost_close && blurred;
         if !lost_close && (hover_changed || scrolled || blurred || cancelled) {
             // A shorter list can expose a different hover target and move
             // hoisted paint children. A hidden or disabled button loses focus.
-            // Allow one follow-up for style changes, not a layout loop.
             self.resolve_layout(time);
             self.clamp_scrolled_nodes();
+            // A button can grow under a stationary pointer on focus,
+            // then hide on hover. Retire that selection before first paint.
+            // Only a real blur can require this final pass; never loop.
+            if self.reconcile_keyboard_focus() {
+                self.deferred_blur = self.lost_standalone_close();
+                if !self.deferred_blur {
+                    self.resolve_layout(time);
+                    self.clamp_scrolled_nodes();
+                }
+            }
         }
         self.measurements.resolve_count = self.measurements.resolve_count.saturating_add(1);
         self.measurements.last_resolve_ms = elapsed_ms(started);
+    }
+
+    fn lost_standalone_close(&self) -> bool {
+        self.kind == LiveDocumentKind::TransientOverlay
+            && self.markup == MarkupProfile::Standalone
+            && self.validate_standalone_input().is_err()
     }
 
     fn resolve_layout(&mut self, time: f64) {

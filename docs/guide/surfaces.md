@@ -132,19 +132,41 @@ focus. No action button is selected at first.
 | Enter, keypad Enter or Space | Invoke the selected enabled button once per press. Hold the key to check the count does not repeat. |
 | Escape | Close this output's overlay. The compositor decides where focus goes next. |
 
-Use meaningful button labels and a visible focus style. Style a component's
-own buttons in its own sheet. For example:
+Use meaningful labels and show which button will respond to a key.
+Style a component's own buttons in its own sheet. For example, put the
+buttons in a section and give the selected button a contrasting outline:
 
 ```css
-button:focus { outline: 3px solid #ffdc80; }
+section:focus-within { background: #30394a; }
+button:focus-visible { outline: 3px solid #ffdc80; outline-offset: 3px; }
 ```
+
+Try [Axis](../../examples/text-fitting/axis.html). Open Details, give the card
+keyboard focus and press Tab. Close gets a ring. If an audio button is
+available, move the pointer over it without pressing: the ring stays on
+Close. Tab moves the ring to the next eligible button. Shift+Tab goes back.
+Pressing a control clears keyboard selection; Tab starts traversal again.
+
+- `:focus` still matches the selected button. `:focus-visible` indicates
+  keyboard focus. The default sheet gives indicated buttons a blue
+  two-pixel outline. Author CSS can override it. Leave room for the offset
+  inside any clip; the outline doesn't enlarge the hit target.
+- `:focus-within` matches the focused element and its actual ancestors.
+  A shared wrapper stays highlighted between its children. This does not
+  let a component selector style a sibling or caller-owned slot content.
+- A label can shorten without changing the selection. Disabling, hiding
+  or entirely suppressing the button retires it. Restoring it does not
+  restore selection. Keep Close reachable in every style: losing the only
+  dismissal control can close that card or reject a replacement.
 
 Traversal follows expanded document order, not CSS position or positive
 `tabindex` numbers. It uses registered [action buttons](../types/HTMShell.Elements/action-button.md)
 or the two plain buttons in a legacy overlay. Disabled, hidden, inert,
-negative-tabindex and fully scrolled-out buttons are skipped. There is no
-automatic scrolling. Keep controls in view and avoid covering them with
-other content: navigation checks layout bounds, not pixel occlusion.
+negative-tabindex and fully scrolled-out buttons are skipped. Empty or
+disjoint clip-path bounds also exclude a control; a partially visible
+button can still receive focus. There is no automatic scrolling. Keep
+controls in view: navigation checks bounds, not arbitrary shape interiors
+or occlusion by other content.
 Sliders and scrolling still require the pointer.
 
 Pointer control presses, focus loss, unmapping and document replacement

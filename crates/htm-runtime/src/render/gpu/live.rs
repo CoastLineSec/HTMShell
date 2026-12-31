@@ -3055,6 +3055,37 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "explicit focus diagnostic; requires a physical Vulkan or GLES adapter"]
+    fn axis_focus_partial_backing_matches_fresh_full_render() {
+        use crate::live::standalone_tests::focus::axis;
+
+        let mut backend = VelloOffscreenRenderer::new(false).unwrap();
+        assert_ne!(
+            backend.info().device_type,
+            "Cpu",
+            "physical adapter required"
+        );
+        for (case, scale, remove) in [
+            ("show", 120, false),
+            ("clear", 120, true),
+            ("show125", 150, false),
+            ("clear125", 150, true),
+        ] {
+            let (mut card, request) = axis(scale);
+            if remove {
+                assert!(card.keyboard_traverse(false).unwrap());
+            }
+            check_partial_text_update(&mut backend, &mut card, request, 100, case, 0, |card| {
+                if remove {
+                    assert!(card.keyboard_blur());
+                } else {
+                    assert!(card.keyboard_traverse(false).unwrap());
+                }
+            });
+        }
+    }
+
     fn check_partial_text_update(
         backend: &mut VelloOffscreenRenderer,
         live: &mut LiveDocument,

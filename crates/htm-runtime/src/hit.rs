@@ -11,6 +11,12 @@ use stylo::values::specified::box_::DisplayOutside;
 
 mod geometry;
 
+/// A keyboard visibility bound, not a pointer hit test. An empty path
+/// clips everything, while the absence of a path imposes no restriction.
+pub(crate) fn clip_path_bounds(node: &Node) -> Option<Rect> {
+    geometry::clip_path(node).map(|path| path.bounding_box())
+}
+
 pub(crate) fn control_hit_path(document: &HtmlDocument, x: f32, y: f32) -> Vec<blitz_dom::NodeId> {
     let Some(mut slot) = hit_target(document, x, y) else {
         return Vec::new();

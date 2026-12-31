@@ -278,6 +278,14 @@ pub(super) fn viewport_box(
     let mut clip = Rect::new(0.0, 0.0, width.into(), height.into());
     for (node, offset) in path.into_iter().rev() {
         transform = crate::hit::box_transform(transform.pre_translate(offset), node, scale);
+        if clipping == Clip::ScrollBounds
+            && let Some(bounds) = crate::hit::clip_path_bounds(node)
+        {
+            if bounds.is_zero_area() {
+                return None;
+            }
+            clip = clip.intersect(transform.transform_rect_bbox(bounds));
+        }
         // A scroll moves the contents, never the target's own border box.
         if node.id != slot {
             // Keep keyboard traversal's bounds policy, but clip the pointer

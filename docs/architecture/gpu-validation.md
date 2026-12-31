@@ -134,7 +134,9 @@ Choose **one** existing workload. The counter updates a label in a clipped
 package graph with raster and SVG artwork. The second test removes a shape,
 moves another across tile boundaries, then rejects a stale update. The
 opt-in text test checks label growth, shrinkage, a clip-to-ellipsis
-style change and restoration of clipping. It is separate from the ordinary automatic inventory.
+style change and restoration of clipping. The Axis focus test adds and
+clears the offset Close outline at 100% and 125%, without live services.
+Both are explicit diagnostics outside the ordinary automatic inventory.
 Each command below runs just one workload.
 
 ```sh
@@ -144,6 +146,8 @@ python3 scripts/validate-gpu.py auto --test "$counter" --diagnostics counter-run
 python3 scripts/validate-gpu.py auto --test "$removal" --diagnostics movement-run
 fitting=render::gpu::live::tests::text_overflow_partial_backing_matches_fresh_full_render
 python3 scripts/validate-gpu.py auto --test "$fitting" --diagnostics fitting-run
+focus=render::gpu::live::tests::axis_focus_partial_backing_matches_fresh_full_render
+python3 scripts/validate-gpu.py vulkan --test "$focus" --diagnostics focus-run
 ```
 
 Use a new directory per invocation. The parent must exist. This option
@@ -164,8 +168,9 @@ Supplemental reads count toward completion but cannot prove a missing
 primary draw. Captures are saved before the pixel assertions. A failure
 before all captures finish, including a missing second case, is incomplete.
 
-In each case directory (`counter/`, `removal/`, `movement/` or the text
-test's `grow/`, `shrink/`, `clip/` and `restore/`), `capture.json`
+In each case directory (`counter/`, `removal/`, `movement/`, the text
+test's `grow/`, `shrink/`, `clip/` and `restore/`, or the focus test's
+`show/`, `clear/`, `show125/` and `clear125/`), `capture.json`
 describes six tightly packed RGBA8 files (top-left origin; no row padding).
 These are actual offscreen texture bytes, not converted desktop screenshots.
 

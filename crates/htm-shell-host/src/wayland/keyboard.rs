@@ -180,6 +180,12 @@ impl State {
         };
         match result {
             Ok(true) => {
+                // Focus CSS can remove the only dismissal route. Do not wait
+                // for a frame callback (or a later key) to retire this card.
+                if runtime.validate_standalone_input().is_err() {
+                    self.dismiss_unsafe_cards(vec![owner]);
+                    return;
+                }
                 #[cfg(feature = "gpu-renderer")]
                 {
                     surface.diagnostic_pending_revision_initiator =

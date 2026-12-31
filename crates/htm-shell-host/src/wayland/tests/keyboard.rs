@@ -7,7 +7,7 @@ use zwlr_layer_surface_v1::KeyboardInteractivity;
 const MAP: &[u8] = b"xkb_keymap {
     xkb_keycodes \"test\" {
         minimum = 8; maximum = 255;
-        <TAB> = 10; <RTRN> = 11; <SPCE> = 12; <ESC> = 13;
+        <TAB> = 10; <RTRN> = 11; <SPCE> = 12; <ESC> = 13; <KPEN> = 14;
     };
     xkb_types \"test\" {
         type \"ONE_LEVEL\" { modifiers = None; map[None] = Level1; };
@@ -16,18 +16,20 @@ const MAP: &[u8] = b"xkb_keymap {
     xkb_symbols \"test\" {
         key <TAB> { [ Tab ] }; key <RTRN> { [ Return ] };
         key <SPCE> { [ space ] }; key <ESC> { [ Escape ] };
+        key <KPEN> { [ KP_Enter ] };
     };
 };\0";
 
-const TAB: u32 = 2;
-const ENTER: u32 = 3;
+pub(super) const TAB: u32 = 2;
+pub(super) const ENTER: u32 = 3;
 const SPACE: u32 = 4;
 const ESC: u32 = 5;
+const KEYPAD_ENTER: u32 = 6;
 
-struct Keys {
+pub(super) struct Keys {
     _fixture: TestPackage,
-    state: State,
-    events: LayerEventFixture,
+    pub(super) state: State,
+    pub(super) events: LayerEventFixture,
     keyboard: WlKeyboard,
 }
 
@@ -66,7 +68,7 @@ impl Keys {
         Self::bind(fixture, events, state)
     }
 
-    fn bind(fixture: TestPackage, events: LayerEventFixture, mut state: State) -> Self {
+    pub(super) fn bind(fixture: TestPackage, events: LayerEventFixture, mut state: State) -> Self {
         let seat = events.registry.bind(12, 9, &events.queue.handle(), ());
         state.seat = Some(seat);
         capabilities(&mut state, &events, wl_seat::Capability::Keyboard);
@@ -116,7 +118,7 @@ impl Keys {
         });
     }
 
-    fn enter(&mut self, index: usize, held: &[u32]) {
+    pub(super) fn enter(&mut self, index: usize, held: &[u32]) {
         self.send(Event::Enter {
             serial: 1,
             surface: self.surface(index),
@@ -138,7 +140,7 @@ impl Keys {
         });
     }
 
-    fn tap(&mut self, key: u32) {
+    pub(super) fn tap(&mut self, key: u32) {
         self.key(key, KeyState::Pressed);
         self.key(key, KeyState::Released);
     }
@@ -466,6 +468,37 @@ fn mapped_overlay_keys_use_xkb_and_one_press_per_action_on_the_focused_output() 
     assert!(!closed.scheduler.frame_callback_outstanding());
     assert_eq!(k.counts(), [2, 1]);
     assert!(k.state.running);
+}
+
+#[test]
+fn held_activation_never_transfers_to_a_new_selection_or_output() {
+    let mut k = Keys::new();
+    k.enter(1, &[]);
+    k.tap(TAB); // Close
+    for (key, count) in [(ENTER, 1), (KEYPAD_ENTER, 2), (SPACE, 3)] {
+        k.tap(TAB); // Update
+        k.key(key, KeyState::Pressed);
+        assert_eq!(k.counts(), [count, 0]);
+        k.tap(TAB); // Changed selection, same held key.
+        k.key(key, KeyState::Pressed);
+        k.key(key, KeyState::Released);
+        assert_eq!(k.counts(), [count, 0]);
+        assert!(k.state.surfaces[1].mapped);
+    }
+    k.tap(TAB);
+    k.key(KEYPAD_ENTER, KeyState::Pressed);
+    k.enter(3, &[KEYPAD_ENTER]);
+    k.tap(TAB); // Close on the second output
+    k.tap(KEYPAD_ENTER); // Spurious repeat and release
+    assert_eq!(k.counts(), [4, 0]);
+    assert!(k.state.surfaces[1].mapped && k.state.surfaces[3].mapped);
+    k.tap(ESC);
+    assert!(k.state.surfaces[1].mapped && !k.state.surfaces[3].mapped);
+    k.enter(1, &[]);
+    k.tap(ENTER); // Returning to the first output did not reselect Update.
+    assert_eq!(k.counts(), [4, 0]);
+    k.tap(ESC);
+    assert!(!k.state.surfaces[1].mapped);
 }
 
 #[test]

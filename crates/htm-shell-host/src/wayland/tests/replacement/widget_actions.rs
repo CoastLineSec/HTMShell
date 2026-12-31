@@ -1,6 +1,7 @@
 //! Exercise the whole standalone path on two private Wayland outputs. The
 //! imported button receives three independent capabilities named "control"
 //! and a reading. No device, desktop or real service is involved.
+use super::super::keyboard::{ENTER, Keys, TAB};
 use super::super::standalone::{overlay, session_in};
 use super::*;
 use htm_runtime::StateBindingKey::{PipeWireDefaultSinkMuteState, PipeWireDefaultSinkVolume};
@@ -664,6 +665,130 @@ fn open_atomic_cards(events: &LayerEventFixture, state: &mut State) -> [u64; 2] 
     present(events, state);
     assert!(cards.iter().all(|&id| surface(state, id).mapped));
     cards
+}
+
+#[test]
+fn focused_close_cannot_lend_its_eligibility_to_an_unfocused_replacement() {
+    // Only a focused card can fit the whole Close after mute. The old card
+    // is focused; a replacement must start unselected, even on the same seat.
+    let html = ATOMIC.replace(
+        "</style>",
+        ".line:focus-within #flag { width:32px } #close:focus-visible { background:lime }</style>",
+    );
+    let (fixture, events, mut state) = start_with(&html);
+    let cards = open_atomic_cards(&events, &mut state);
+    let narrow = cards[1];
+    let index = state.surface_index_by_owner(narrow).unwrap();
+    let path = fixture.0.join("desktop.html");
+    let ids = serials(&state);
+    let mut k = Keys::bind(fixture, events, state);
+    k.enter(index, &[]);
+    k.tap(TAB);
+    present(&k.events, &mut k.state);
+    let proposed = html.replace("#123456", "#ff00ff");
+    fs::write(&path, &proposed).unwrap();
+    let next = k.state.prepare_replacement().unwrap();
+    speaker(&mut k.state, 0.5, true);
+    let error = k.state.commit_replacement(next).unwrap_err().to_string();
+    assert!(error.contains("reachable overlay.close"), "{error}");
+    assert_eq!(serials(&k.state), ids);
+    assert_eq!(generation(&k.state), 1);
+    present(&k.events, &mut k.state);
+    assert_theme(&mut k.state, [0x12, 0x34, 0x56, 255]);
+    assert_eq!(button(&k.state, narrow, 0).0, 32.);
+    assert_eq!(pixel(&frame(&mut k.state, narrow), 34, 2), [0, 255, 0, 255]);
+    assert_eq!(button(&k.state, cards[0], 0).0, 72.);
+    k.tap(ENTER);
+    assert!(!surface(&k.state, narrow).mapped);
+    assert!(surface(&k.state, cards[0]).mapped);
+
+    fs::write(path, proposed.replace("width:100px", "width:128px")).unwrap();
+    let next = k.state.prepare_replacement().unwrap();
+    k.state.commit_replacement(next).unwrap();
+    present(&k.events, &mut k.state);
+    assert_eq!(generation(&k.state), 2);
+    assert!(serials(&k.state).iter().all(|id| !ids.contains(id)));
+    assert_theme(&mut k.state, [255, 0, 255, 255]);
+    assert_eq!(k.state.manifest_actions, 3);
+}
+
+#[test]
+fn focus_within_suppressing_the_only_close_dismisses_just_its_output() {
+    // With both cards the same width and reading, only the focused card
+    // loses its sole Close. Blurring it during reconciliation must not hide
+    // that loss from the host or trigger a corrective frame loop.
+    let html = ATOMIC.replace("#flag[data-", ".line:focus-within #flag[data-");
+    let (fixture, events, mut state) = start_with(&html);
+    let [other, card] = open_atomic_cards(&events, &mut state);
+    let role = surface(&state, other).layer_surface.clone().unwrap();
+    events.configure(&mut state, &role, 2, 480, 480);
+    present(&events, &mut state);
+    let index = state.surface_index_by_owner(card).unwrap();
+    let bar = state.output_instances[1].panel_owner();
+    let mut k = Keys::bind(fixture, events, state);
+    k.enter(index, &[ENTER]);
+    k.tap(TAB);
+    present(&k.events, &mut k.state);
+    let frames = surface(&k.state, card).summary.frames_committed;
+    speaker(&mut k.state, 0.5, true);
+    present(&k.events, &mut k.state);
+    assert!(surface(&k.state, card).surface.is_none());
+    assert!(surface(&k.state, other).mapped);
+    k.tap(ENTER); // Stale repeat/release after unmapping.
+    click(&mut k.state, other, 0);
+    assert!(!surface(&k.state, other).mapped);
+    speaker(&mut k.state, 0.75, false);
+    present(&k.events, &mut k.state);
+    assert_eq!(surface(&k.state, card).summary.frames_committed, frames);
+    click(&mut k.state, bar, 0);
+    let role = surface(&k.state, card).layer_surface.clone().unwrap();
+    k.events.configure(&mut k.state, &role, 1, 480, 480);
+    present(&k.events, &mut k.state);
+    assert_volume(live(&k.state, card), "75%");
+    k.tap(TAB);
+    k.tap(ENTER); // New native role, no seat enter yet.
+    k.enter(index, &[]);
+    k.tap(ENTER); // No inherited selection either.
+    assert_eq!(k.state.manifest_actions, 4);
+    assert!(surface(&k.state, card).mapped);
+    k.tap(TAB);
+    k.tap(ENTER);
+    assert_eq!(k.state.manifest_actions, 5);
+    assert!(surface(&k.state, card).surface.is_none());
+    present(&k.events, &mut k.state);
+}
+
+#[test]
+fn self_hiding_keyboard_focus_cannot_strand_the_retained_card() {
+    let html = include_str!("../../../../../../examples/widget-actions/minimal.html")
+        .replace("button:focus {", "button:focus-visible { display:none;");
+    let (fixture, events, mut state) = session_in(TestPackage::new("focus-hide"), &html, true);
+    events.advertise(&mut state, 41);
+    present(&events, &mut state);
+    let bar = state.output_instances[0].panel_owner();
+    let card = state.output_instances[0].overlay_owner();
+    let index = state.surface_index_by_owner(card).unwrap();
+    click(&mut state, bar, 0);
+    present(&events, &mut state);
+    let frames = surface(&state, card).summary.frames_committed;
+    let mut k = Keys::bind(fixture, events, state);
+    k.enter(index, &[]);
+    k.tap(TAB); // :focus-visible removes the sole Close itself.
+    present(&k.events, &mut k.state);
+    assert!(surface(&k.state, card).surface.is_none());
+    assert_eq!(surface(&k.state, card).summary.frames_committed, frames);
+    // No provider, resize, or pointer event on the card to repair a stale
+    // display:none. The very first reopened frame must have a working Close.
+    click(&mut k.state, bar, 0);
+    present(&k.events, &mut k.state);
+    assert!(surface(&k.state, card).mapped);
+    assert_eq!(surface(&k.state, card).summary.frames_committed, frames + 1);
+    k.enter(index, &[]);
+    k.tap(ENTER);
+    assert_eq!(k.state.manifest_actions, 2);
+    click(&mut k.state, card, 0);
+    assert_eq!(k.state.manifest_actions, 3);
+    assert!(surface(&k.state, card).surface.is_none());
 }
 
 #[test]

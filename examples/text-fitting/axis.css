@@ -15,7 +15,7 @@ button {
 }
 button:hover { background: #ffdcc8; }
 button:active { background: #ea9779; }
-button:focus { outline: 2px solid #fbf9ff; outline-offset: 3px; }
+button:focus-visible { outline: 2px solid #fbf9ff; outline-offset: 3px; }
 
 /* One flexible column. No amount of text changes the space for controls. */
 #bar {

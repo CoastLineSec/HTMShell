@@ -5,6 +5,8 @@ use crate::{
 };
 use std::path::Path;
 
+mod focus;
+
 fn overlay(name: &str, extra: &str) -> LiveDocument {
     let root =
         std::env::temp_dir().join(format!("htmshell-keyboard-{name}-{}", std::process::id()));
@@ -123,7 +125,13 @@ fn traversal_skips_ineligible_buttons_and_discards_focus_on_availability_loss() 
     live.apply_bound_booleans(&[(key, None)]).unwrap();
     assert_blurred(&live);
     live.apply_bound_booleans(&[(key, Some(true))]).unwrap();
+    assert_blurred(&live);
     assert_eq!(activate(&mut live), None);
+    assert!(live.keyboard_traverse(false).unwrap());
+    assert_eq!(
+        activate(&mut live),
+        Some(LiveAction::PowerProfileSetPerformance)
+    );
 }
 
 #[test]

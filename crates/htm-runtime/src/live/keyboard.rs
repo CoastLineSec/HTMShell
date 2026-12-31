@@ -50,7 +50,9 @@ impl LiveDocument {
             return Ok(self.keyboard_blur());
         };
         self.keyboard_focus = Some(node);
-        let changed = self.document.set_focus_to(node.slot);
+        let changed = self
+            .document
+            .set_focus_to_with_source(node.slot, blitz_dom::FocusSource::Keyboard);
         if changed {
             self.resolve();
         }
@@ -78,7 +80,7 @@ impl LiveDocument {
 
     /// Forget focus on keyboard leave or unmap without invoking the button.
     pub fn keyboard_blur(&mut self) -> bool {
-        if !self.clear_keyboard_focus() {
+        if !self.clear_keyboard_focus() && !self.deferred_blur {
             return false;
         }
         self.resolve();
