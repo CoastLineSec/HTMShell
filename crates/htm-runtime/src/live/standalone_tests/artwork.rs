@@ -78,8 +78,10 @@ pub(crate) fn verify_eyes(req: LiveRenderRequest, before: &[u8], after: &[u8], s
     }
     assert_eq!(at(60, 180), [102, 51, 68, 255]);
     for (i, (a, b)) in before
-        .chunks_exact(4)
-        .zip(after.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(after.as_chunks::<4>().0)
         .enumerate()
     {
         if a != b {
@@ -149,6 +151,7 @@ fn fixed_image_changes_cover_all_updated_pixels() {
             ("object-fit:contain", "object-fit:cover"),
             ("object-fit:cover", "object-position:75% 75%"),
             ("object-fit:cover", "object-position:calc(50% - 8px) 4px"),
+            ("object-fit:cover", "border-radius:50%"),
             (
                 "box-sizing:border-box;object-fit:contain",
                 "padding-left:16px",
@@ -179,7 +182,13 @@ fn fixed_image_changes_cover_all_updated_pixels() {
                     assert!(now == fresh.render_for(req).unwrap().premultiplied_rgba);
                     assert_eq!(now == start, !focused);
                     assert!(d.width < 200. && d.height < 128., "{d:?}");
-                    for (i, (a, b)) in prev.chunks_exact(4).zip(now.chunks_exact(4)).enumerate() {
+                    for (i, (a, b)) in prev
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(now.as_chunks::<4>().0)
+                        .enumerate()
+                    {
                         if a == b {
                             continue;
                         }
@@ -197,6 +206,87 @@ fn fixed_image_changes_cover_all_updated_pixels() {
                     prev = now;
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn natural_ratio_and_rounded_crop_survive_replacement() {
+    let files = Files::new(
+        "loaded-ratio",
+        r##"<!doctype html><style>
+        body {margin:0}
+        header {display:flex; align-items:start}
+        img {width:120px;height:auto}
+        #fallback {aspect-ratio:auto 1/1}
+        #square {aspect-ratio:1/1;object-fit:cover;border-radius:50%}
+        </style><header id="bar" data-htm-surface="panel">
+        <img src="symbol.svg" alt="">
+        <img id="fallback" src="symbol.svg" alt="">
+        <img id="square" src="symbol.svg" alt=""></header>"##,
+    );
+    let save = |height: u32| {
+        std::fs::write(files.0.join("symbol.svg"),format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="{height}" viewBox="0 0 400 {height}"><rect width="400" height="{height}" fill="#20c060"/></svg>"##
+    )).unwrap()
+    };
+    save(200);
+    let wide = files.load();
+    save(400);
+    let square = wide.prepare_replacement().unwrap();
+    drop(files);
+    for (document, height) in [(&wide, 60.), (&square, 120.), (&wide, 60.)] {
+        let mut live = LiveDocument::load_surface_snapshot(
+            Arc::clone(document.snapshot()),
+            document.surface("bar").unwrap(),
+            LiveDocumentKind::Panel,
+            400,
+            140,
+        )
+        .unwrap();
+        let bounds = |selector: &str| {
+            let slot = live.document.query_selector(selector).unwrap().unwrap();
+            let b = node_bounds(live.document.get_node(slot).unwrap());
+            (b.width, b.height)
+        };
+        assert_eq!(bounds("img"), (120., height));
+        assert_eq!(bounds("#fallback"), (120., height));
+        assert_eq!(bounds("#square"), (120., 120.));
+        for scale in [120, 150] {
+            let req = LiveRenderRequest::new(400, 140, scale).unwrap();
+            let rgba = images::cpu(&mut live, req, 1, 1);
+            for (x, y, expected) in [
+                (244, 4, [0; 4]),
+                (300, 60, images::GREEN),
+                (236, 4, images::GREEN),
+            ] {
+                let i = 4 * ((y * scale / 120) * req.buffer_width + x * scale / 120) as usize;
+                assert_eq!(rgba[i..i + 4], expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn sampling_updates_but_equal_placement_stays_idle() {
+    for sampling in [false, true] {
+        let change = if sampling {
+            "image-rendering:pixelated"
+        } else {
+            "object-position:left center"
+        };
+        let mut live = card(&entry(
+            "sampling",
+            r#"<img src="icon.png" alt="">"#,
+            &format!("img {{object-fit:fill}} #close:focus-visible + img {{{change}}}"),
+        ));
+        let req = LiveRenderRequest::new(512, 256, 150).unwrap();
+        let initial = images::cpu(&mut live, req, 1, 1);
+        assert!(live.keyboard_traverse(false).unwrap());
+        if sampling {
+            assert!(images::cpu(&mut live, req, 1, 1) != initial);
+        } else {
+            assert!(live.render_pending_for(req, 1, 1).unwrap().is_none());
         }
     }
 }
