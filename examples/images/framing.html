@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Frame a local image</title>
+  <style>
+    body { margin: 0; background: #141d35; }
+    header { display: flex; align-items: center; gap: 16px; padding: 8px 16px; }
+    .view { width: 160px; height: auto; aspect-ratio: auto 1 / 1; }
+    .portrait {
+      width: 80px; height: 80px;
+      object-fit: cover; object-position: 75% center;
+      border-radius: 50%;
+    }
+    @media (max-width: 480px) {
+      .view { width: 112px; }
+    }
+  </style>
+</head>
+<body>
+  <header id="harbor" data-htm-surface="panel" data-htm-thickness="96">
+    <img class="view" src="assets/harbor.svg" alt="Lighthouse above the sea">
+    <img class="portrait" src="assets/harbor.svg" alt="">
+  </header>
+</body>
+</html>

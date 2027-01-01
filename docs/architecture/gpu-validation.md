@@ -136,7 +136,9 @@ moves another across tile boundaries, then rejects a stale update. The
 opt-in text test checks label growth, shrinkage, a clip-to-ellipsis
 style change and restoration of clipping. The Axis focus test adds and
 clears the offset Close outline at 100% and 125%, without live services.
-Both are explicit diagnostics outside the ordinary automatic inventory.
+The shared-image test moves just one of two placements of a single
+decoded image, then restores it at both scales. These three diagnostics
+are explicit and outside the ordinary automatic inventory.
 Each command below runs just one workload.
 
 ```sh
@@ -148,6 +150,8 @@ fitting=render::gpu::live::tests::text_overflow_partial_backing_matches_fresh_fu
 python3 scripts/validate-gpu.py auto --test "$fitting" --diagnostics fitting-run
 focus=render::gpu::live::tests::axis_focus_partial_backing_matches_fresh_full_render
 python3 scripts/validate-gpu.py vulkan --test "$focus" --diagnostics focus-run
+placement=render::gpu::live::tests::shared_image_position_partial_backing_matches_fresh_full_render
+python3 scripts/validate-gpu.py vulkan --test "$placement" --diagnostics placement-run
 ```
 
 Use a new directory per invocation. The parent must exist. This option
@@ -170,7 +174,8 @@ before all captures finish, including a missing second case, is incomplete.
 
 In each case directory (`counter/`, `removal/`, `movement/`, the text
 test's `grow/`, `shrink/`, `clip/` and `restore/`, or the focus test's
-`show/`, `clear/`, `show125/` and `clear125/`), `capture.json`
+`show/`, `clear/`, `show125/` and `clear125/`, or the image test's
+`shift/`, `reset/`, `shift125/` and `reset125/`), `capture.json`
 describes six tightly packed RGBA8 files (top-left origin; no row padding).
 These are actual offscreen texture bytes, not converted desktop screenshots.
 

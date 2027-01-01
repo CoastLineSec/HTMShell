@@ -323,6 +323,36 @@ Every referenced image must be present and valid **before launch**.
 If validation fails, check the path, file type and
 [image limits](../types/HTMShell/HtmlPanel.md#local-images), then try again.
 
+### Frame the same picture two ways
+
+Try [framing.html](../../examples/images/framing.html) with
+[the local illustration](../../examples/images/assets/harbor.svg).
+One copy fits the whole picture; the second crops it to a circle.
+Narrow the preview or try a different `object-position` in the second rule.
+
+```html
+<img class="view" src="assets/harbor.svg" alt="Lighthouse above the sea">
+<img class="portrait" src="assets/harbor.svg" alt="">
+```
+
+```css
+.view { width: 160px; height: auto; aspect-ratio: auto 1 / 1; }
+.portrait {
+    width: 80px; height: 80px;
+    object-fit: cover; object-position: 75% center;
+    border-radius: 50%;
+}
+@media (max-width: 480px) {
+    .view { width: 112px; }
+}
+```
+
+The first image keeps its natural 2:1 proportions. The second shifts the
+crop toward the lighthouse. Use the same CSS with a PNG. The file is
+resolved relative to the HTML, not fetched through CSS. See
+[image layout](../types/HTMShell/HtmlPanel.md#image-layout) for SVG
+viewport alignment and fractional output scaling.
+
 ## Move to a manifest
 
 To reuse markup within this file, [define an inline widget](widgets.md).

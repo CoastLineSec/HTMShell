@@ -174,21 +174,45 @@ a packaged component instead.
 
 ### Image layout
 
-Raster pixels and an SVG's `viewBox` supply natural dimensions. For a
-predictable icon size in a flex row or grid, give `width` and `height` as
-nonnegative whole numbers in logical pixels, without `px`. CSS takes
-precedence: try `width: 56px; height: auto` to keep a raster's aspect
-ratio. In ordinary block flow a block-level image can stretch to the
-container width even with HTML size attributes. Set both dimensions in
-CSS for a fixed box there.
+Give an icon CSS dimensions in logical pixels, for example
+`width: 40px; height: 40px`. HTML size attributes take nonnegative whole
+numbers without `px`. CSS takes precedence. In ordinary block flow a
+block-level image can stretch to the container width even with HTML size
+attributes. Set both axes in CSS for a fixed box.
+
+For a 400 × 200 image with `width: 160px; height: auto`:
+
+| CSS aspect-ratio | Resulting content size |
+| --- | --- |
+| `auto` | 160 × 80 |
+| `1 / 1` | 160 × 160 |
+| `auto 1 / 1` | 160 × 80: the square is a fallback when there is no natural ratio |
+
+Raster pixels supply natural dimensions. A simple SVG with just a
+`viewBox` supplies proportions, not a fixed pair of CSS lengths. Give the
+SVG root a positive width and height as well as its viewBox for a
+predictable natural size. Automatic dimensions remain subject to the
+container's sizing rules and min/max constraints.
+
+**Place artwork inside the content box.** Use `object-fit: contain` to see
+everything or `cover` to fill and crop. `none` uses the natural size when
+available; `scale-down` avoids enlarging small art. With a ratio but no
+natural lengths, SVG uses contain sizing for those last two modes.
+`fill` sizes the object to the box. Inside the SVG viewport, the default
+`preserveAspectRatio="xMidYMid meet"` can still leave margins; choose
+`preserveAspectRatio="none"` on the SVG only for intentional stretching.
+
+`object-position: 75% 50%` offsets the artwork by 75% of the unused
+horizontal space (negative when cropped) and centers vertically. Keywords
+and lengths also work. Each placement is independent, even for a shared
+file. Don't multiply CSS distances by the output scale. At fractional
+scales a boundary can fall between physical pixels. Try
+`image-rendering: pixelated` for pixel art; noninteger enlargement does
+not guarantee an exact source palette.
 
 Transparent pixels show the surface behind them. Use `border-radius: 50%`
-on a square image for a circle or `clip-path: inset(4px)` to trim the
-painted edges. For a raster in a differently shaped box, use
-`object-fit: contain; object-position: bottom` to fit without stretching
-and align to the bottom. SVG painting currently uses contain sizing;
-don't rely on other SVG fit modes. Each panel or card sizes its own
-copy in logical pixels, including on fractionally scaled displays.
+on a square raster or external SVG image for a circle, or
+`clip-path: inset(4px)` to trim the painted edges.
 
 See the
 [working examples and replacement exercise](../../guide/single-file.md#show-a-local-image).

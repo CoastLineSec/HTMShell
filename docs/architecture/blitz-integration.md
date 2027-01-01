@@ -23,6 +23,17 @@ geometry remains in HTMShell.
 | `84220058` | Refresh wrap-mode shaping and anonymous block cuts; skip hidden run ink, shadows and decoration |
 | `64be5545` | Share the painter's suppressed inline-box identities with native consumers |
 | `f10fe6b5` | DOM, state matching and default button outline: explicit focus origin and same-node indication changes |
+| `4648c2ac` | Paint: clip loaded raster and external SVG images once at the curved content edge, preserving narrower SVG viewport clips |
+| `543e37a1` | DOM and Stylo/Taffy: distinguish an automatic fallback ratio from an explicit preferred ratio when an image has a natural ratio |
+
+The image changes extend the existing viewport and sizing paths, without
+importing [#1250](https://github.com/DioxusLabs/blitz/pull/1250)'s alternate
+Taffy interface. Retire the clip change when upstream passes the paired
+rounded raster/SVG tests with padding, fractional scale and both overflow
+settings. Retire the ratio bridge when loaded and missing images, block,
+Flexbox, Grid and intrinsic contributions pass the redirected-image tests
+without it. The host still owns retained image placement invalidation:
+changing a crop must not invalidate the shared decoded resource.
 
 The focus change adapts Nico Burns's [#799](https://github.com/DioxusLabs/blitz/pull/799)
 (`047389e0ec238218f8e980f2527e13d7a2dbc40b`, MIT OR Apache-2.0) to
