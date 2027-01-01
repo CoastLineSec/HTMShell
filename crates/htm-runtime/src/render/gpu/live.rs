@@ -2849,7 +2849,7 @@ mod tests {
             ),
         ])
         .unwrap();
-        check_partial_text_update(&mut backend, &mut live, request, 93, "counter", 0, |live| {
+        check_partial_update(&mut backend, &mut live, request, 93, "counter", 0, |live| {
             // Exercise retained damage, not the component Clock binding's
             // conservative full-repaint path.
             let mutation = live
@@ -2900,7 +2900,7 @@ mod tests {
             // On the gradient behind the clock, tile-local sampling can
             // round an unchanged color one RGB step differently. Never
             // allow this for a pixel that the new digit actually changes.
-            check_partial_text_update(
+            check_partial_update(
                 &mut backend,
                 &mut live,
                 request,
@@ -3041,8 +3041,14 @@ mod tests {
                 live.pointer_move(32., 20.).unwrap();
             }
             let request = crate::LiveRenderRequest::new(1280, 40, scale).unwrap();
-            check_partial_text_update(&mut backend, &mut live, request, owner, case, 0, |live| {
-                match case {
+            check_partial_update(
+                &mut backend,
+                &mut live,
+                request,
+                owner,
+                case,
+                0,
+                |live| match case {
                     "clip" => {
                         live.pointer_move(32., 20.).unwrap();
                     }
@@ -3050,8 +3056,8 @@ mod tests {
                         live.pointer_move(164., 20.).unwrap();
                     }
                     _ => description(live, after),
-                }
-            });
+                },
+            );
         }
     }
 
@@ -3076,7 +3082,7 @@ mod tests {
             if remove {
                 assert!(card.keyboard_traverse(false).unwrap());
             }
-            check_partial_text_update(&mut backend, &mut card, request, 100, case, 0, |card| {
+            check_partial_update(&mut backend, &mut card, request, 100, case, 0, |card| {
                 if remove {
                     assert!(card.keyboard_blur());
                 } else {
@@ -3086,15 +3092,45 @@ mod tests {
         }
     }
 
-    fn check_partial_text_update(
+    #[test]
+    #[ignore = "explicit image placement diagnostic; requires a physical Vulkan or GLES adapter"]
+    fn shared_image_position_partial_backing_matches_fresh_full_render() {
+        use crate::live::standalone_tests::artwork::{eyes, verify_eyes};
+        let mut backend = VelloOffscreenRenderer::new(false).unwrap();
+        assert_ne!(
+            backend.info().device_type,
+            "Cpu",
+            "physical adapter required"
+        );
+        for (scale, shift, reset) in [(120, "shift", "reset"), (150, "shift125", "reset125")] {
+            let request = crate::LiveRenderRequest::new(512, 256, scale).unwrap();
+            let mut card = eyes("gpu-eyes");
+            let (initial, moved) =
+                check_partial_update(&mut backend, &mut card, request, 101, shift, 0, |live| {
+                    assert!(live.keyboard_traverse(false).unwrap())
+                });
+            verify_eyes(request, &initial, &moved, true);
+            let mut reverse = eyes("gpu-eyes-reverse");
+            assert!(reverse.keyboard_traverse(false).unwrap());
+            let (before, restored) =
+                check_partial_update(&mut backend, &mut reverse, request, 102, reset, 0, |live| {
+                    assert!(live.keyboard_blur())
+                });
+            verify_eyes(request, &before, &restored, false);
+            assert!(moved == before);
+            assert!(restored == initial);
+        }
+    }
+
+    fn check_partial_update(
         backend: &mut VelloOffscreenRenderer,
         live: &mut LiveDocument,
         request: crate::LiveRenderRequest,
         owner: u64,
         case: &str,
         unchanged_rgb_tolerance: u8,
-        change_text: impl FnOnce(&mut LiveDocument),
-    ) {
+        change: impl FnOnce(&mut LiveDocument),
+    ) -> (Vec<u8>, Vec<u8>) {
         let (width, height) = (request.buffer_width, request.buffer_height);
         let layout = proof_layout(&backend.device);
         let mut backing = persistent_backing_for_size(backend, &layout, width, height);
@@ -3119,11 +3155,11 @@ mod tests {
         )
         .unwrap();
         backing.history.accept(initial_plan.scene_revision);
-        let initial_pixels = read_texture(backend, &backing.current.texture, width, height);
+        let initial_bytes = read_texture(backend, &backing.current.texture, width, height);
         let replay_plan = backing.capture.as_ref().map(|_| initial_plan.clone());
         live.accept_gpu_frame(initial);
 
-        change_text(live);
+        change(live);
         let updated = live
             .prepare_gpu_pending_for(request, owner, 1)
             .unwrap()
@@ -3138,7 +3174,7 @@ mod tests {
         let partial_decision = select_damage_work(updated_plan, true, false);
         assert!(
             matches!(partial_decision, DamageRenderDecision::Partial { .. }),
-            "text mutation must retain partial GPU work: {partial_decision:?}"
+            "mutation must retain partial GPU work: {partial_decision:?}"
         );
         let update = update_persistent_backing(
             backend,
@@ -3148,7 +3184,7 @@ mod tests {
             &partial_decision,
         )
         .unwrap();
-        let actual = read_texture(backend, &backing.current.texture, width, height);
+        let actual_bytes = read_texture(backend, &backing.current.texture, width, height);
 
         // The full reference deliberately ignores the computed damage. Using
         // the same partial decision for both images would hide missing glyphs.
@@ -3176,7 +3212,7 @@ mod tests {
                 &partial_decision,
                 (&plan, &initial_prepared),
                 (updated_plan, &updated_prepared),
-                [&initial_pixels, &actual, &expected],
+                [&initial_bytes, &actual_bytes, &expected],
             );
         }
         assert!(update.selected_tiles > 0);
@@ -3188,8 +3224,8 @@ mod tests {
             .sum();
         assert_eq!(update.backing_pixels, damage_pixels);
         assert!(update.backing_pixels < update.rasterized_pixels);
-        let (initial_pixels, initial_remainder) = initial_pixels.as_chunks::<4>();
-        let (actual, actual_remainder) = actual.as_chunks::<4>();
+        let (initial_pixels, initial_remainder) = initial_bytes.as_chunks::<4>();
+        let (actual, actual_remainder) = actual_bytes.as_chunks::<4>();
         let (expected, expected_remainder) = expected.as_chunks::<4>();
         assert!(initial_remainder.is_empty());
         assert!(actual_remainder.is_empty());
@@ -3209,7 +3245,7 @@ mod tests {
             .count();
         assert!(
             full_changed_pixels > 0,
-            "full rendering must visibly change the text"
+            "full rendering must visibly change the scene"
         );
         let partial_changed_pixels = initial_pixels
             .iter()
@@ -3218,7 +3254,7 @@ mod tests {
             .count();
         assert!(
             partial_changed_pixels > 0,
-            "partial rendering left the old text unchanged at scale {}/{}; damage={:?}",
+            "partial rendering left the old content unchanged at scale {}/{}; damage={:?}",
             request.scale_numerator,
             request.scale_denominator,
             updated_plan.damage
@@ -3251,6 +3287,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        (initial_bytes, actual_bytes)
     }
 
     #[test]

@@ -895,6 +895,23 @@ pub(crate) fn build_retained_scene_with_resources(
                 )
             })
             .unwrap_or_else(|| format!("{:?}", paint_node.taffy_display()));
+        // A replaced image can change crop without changing the border box
+        // or the decoded resource. Track its own placement (including calc)
+        // and used content inset, not the entire positioning style group.
+        // Sampling (image-rendering) is already in inherited_box above.
+        if image.is_some()
+            && let Some(styles) = node.primary_styles()
+        {
+            use std::fmt::Write;
+            write!(
+                style_debug,
+                "|image:{:?}:{:?}:{:?}",
+                styles.clone_object_fit(),
+                styles.get_object_position(),
+                node.final_layout().padding,
+            )
+            .expect("writing to a String cannot fail");
+        }
         if let Some(mask) = mask {
             style_debug.push_str("|mask:");
             style_debug.push_str(&mask);

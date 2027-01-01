@@ -15,10 +15,10 @@ publish = false
 [workspace.dependencies]
 anyrender = { version = "=0.16.0" }
 anyrender_vello_cpu = { version = "=0.20.0", default-features = false }
-blitz-dom = { git = "https://github.com/CoastLineSec/blitz", rev = "f10fe6b5c410610cee3ec65e7f25a239a0cb7ec6", default-features = false, features = ["svg", "system-fonts", "legacy-hidden-filter-hoisting"] }
-blitz-html = { git = "https://github.com/CoastLineSec/blitz", rev = "f10fe6b5c410610cee3ec65e7f25a239a0cb7ec6", default-features = false }
-blitz-paint = { git = "https://github.com/CoastLineSec/blitz", rev = "f10fe6b5c410610cee3ec65e7f25a239a0cb7ec6", default-features = false, features = ["svg"] }
-blitz-traits = { git = "https://github.com/CoastLineSec/blitz", rev = "f10fe6b5c410610cee3ec65e7f25a239a0cb7ec6", default-features = false }
+blitz-dom = { git = "https://github.com/CoastLineSec/blitz", rev = "543e37a1dfd2890a6ef1afc4ed087406280ab7d8", default-features = false, features = ["svg", "system-fonts", "legacy-hidden-filter-hoisting"] }
+blitz-html = { git = "https://github.com/CoastLineSec/blitz", rev = "543e37a1dfd2890a6ef1afc4ed087406280ab7d8", default-features = false }
+blitz-paint = { git = "https://github.com/CoastLineSec/blitz", rev = "543e37a1dfd2890a6ef1afc4ed087406280ab7d8", default-features = false, features = ["svg"] }
+blitz-traits = { git = "https://github.com/CoastLineSec/blitz", rev = "543e37a1dfd2890a6ef1afc4ed087406280ab7d8", default-features = false }
 cssparser = "=0.38.0"
 dbus = { version = "=0.9.12", default-features = false }
 kurbo = "=0.13.1"

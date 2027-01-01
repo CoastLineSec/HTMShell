@@ -20,9 +20,12 @@ COUNTER = "render::gpu::live::tests::package_graph_inline_counter_partial_backin
 REMOVAL = "render::gpu::live::tests::persistent_backing_partial_removal_matches_fresh_full_render"
 TEXT_OVERFLOW = "render::gpu::live::tests::text_overflow_partial_backing_matches_fresh_full_render"
 FOCUS = "render::gpu::live::tests::axis_focus_partial_backing_matches_fresh_full_render"
+IMAGE_POSITION = "render::gpu::live::tests::shared_image_position_partial_backing_matches_fresh_full_render"
 # Expected primary backing map sequences (I, P, F). Movement inherits
 # removal's P. Each F is immediately followed by three supplemental maps.
 CAPTURES = {COUNTER: {"counter": (1, 2, 3)},
+            IMAGE_POSITION: {"shift": (1, 2, 3), "reset": (7, 8, 9),
+                             "shift125": (13, 14, 15), "reset125": (19, 20, 21)},
             FOCUS: {"show": (1, 2, 3), "clear": (7, 8, 9),
                     "show125": (13, 14, 15), "clear125": (19, 20, 21)},
             TEXT_OVERFLOW: {"grow": (1, 2, 3), "shrink": (7, 8, 9),
@@ -59,7 +62,7 @@ def arguments():
     group = parser.add_argument_group("physical modes only (auto, vulkan, gl)")
     group.add_argument("--test", action=Once, help="exact full name of one ignored GPU test")
     group.add_argument("--diagnostics", type=Path, action=Once, metavar="NEW_DIR",
-                       help="save retained evidence for the exact counter, removal or text-overflow test")
+                       help="save retained evidence for counter, removal, text overflow, focus or image placement")
     group = parser.add_argument_group("exact filters (vulkan or gl only)")
     group.add_argument("--name", action=Once, help="exact adapter name")
     group.add_argument("--vendor", action=Once, type=hex_id, help="hexadecimal vendor ID")
@@ -125,7 +128,7 @@ def discover(binary, mode, focus, env):
     tests = [name for name in re.findall(r"^(\S+): test$", listing, re.MULTILINE)
              if name.startswith("render::gpu::") or name == OWNERSHIP]
     # Explicit diagnostics must not hide a missing automatic workload.
-    automatic = [test for test in tests if test not in (TEXT_OVERFLOW, FOCUS)]
+    automatic = [test for test in tests if test not in (TEXT_OVERFLOW, FOCUS, IMAGE_POSITION)]
     if not complete_inventory(automatic):
         raise ValueError(f"incomplete ignored GPU test inventory ({len(automatic)} discovered)")
     if focus is not None:

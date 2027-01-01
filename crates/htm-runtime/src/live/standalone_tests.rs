@@ -1,6 +1,7 @@
 use super::*;
 use crate::ValidatedManifest;
 
+pub(crate) mod artwork;
 mod fitting;
 pub(crate) mod focus;
 pub(crate) mod images;
